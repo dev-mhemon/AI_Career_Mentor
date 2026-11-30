@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { inter, geist, hindSiliguri, jetbrainsMono } from '@/fonts';
+import { I18nProvider } from '@/lib/i18n';
+import { getServerLocale } from '@/lib/i18n/server';
 import './globals.css';
 
 export const viewport: Viewport = {
@@ -25,15 +27,19 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({ children }: LayoutProps<'/'>) {
+export default async function RootLayout({ children }: LayoutProps<'/'>) {
+  const locale = await getServerLocale();
+
   return (
     <html
-      lang="en"
+      lang={locale}
       suppressHydrationWarning
       className={`${inter.variable} ${geist.variable} ${hindSiliguri.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
       <body suppressHydrationWarning className="min-h-full flex flex-col">
-        <div className="flex flex-1 flex-col">{children}</div>
+        <I18nProvider initialLocale={locale}>
+          <div className="flex flex-1 flex-col">{children}</div>
+        </I18nProvider>
       </body>
     </html>
   );

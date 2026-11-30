@@ -1,3 +1,4 @@
+import { getMessages, readClientLocale, type Locale } from '@/lib/i18n';
 import { normalizeBdPhone } from '@/lib/validation/auth-schemas';
 import { isNonSyntheticEmail, normalizeFullName } from '@/lib/validation/profile-schemas';
 
@@ -107,9 +108,12 @@ export function getUserInitials(user?: ShellUserInfo | null): string {
 }
 
 /**
- * Resolves the top-line user display name (fullName -> email username -> formatted phone -> "Account").
+ * Resolves the top-line user display name (fullName -> email username -> formatted phone -> localized "Account").
  */
-export function getUserDisplayName(user?: ShellUserInfo | null): string {
+export function getUserDisplayName(
+  user?: ShellUserInfo | null,
+  locale: Locale = readClientLocale(),
+): string {
   if (typeof user?.fullName === 'string') {
     const normalized = normalizeFullName(user.fullName);
     if (normalized) return normalized;
@@ -126,18 +130,21 @@ export function getUserDisplayName(user?: ShellUserInfo | null): string {
     return formatShellPhone(user.phone);
   }
 
-  return 'Account';
+  return getMessages(locale).common.userFallback.account;
 }
 
 /**
- * Resolves the secondary user role label, falling back to "Learner".
+ * Resolves the secondary user role label, falling back to localized "Learner".
  */
-export function getUserRoleLabel(user?: ShellUserInfo | null): string {
+export function getUserRoleLabel(
+  user?: ShellUserInfo | null,
+  locale: Locale = readClientLocale(),
+): string {
   if (typeof user?.currentRole === 'string') {
     const trimmed = user.currentRole.trim();
     if (trimmed) return trimmed;
   }
-  return 'Learner';
+  return getMessages(locale).common.userFallback.learner;
 }
 
 /**
@@ -145,10 +152,11 @@ export function getUserRoleLabel(user?: ShellUserInfo | null): string {
  */
 export function resolveShellUserDisplay(
   user?: ShellUserInfo | null,
+  locale: Locale = readClientLocale(),
 ): ResolvedShellUserDisplay {
   return {
-    displayName: getUserDisplayName(user),
+    displayName: getUserDisplayName(user, locale),
     initials: getUserInitials(user),
-    roleLabel: getUserRoleLabel(user),
+    roleLabel: getUserRoleLabel(user, locale),
   };
 }

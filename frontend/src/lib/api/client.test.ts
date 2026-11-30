@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+  registerServerLocaleReader,
+  type Locale,
+} from '@/lib/i18n/config';
+import {
   loginUser,
   approveOAuthSession,
   registerUser,
@@ -137,9 +141,93 @@ describe('API Client', () => {
       'http://localhost:3000/api/v1/auth/login',
       expect.objectContaining({
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept-Language': 'en',
+        },
       }),
     );
+  });
+
+  it('forwards Accept-Language: bn when active locale is bn and Accept-Language: en when active locale is en', async () => {
+    const session = {
+      access_token: 'approved-access',
+      refresh_token: 'approved-refresh',
+      expires_in: 3600,
+      token_type: 'Bearer' as const,
+    };
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ success: true, data: session }),
+    });
+
+    document.cookie = 'acm_locale=bn; Path=/';
+    await loginUser('test@example.com', 'password123');
+    expect(mockFetch).toHaveBeenLastCalledWith(
+      'http://localhost:3000/api/v1/auth/login',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          'Accept-Language': 'bn',
+        }),
+      }),
+    );
+
+    document.cookie = 'acm_locale=en; Path=/';
+    await loginUser('test@example.com', 'password123');
+    expect(mockFetch).toHaveBeenLastCalledWith(
+      'http://localhost:3000/api/v1/auth/login',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          'Accept-Language': 'en',
+        }),
+      }),
+    );
+  });
+
+  it('installs timeout and caller AbortSignal before awaiting locale resolution so a pending locale resolver rejects promptly on abort or timeout', async () => {
+    const originalDocument = globalThis.document;
+    // Simulate server environment where registeredServerLocaleReader is awaited
+    Object.defineProperty(globalThis, 'document', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    registerServerLocaleReader(
+      () => new Promise<Locale | null>(() => {}),
+    );
+
+    try {
+      // 1. Caller AbortSignal aborts while locale resolution is still pending
+      const controller = new AbortController();
+      const pendingCall = getCurrentUserState(MOCK_TOKEN, {
+        signal: controller.signal,
+        timeoutMs: 10_000,
+      });
+      controller.abort(new DOMException('Caller aborted', 'AbortError'));
+
+      await expect(pendingCall).rejects.toThrow(
+        new NetworkError('Request timed out or was aborted. Please try again.'),
+      );
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      // 2. Timeout elapses while locale resolution is still pending
+      await expect(
+        getCurrentUserState(MOCK_TOKEN, { timeoutMs: 15 }),
+      ).rejects.toThrow(
+        new NetworkError('Request timed out or was aborted. Please try again.'),
+      );
+      expect(mockFetch).not.toHaveBeenCalled();
+    } finally {
+      registerServerLocaleReader(async () => null);
+      Object.defineProperty(globalThis, 'document', {
+        value: originalDocument,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 
   it('preserves the complete EP-A10 OAuth routing response', async () => {

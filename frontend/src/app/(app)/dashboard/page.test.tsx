@@ -330,7 +330,7 @@ describe('DashboardPage', () => {
     ).toBeInTheDocument();
     expect(screen.getAllByText('Ready')).toHaveLength(3);
 
-    expect(document.body.textContent).not.toMatch(/[\u0980-\u09FF]/);
+    expect(document.body.textContent?.replace('বাংলা', '')).not.toMatch(/[\u0980-\u09FF]/);
   });
 
   it('renders synced onboarding banner and Continue setup CTA to /onboarding when profile completion < 100%', async () => {
@@ -402,7 +402,7 @@ describe('DashboardPage', () => {
       '/onboarding',
     );
     expect(screen.getAllByText('Unlocks after full onboarding')).toHaveLength(3);
-    expect(document.body.textContent).not.toMatch(/[\u0980-\u09FF]/);
+    expect(document.body.textContent?.replace('বাংলা', '')).not.toMatch(/[\u0980-\u09FF]/);
   });
 
   it('promotes focused roadmap in left hero card and shows only non-focused active roadmaps in right card', async () => {

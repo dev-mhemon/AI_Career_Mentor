@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { ApiError, NetworkError, UnauthorizedError } from "@/lib/api/client";
 import { mapActionResult, mapApiError, preserveInput, toActionFailure } from "@/lib/api/error-mapper";
+import { bn } from "@/lib/i18n";
 
 describe("M05 curated error codes", () => {
   const cases: Array<[string, number, RegExp, string]> = [
@@ -730,6 +731,55 @@ describe("mapActionResult", () => {
   });
   it("flags 401", () => {
     expect(mapActionResult({ error: "x", status: 401 })!.requiresSignIn).toBe(true);
+  });
+  it("localizes status-mapped server errors (e.g. 503) and known codes to Bangla when locale is 'bn'", () => {
+    const mapped503 = mapActionResult(
+      {
+        error: "Service temporarily unavailable. Please try again.",
+        status: 503,
+        code: "SERVICE_UNAVAILABLE",
+      },
+      "bn",
+    )!;
+    expect(mapped503.message).toBe(bn.errors.serverError);
+    expect(mapped503.status).toBe(503);
+    expect(mapped503.retryable).toBe(true);
+
+    const mappedCode = mapActionResult(
+      {
+        error: "Raw English fallback",
+        status: 422,
+        code: "OUT_OF_SCOPE_GOAL",
+      },
+      "bn",
+    )!;
+    expect(mappedCode.message).toBe(bn.errors.m05Codes.OUT_OF_SCOPE_GOAL);
+    expect(mappedCode.retryable).toBe(false);
+  });
+  it("preserves action-specific consumed password-reset code instructions without overwriting with generic 503 retry copy", () => {
+    const consumedWarning =
+      "Password was updated, but account setup is still finishing. Do not resubmit the reset code; wait a moment or contact support.";
+    const mappedBn = mapActionResult(
+      {
+        error: consumedWarning,
+        status: 503,
+        otpConsumed: true,
+      },
+      "bn",
+    )!;
+    expect(mappedBn.message).toBe(consumedWarning);
+    expect(mappedBn.retryable).toBe(false);
+
+    const mappedByText = mapActionResult(
+      {
+        error:
+          "Password was updated, but required sign-in provider mapping sync did not finish yet. Do not resubmit the reset code.",
+        status: 503,
+      },
+      "bn",
+    )!;
+    expect(mappedByText.message).toContain("Do not resubmit the reset code.");
+    expect(mappedByText.retryable).toBe(false);
   });
 });
 

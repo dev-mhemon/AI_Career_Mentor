@@ -2,6 +2,8 @@
 
 import Link from 'next/link';
 import type { ComponentType, RefObject, SVGProps } from 'react';
+import { useI18n, type Messages } from '@/lib/i18n';
+import { useSafePathname } from '@/lib/navigation/use-safe-pathname';
 import { cn } from './cn';
 import {
   BarChartIcon,
@@ -20,7 +22,6 @@ import {
   UserCheckIcon,
   UsersIcon,
 } from './icons';
-import { useSafePathname } from '@/lib/navigation/use-safe-pathname';
 
 export interface SidebarNavItem {
   href: string;
@@ -134,6 +135,52 @@ export const ADMIN_SIDEBAR_SECTION: SidebarSection = {
   ],
 };
 
+function resolveSidebarSectionTitle(title: string, messages: Messages): string {
+  switch (title) {
+    case 'MAIN':
+      return messages.nav.sections.main;
+    case 'ACCOUNT & WORKSPACE':
+      return messages.nav.sections.accountWorkspace;
+    case 'ADMINISTRATION':
+      return messages.nav.sections.administration;
+    default:
+      return title;
+  }
+}
+
+function resolveSidebarItemLabel(href: string, fallback: string, messages: Messages): string {
+  switch (href) {
+    case '/dashboard':
+      return messages.nav.dashboard;
+    case '/daily-plan':
+      return messages.nav.dailyPlan;
+    case '/progress':
+      return messages.nav.progress;
+    case '/roadmaps':
+      return messages.nav.roadmaps;
+    case '/mentor':
+      return messages.nav.aiMentor;
+    case '/tech-updates':
+      return messages.nav.techUpdates;
+    case '/profile':
+      return messages.nav.profile;
+    case '/career-profile':
+      return messages.nav.careerGoals;
+    case '/settings':
+      return messages.nav.settings;
+    case '/admin':
+      return messages.nav.admin.dashboard;
+    case '/admin/users':
+      return messages.nav.admin.users;
+    case '/admin/features':
+      return messages.nav.admin.featureControls;
+    case '/admin/audit-logs':
+      return messages.nav.admin.auditLogs;
+    default:
+      return fallback;
+  }
+}
+
 export interface SidebarProps {
   id?: string;
   isCollapsed: boolean;
@@ -197,6 +244,7 @@ export function Sidebar({
 }: SidebarProps) {
   const activeHookPathname = useSafePathname();
   const pathname = pathnameProp ?? activeHookPathname;
+  const { messages, t } = useI18n();
   const sections =
     variant === 'admin' ? [ADMIN_SIDEBAR_SECTION] : SIDEBAR_SECTIONS;
 
@@ -214,7 +262,7 @@ export function Sidebar({
       <aside
         id={id}
         ref={sidebarRef}
-        aria-label="Primary sidebar"
+        aria-label={messages.nav.sidebar.primarySidebarAria}
         className={cn(
           'fixed inset-y-0 left-0 z-50 flex h-dvh flex-col border-r border-slate-200/80 bg-white text-slate-700 transition-[width,transform] duration-200 ease-standard dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300',
           'w-64 lg:z-30 lg:translate-x-0',
@@ -233,7 +281,7 @@ export function Sidebar({
           <Link
             href={variant === 'admin' ? '/admin' : '/'}
             onClick={onCloseMobile}
-            title={isCollapsed ? 'AI Career Mentor' : undefined}
+            title={isCollapsed ? messages.common.brandName : undefined}
             className="flex min-w-0 items-center gap-2.5 rounded-lg py-1 cursor-pointer"
           >
             <span
@@ -250,17 +298,21 @@ export function Sidebar({
                 isCollapsed && 'lg:hidden',
               )}
             >
-              AI Career Mentor
+              {messages.common.brandName}
             </span>
           </Link>
 
           <button
             type="button"
-            aria-label="Toggle sidebar"
+            aria-label={messages.nav.sidebar.toggleSidebar}
             aria-expanded={!isCollapsed}
             aria-controls={id}
             onClick={onToggleCollapse}
-            title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={
+              isCollapsed
+                ? messages.nav.sidebar.expandSidebar
+                : messages.nav.sidebar.collapseSidebar
+            }
             className={cn(
               'hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 lg:inline-flex cursor-pointer',
               isCollapsed && 'lg:h-7 lg:w-7',
@@ -271,7 +323,7 @@ export function Sidebar({
 
           <button
             type="button"
-            aria-label="Close sidebar"
+            aria-label={messages.nav.sidebar.closeSidebar}
             onClick={onCloseMobile}
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 lg:hidden cursor-pointer"
           >
@@ -280,38 +332,90 @@ export function Sidebar({
         </div>
 
         <nav
-          aria-label="Primary"
+          aria-label={messages.nav.sidebar.primaryNavAria}
           className="flex flex-1 flex-col gap-6 overflow-y-auto py-5"
         >
-          {sections.map((section) => (
-            <div key={section.title}>
-              <p
-                className={cn(
-                  'mb-2 px-5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500',
-                  isCollapsed && 'lg:sr-only',
-                )}
-              >
-                {section.title}
-              </p>
-              <ul className="flex flex-col gap-1">
-                {section.items.map((item) => {
-                  const Icon = item.icon;
-                  const active = isRouteActive(pathname, item);
-                  const isCurrentPage = matchesPrefix(
-                    pathname,
-                    item.href,
-                    item.exact,
-                  );
-                  const locked = isSuspended && Boolean(item.lockedWhenSuspended);
+          {sections.map((section) => {
+            const sectionTitle = resolveSidebarSectionTitle(
+              section.title,
+              messages,
+            );
+            return (
+              <div key={section.title}>
+                <p
+                  className={cn(
+                    'mb-2 px-5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500',
+                    isCollapsed && 'lg:sr-only',
+                  )}
+                >
+                  {sectionTitle}
+                </p>
+                <ul className="flex flex-col gap-1">
+                  {section.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = isRouteActive(pathname, item);
+                    const isCurrentPage = matchesPrefix(
+                      pathname,
+                      item.href,
+                      item.exact,
+                    );
+                    const locked =
+                      isSuspended && Boolean(item.lockedWhenSuspended);
+                    const itemLabel = resolveSidebarItemLabel(
+                      item.href,
+                      item.label,
+                      messages,
+                    );
 
-                  if (locked) {
+                    if (locked) {
+                      return (
+                        <li key={item.href}>
+                          <span
+                            aria-disabled="true"
+                            title={
+                              isCollapsed
+                                ? t('nav.sidebar.lockedSuffix', {
+                                    label: itemLabel,
+                                  })
+                                : undefined
+                            }
+                            className={cn(
+                              'mx-2 flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-400 opacity-75 cursor-not-allowed dark:text-slate-600',
+                              isCollapsed && 'lg:mx-0 lg:justify-center lg:px-2',
+                            )}
+                          >
+                            <Icon className="block h-4 w-4 shrink-0" />
+                            <span
+                              className={cn(
+                                'truncate',
+                                isCollapsed && 'lg:sr-only',
+                              )}
+                            >
+                              {itemLabel}
+                            </span>
+                            <LockIcon
+                              className={cn(
+                                'ml-auto block h-3.5 w-3.5 shrink-0',
+                                isCollapsed && 'lg:hidden',
+                              )}
+                            />
+                          </span>
+                        </li>
+                      );
+                    }
+
                     return (
                       <li key={item.href}>
-                        <span
-                          aria-disabled="true"
-                          title={isCollapsed ? `${item.label} (Locked)` : undefined}
+                        <Link
+                          href={item.href}
+                          onClick={onCloseMobile}
+                          aria-current={isCurrentPage ? 'page' : undefined}
+                          title={isCollapsed ? itemLabel : undefined}
                           className={cn(
-                            'mx-2 flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-400 opacity-75 cursor-not-allowed dark:text-slate-600',
+                            'flex min-h-11 items-center gap-3 py-2 text-sm transition-colors cursor-pointer',
+                            active
+                              ? 'border-r-2 border-teal-600 bg-teal-50 px-5 font-semibold text-teal-700 dark:bg-teal-500/10 dark:text-teal-300'
+                              : 'mx-2 rounded-lg px-3 text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-slate-100',
                             isCollapsed && 'lg:mx-0 lg:justify-center lg:px-2',
                           )}
                         >
@@ -322,50 +426,16 @@ export function Sidebar({
                               isCollapsed && 'lg:sr-only',
                             )}
                           >
-                            {item.label}
+                            {itemLabel}
                           </span>
-                          <LockIcon
-                            className={cn(
-                              'ml-auto block h-3.5 w-3.5 shrink-0',
-                              isCollapsed && 'lg:hidden',
-                            )}
-                          />
-                        </span>
+                        </Link>
                       </li>
                     );
-                  }
-
-                  return (
-                    <li key={item.href}>
-                      <Link
-                        href={item.href}
-                        onClick={onCloseMobile}
-                        aria-current={isCurrentPage ? 'page' : undefined}
-                        title={isCollapsed ? item.label : undefined}
-                        className={cn(
-                          'flex min-h-11 items-center gap-3 py-2 text-sm transition-colors cursor-pointer',
-                          active
-                            ? 'border-r-2 border-teal-600 bg-teal-50 px-5 font-semibold text-teal-700 dark:bg-teal-500/10 dark:text-teal-300'
-                            : 'mx-2 rounded-lg px-3 text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-slate-100',
-                          isCollapsed && 'lg:mx-0 lg:justify-center lg:px-2',
-                        )}
-                      >
-                        <Icon className="block h-4 w-4 shrink-0" />
-                        <span
-                          className={cn(
-                            'truncate',
-                            isCollapsed && 'lg:sr-only',
-                          )}
-                        >
-                          {item.label}
-                        </span>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ))}
+                  })}
+                </ul>
+              </div>
+            );
+          })}
         </nav>
 
         <div
@@ -380,14 +450,14 @@ export function Sidebar({
               isCollapsed && 'lg:hidden',
             )}
           >
-            &copy; 2026 AI Career Mentor
+            {messages.footer.copyright}
           </p>
           {isCollapsed && (
             <p
               aria-hidden="true"
               className="hidden text-center text-[11px] text-slate-400 dark:text-slate-500 lg:block"
             >
-              &copy; 26
+              {messages.footer.copyrightShort}
             </p>
           )}
         </div>

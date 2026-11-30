@@ -2,6 +2,8 @@
 
 import Link from 'next/link';
 import type { ComponentType, SVGProps } from 'react';
+import { useI18n, type Messages } from '@/lib/i18n';
+import { useSafePathname } from '@/lib/navigation/use-safe-pathname';
 import { cn } from './cn';
 import {
   BookOpenIcon,
@@ -11,7 +13,6 @@ import {
   LockIcon,
   TargetIcon,
 } from './icons';
-import { useSafePathname } from '@/lib/navigation/use-safe-pathname';
 
 export type BottomNavFeatureKey =
   | 'roadmap_generator'
@@ -68,6 +69,23 @@ export const LEARNER_BOTTOM_NAV_TABS: readonly BottomNavTab[] = [
   },
 ];
 
+function resolveBottomNavLabel(href: string, messages: Messages, fallback: string): string {
+  switch (href) {
+    case '/today':
+      return messages.nav.today;
+    case '/roadmaps':
+      return messages.nav.roadmap;
+    case '/daily-plan':
+      return messages.nav.dailyPlan;
+    case '/progress':
+      return messages.nav.progress;
+    case '/mentor':
+      return messages.nav.mentor;
+    default:
+      return fallback;
+  }
+}
+
 export type BottomNavigationProps = {
   pathname?: string;
   todayReadyDot?: boolean;
@@ -93,11 +111,12 @@ export function BottomNavigation({
 }: BottomNavigationProps) {
   const safePathname = useSafePathname();
   const currentPath = pathnameProp ?? safePathname;
+  const { messages, t } = useI18n();
 
   return (
     <nav
       role="navigation"
-      aria-label="Primary Mobile Navigation"
+      aria-label={messages.nav.bottomNav.ariaLabel}
       className={cn(
         'fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur pb-[env(safe-area-inset-bottom)] dark:border-slate-800 dark:bg-slate-900/95 md:hidden',
         className,
@@ -111,11 +130,16 @@ export function BottomNavigation({
             tab.featureKey && effectiveAccess?.[tab.featureKey] === false,
           );
           const showReadyDot = tab.href === '/today' && todayReadyDot;
+          const localizedLabel = resolveBottomNavLabel(
+            tab.href,
+            messages,
+            tab.label,
+          );
           const accessibleLabel = locked
-            ? `${tab.label} (feature restricted)`
+            ? t('nav.bottomNav.restrictedSuffix', { label: localizedLabel })
             : showReadyDot
-              ? `${tab.label} (ready)`
-              : tab.label;
+              ? t('nav.bottomNav.readySuffix', { label: localizedLabel })
+              : localizedLabel;
 
           return (
             <li key={tab.href} className="flex">
@@ -146,9 +170,17 @@ export function BottomNavigation({
                     />
                   )}
                 </span>
-                <span className="truncate">{tab.label}</span>
-                {showReadyDot && <span className="sr-only">Ready</span>}
-                {locked && <span className="sr-only">Restricted</span>}
+                <span className="truncate">{localizedLabel}</span>
+                {showReadyDot && (
+                  <span className="sr-only">
+                    {messages.nav.bottomNav.readySrOnly}
+                  </span>
+                )}
+                {locked && (
+                  <span className="sr-only">
+                    {messages.nav.bottomNav.restrictedSrOnly}
+                  </span>
+                )}
               </Link>
             </li>
           );

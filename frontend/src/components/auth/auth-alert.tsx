@@ -3,6 +3,7 @@
 import { memo, useCallback, useState, type FocusEvent, type SyntheticEvent } from "react";
 import { Alert } from "@/components/ui/alert";
 import { mapActionResult, type ActionErrorLike } from "@/lib/api/error-mapper";
+import { useI18n } from "@/lib/i18n";
 
 /**
  * Tracks dismissal of the active server-action result on user field focus or change,
@@ -78,7 +79,8 @@ export const AuthAlert = memo(function AuthAlert({
   action?: { label: string; href?: string; onClick?: () => void };
   resetKey?: unknown;
 }) {
-  const mapped = mapActionResult(result);
+  const { locale } = useI18n();
+  const mapped = mapActionResult(result, locale);
   if (!mapped) return null;
   const isRateLimitWait =
     mapped.status === 423 ||

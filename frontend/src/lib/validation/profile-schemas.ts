@@ -5,6 +5,12 @@
 
 import type { ExperienceLevel } from '@/lib/api/client';
 import {
+  createTranslator,
+  getMessages,
+  readClientLocale,
+  type Locale,
+} from '@/lib/i18n';
+import {
   normalizeEmail,
   validateBdPhone,
   validateEmail,
@@ -30,7 +36,9 @@ const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 const DIGITS_ONLY_RE = /^\d+$/;
 const DECIMAL_NUMBER_RE = /^\d+(\.\d+)?$/;
 
-export function isNonSyntheticEmail(email: string | null | undefined): email is string {
+export function isNonSyntheticEmail(
+  email: string | null | undefined,
+): email is string {
   if (!email) return false;
   const normalized = normalizeEmail(email);
   return (
@@ -45,63 +53,81 @@ export function normalizeFullName(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ');
 }
 
-export function validateFullName(raw: string): Result<string> {
+export function validateFullName(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
+  const v = getMessages(locale).validation;
+  const t = createTranslator(locale);
   if (CONTROL_CHAR_RE.test(raw)) {
     return {
       ok: false,
-      error: 'Full name cannot contain control characters.',
+      error: v.fullNameControlChars,
     };
   }
   const value = normalizeFullName(raw);
   if (!value) {
-    return { ok: false, error: 'Enter your full name.' };
+    return { ok: false, error: v.fullNameRequired };
   }
   if (value.length < FULL_NAME_MIN) {
     return {
       ok: false,
-      error: `Full name must be at least ${FULL_NAME_MIN} characters.`,
+      error: t('validation.fullNameMin', { min: FULL_NAME_MIN }),
     };
   }
   if (value.length > FULL_NAME_MAX) {
     return {
       ok: false,
-      error: `Full name must be ${FULL_NAME_MAX} characters or fewer.`,
+      error: t('validation.fullNameMax', { max: FULL_NAME_MAX }),
     };
   }
   if (DIGITS_ONLY_RE.test(value.replace(/\s+/g, ''))) {
     return {
       ok: false,
-      error: 'Full name cannot contain only digits.',
+      error: v.fullNameDigitsOnly,
     };
   }
   return { ok: true, value };
 }
 
-export function validateCurrentRole(raw: string): Result<string> {
+export function validateCurrentRole(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
+  const v = getMessages(locale).validation;
+  const t = createTranslator(locale);
   if (CONTROL_CHAR_RE.test(raw)) {
     return {
       ok: false,
-      error: 'Current role cannot contain control characters.',
+      error: v.currentRoleControlChars,
     };
   }
   const value = raw.trim();
   if (!value) {
-    return { ok: false, error: 'Enter your current role or profession.' };
+    return { ok: false, error: v.currentRoleRequired };
   }
   if (value.length < CURRENT_ROLE_MIN || value.length > CURRENT_ROLE_MAX) {
     return {
       ok: false,
-      error: `Current role must be between ${CURRENT_ROLE_MIN} and ${CURRENT_ROLE_MAX} characters.`,
+      error: t('validation.currentRoleLength', {
+        min: CURRENT_ROLE_MIN,
+        max: CURRENT_ROLE_MAX,
+      }),
     };
   }
   return { ok: true, value };
 }
 
-export function validateEducation(raw: string): Result<string> {
+export function validateEducation(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
+  const v = getMessages(locale).validation;
+  const t = createTranslator(locale);
   if (CONTROL_CHAR_RE.test(raw)) {
     return {
       ok: false,
-      error: 'Education cannot contain control characters.',
+      error: v.educationControlChars,
     };
   }
   const value = raw.trim();
@@ -111,27 +137,40 @@ export function validateEducation(raw: string): Result<string> {
   if (value.length > EDUCATION_MAX) {
     return {
       ok: false,
-      error: `Education must be ${EDUCATION_MAX} characters or fewer.`,
+      error: t('validation.educationMax', { max: EDUCATION_MAX }),
     };
   }
   return { ok: true, value };
 }
 
-export function isValidExperienceLevel(value: string): value is ExperienceLevel {
+export function isValidExperienceLevel(
+  value: string,
+): value is ExperienceLevel {
   return (VALID_EXPERIENCE_LEVELS as readonly string[]).includes(value);
 }
 
-export function validateExperienceLevel(raw: string): Result<ExperienceLevel> {
+export function validateExperienceLevel(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<ExperienceLevel> {
   const value = raw.trim();
   if (!isValidExperienceLevel(value)) {
-    return { ok: false, error: 'Select your experience level.' };
+    return {
+      ok: false,
+      error: getMessages(locale).validation.experienceLevelRequired,
+    };
   }
   return { ok: true, value };
 }
 
 export function isValidIanaTimezone(raw: string): boolean {
   const value = raw.trim();
-  if (!value || CONTROL_CHAR_RE.test(value) || value.startsWith('+') || value.startsWith('-')) {
+  if (
+    !value ||
+    CONTROL_CHAR_RE.test(value) ||
+    value.startsWith('+') ||
+    value.startsWith('-')
+  ) {
     return false;
   }
   try {
@@ -142,12 +181,15 @@ export function isValidIanaTimezone(raw: string): boolean {
   }
 }
 
-export function validateIanaTimezone(raw: string): Result<string> {
+export function validateIanaTimezone(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
   const value = raw.trim();
   if (!isValidIanaTimezone(value)) {
     return {
       ok: false,
-      error: 'Enter a valid IANA timezone (e.g. Asia/Dhaka, UTC).',
+      error: getMessages(locale).validation.timezoneInvalid,
     };
   }
   return { ok: true, value };
@@ -170,27 +212,36 @@ export function parseValidDailyHours(raw: string): number | null {
   return num;
 }
 
-export function validateDailyHours(raw: string): Result<number> {
+export function validateDailyHours(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<number> {
   const parsed = parseValidDailyHours(raw);
   if (parsed === null) {
     return {
       ok: false,
-      error: 'Enter daily study hours between 0.5 and 12 in 0.5 increments.',
+      error: getMessages(locale).validation.dailyHoursInvalid,
     };
   }
   return { ok: true, value: parsed };
 }
 
-export function validateOptionalEmail(raw: string): Result<string> {
+export function validateOptionalEmail(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
   if (!raw.trim()) {
     return { ok: true, value: '' };
   }
-  return validateEmail(raw);
+  return validateEmail(raw, locale);
 }
 
-export function validateOptionalBdPhone(raw: string): Result<string> {
+export function validateOptionalBdPhone(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
   if (!raw.trim()) {
     return { ok: true, value: '' };
   }
-  return validateBdPhone(raw);
+  return validateBdPhone(raw, locale);
 }

@@ -14,12 +14,19 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from 'react';
+import { logoutAction } from '@/lib/auth/actions';
+import {
+  resolveShellUserDisplay,
+  type ShellUserInfo,
+} from '@/lib/auth/user-display';
+import { useI18n, type Messages, type TranslateFn } from '@/lib/i18n';
+import { useSafePathname } from '@/lib/navigation/use-safe-pathname';
+import { rotateTelemetrySessionId } from '@/lib/telemetry/telemetry';
 import { cn } from './cn';
 import {
   BellIcon,
   CheckCircleIcon,
   ChevronDownIcon,
-  GlobeIcon,
   InfoIcon,
   LogOutIcon,
   MenuIcon,
@@ -27,13 +34,7 @@ import {
   SettingsIcon,
   UserIcon,
 } from './icons';
-import { logoutAction } from '@/lib/auth/actions';
-import { rotateTelemetrySessionId } from '@/lib/telemetry/telemetry';
-import {
-  resolveShellUserDisplay,
-  type ShellUserInfo,
-} from '@/lib/auth/user-display';
-import { useSafePathname } from '@/lib/navigation/use-safe-pathname';
+import { LanguageSwitcher } from './language-switcher';
 
 export type HeaderVariant = 'public' | 'authenticated' | 'admin';
 
@@ -67,17 +68,14 @@ export interface HeaderProps {
   mobileTriggerRef?: RefObject<HTMLButtonElement | null>;
 }
 
-const publicNav: HeaderNavItem[] = [
-  { href: '/', label: 'Home' },
-  { href: '/login', label: 'Sign in' },
-  { href: '/register', label: 'Create account' },
-];
-
-const publicAuthenticatedNav: HeaderNavItem[] = [
-  { href: '/', label: 'Home' },
-  { href: '/dashboard', label: 'Sign in' },
-  { href: '/dashboard', label: 'Create account' },
-];
+function buildPublicNav(messages: Messages, isAuthenticated: boolean): HeaderNavItem[] {
+  const targetHref = isAuthenticated ? '/dashboard' : undefined;
+  return [
+    { href: '/', label: messages.nav.home },
+    { href: targetHref ?? '/login', label: messages.nav.signIn },
+    { href: targetHref ?? '/register', label: messages.nav.createAccount },
+  ];
+}
 
 interface QuickSearchRoute {
   href: string;
@@ -88,91 +86,93 @@ interface QuickSearchRoute {
   hrefLower: string;
 }
 
-const QUICK_SEARCH_ROUTES: readonly QuickSearchRoute[] = [
-  {
-    href: '/dashboard',
-    label: 'Dashboard',
-    keywords: 'dashboard overview workspace',
-    restrictedWhenSuspended: true,
-    labelLower: 'dashboard',
-    hrefLower: '/dashboard',
-  },
-  {
-    href: '/today',
-    label: 'Today',
-    keywords: 'today learning study lesson topic',
-    restrictedWhenSuspended: true,
-    labelLower: 'today',
-    hrefLower: '/today',
-  },
-  {
-    href: '/daily-plan',
-    label: 'Daily Plan',
-    keywords: 'daily plan schedule sequence days rebuild',
-    restrictedWhenSuspended: true,
-    labelLower: 'daily plan',
-    hrefLower: '/daily-plan',
-  },
-  {
-    href: '/profile',
-    label: 'Profile',
-    keywords: 'profile name role experience education',
-    restrictedWhenSuspended: true,
-    labelLower: 'profile',
-    hrefLower: '/profile',
-  },
-  {
-    href: '/career-profile',
-    label: 'Career Goals',
-    keywords: 'career goals skills preferences roadmap track',
-    restrictedWhenSuspended: true,
-    labelLower: 'career goals',
-    hrefLower: '/career-profile',
-  },
-  {
-    href: '/settings',
-    label: 'Account Settings',
-    keywords: 'settings timezone hours contact delete account',
-    restrictedWhenSuspended: false,
-    labelLower: 'account settings',
-    hrefLower: '/settings',
-  },
-];
+function buildQuickSearchRoutes(
+  variant: HeaderVariant,
+  messages: Messages,
+): readonly QuickSearchRoute[] {
+  if (variant === 'admin') {
+    const items = [
+      {
+        href: '/admin',
+        label: messages.nav.admin.adminDashboard,
+        keywords:
+          'admin dashboard usage telemetry cost audit logs অ্যাডমিন ড্যাশবোর্ড',
+        restrictedWhenSuspended: true,
+      },
+      {
+        href: '/admin/users',
+        label: messages.nav.admin.adminUsers,
+        keywords:
+          'admin users suspend reactivate search accounts অ্যাডমিন ব্যবহারকারী',
+        restrictedWhenSuspended: true,
+      },
+      {
+        href: '/admin/features',
+        label: messages.nav.admin.adminFeatureControls,
+        keywords:
+          'admin features flags overrides technology update অ্যাডমিন ফিচার নিয়ন্ত্রণ',
+        restrictedWhenSuspended: true,
+      },
+      {
+        href: '/admin/audit-logs',
+        label: messages.nav.admin.adminAuditLogs,
+        keywords:
+          'admin audit logs history actions trail অ্যাডমিন অডিট লগ',
+        restrictedWhenSuspended: true,
+      },
+    ];
+    return items.map((item) => ({
+      ...item,
+      labelLower: item.label.toLowerCase(),
+      hrefLower: item.href.toLowerCase(),
+    }));
+  }
 
-const ADMIN_QUICK_SEARCH_ROUTES: readonly QuickSearchRoute[] = [
-  {
-    href: '/admin',
-    label: 'Admin Dashboard',
-    keywords: 'admin dashboard usage telemetry cost audit logs',
-    restrictedWhenSuspended: true,
-    labelLower: 'admin dashboard',
-    hrefLower: '/admin',
-  },
-  {
-    href: '/admin/users',
-    label: 'Admin Users',
-    keywords: 'admin users suspend reactivate search accounts',
-    restrictedWhenSuspended: true,
-    labelLower: 'admin users',
-    hrefLower: '/admin/users',
-  },
-  {
-    href: '/admin/features',
-    label: 'Admin Feature Controls',
-    keywords: 'admin features flags overrides technology update',
-    restrictedWhenSuspended: true,
-    labelLower: 'admin feature controls',
-    hrefLower: '/admin/features',
-  },
-  {
-    href: '/admin/audit-logs',
-    label: 'Admin Audit Logs',
-    keywords: 'admin audit logs history actions trail',
-    restrictedWhenSuspended: true,
-    labelLower: 'admin audit logs',
-    hrefLower: '/admin/audit-logs',
-  },
-];
+  const items = [
+    {
+      href: '/dashboard',
+      label: messages.nav.dashboard,
+      keywords: 'dashboard overview workspace ড্যাশবোর্ড',
+      restrictedWhenSuspended: true,
+    },
+    {
+      href: '/today',
+      label: messages.nav.today,
+      keywords: 'today learning study lesson topic আজকের পড়াশোনা',
+      restrictedWhenSuspended: true,
+    },
+    {
+      href: '/daily-plan',
+      label: messages.nav.dailyPlan,
+      keywords: 'daily plan schedule sequence days rebuild দৈনিক পরিকল্পনা',
+      restrictedWhenSuspended: true,
+    },
+    {
+      href: '/profile',
+      label: messages.nav.profile,
+      keywords: 'profile name role experience education প্রোফাইল',
+      restrictedWhenSuspended: true,
+    },
+    {
+      href: '/career-profile',
+      label: messages.nav.careerGoals,
+      keywords: 'career goals skills preferences roadmap track ক্যারিয়ার লক্ষ্য',
+      restrictedWhenSuspended: true,
+    },
+    {
+      href: '/settings',
+      label: messages.nav.accountSettings,
+      keywords:
+        'settings timezone hours contact delete account সেটিংস অ্যাকাউন্ট সেটিংস',
+      restrictedWhenSuspended: false,
+    },
+  ];
+  return items.map((item) => ({
+    ...item,
+    labelLower: item.label.toLowerCase(),
+    hrefLower: item.href.toLowerCase(),
+  }));
+}
 
 type ConnectivityBannerState = 'online' | 'offline' | 'reconnected';
 
@@ -255,7 +255,11 @@ const getConnectivitySnapshot = (): ConnectivityBannerState => {
 
 const getServerConnectivity = (): ConnectivityBannerState => 'online';
 
-const OfflineBanner = memo(function OfflineBanner() {
+const OfflineBanner = memo(function OfflineBanner({
+  message,
+}: {
+  message: string;
+}) {
   return (
     <div
       role="status"
@@ -263,12 +267,16 @@ const OfflineBanner = memo(function OfflineBanner() {
       className="flex items-center gap-2 border-b border-feedback-info-border bg-feedback-info-background px-4 py-2 text-body-sm text-feedback-info-text"
     >
       <InfoIcon className="shrink-0 text-feedback-info-icon" />
-      <span>You are offline. Reconnect to continue learning.</span>
+      <span>{message}</span>
     </div>
   );
 });
 
-const ReconnectedBanner = memo(function ReconnectedBanner() {
+const ReconnectedBanner = memo(function ReconnectedBanner({
+  message,
+}: {
+  message: string;
+}) {
   return (
     <div
       role="status"
@@ -276,7 +284,7 @@ const ReconnectedBanner = memo(function ReconnectedBanner() {
       className="flex items-center gap-2 border-b border-feedback-success-border bg-feedback-success-background px-4 py-2 text-body-sm text-feedback-success-text"
     >
       <CheckCircleIcon className="shrink-0 text-feedback-success-icon" />
-      <span>Back online. Your connection has been restored.</span>
+      <span>{message}</span>
     </div>
   );
 });
@@ -286,24 +294,27 @@ const PublicHeader = memo(function PublicHeader({
   actions,
   showOffline,
   showReconnected,
+  messages,
 }: {
   items: HeaderNavItem[];
   actions?: React.ReactNode;
   showOffline: boolean;
   showReconnected: boolean;
+  messages: Messages;
 }) {
   return (
     <>
-      <header
-        className="sticky top-0 z-30 flex h-16 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-slate-200/80 bg-white/95 px-4 text-slate-900 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95 dark:text-slate-100 lg:px-8"
-      >
+      <header className="sticky top-0 z-30 flex h-16 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-slate-200/80 bg-white/95 px-4 text-slate-900 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95 dark:text-slate-100 lg:px-8">
         <Link
           href="/"
           className="flex min-h-11 items-center text-heading-sm font-semibold transition-colors hover:text-teal-700 dark:hover:text-teal-300"
         >
-          AI Career Mentor
+          {messages.common.brandName}
         </Link>
-        <nav aria-label="Primary" className="flex flex-wrap items-center gap-1">
+        <nav
+          aria-label={messages.nav.sidebar.primaryNavAria}
+          className="flex flex-wrap items-center gap-1"
+        >
           {items.map((i) => (
             <Link
               key={`${i.href}:${i.label}`}
@@ -313,11 +324,16 @@ const PublicHeader = memo(function PublicHeader({
               {i.label}
             </Link>
           ))}
+          <LanguageSwitcher className="ml-1" />
           {actions}
         </nav>
       </header>
-      {showOffline && <OfflineBanner />}
-      {showReconnected && <ReconnectedBanner />}
+      {showOffline && (
+        <OfflineBanner message={messages.header.connectivity.offline} />
+      )}
+      {showReconnected && (
+        <ReconnectedBanner message={messages.header.connectivity.reconnected} />
+      )}
     </>
   );
 });
@@ -329,6 +345,7 @@ const HeaderQuickSearch = memo(function HeaderQuickSearch({
   searchQuery,
   isSearchOpen,
   filteredRoutes,
+  messages,
   onFocus,
   onChange,
   onResultClick,
@@ -339,20 +356,24 @@ const HeaderQuickSearch = memo(function HeaderQuickSearch({
   searchQuery: string;
   isSearchOpen: boolean;
   filteredRoutes: readonly QuickSearchRoute[];
+  messages: Messages;
   onFocus: () => void;
   onChange: (e: ChangeEvent<HTMLInputElement>) => void;
   onResultClick: () => void;
 }) {
   return (
-    <div ref={containerRef} className="relative flex min-w-0 flex-1 sm:flex-initial">
+    <div
+      ref={containerRef}
+      className="relative flex min-w-0 flex-1 sm:flex-initial"
+    >
       <div className="flex min-w-0 flex-1 max-w-[10.5rem] items-center gap-2 rounded-full border border-slate-200/80 bg-slate-100/80 px-4 py-1.5 text-sm transition-colors focus-within:border-teal-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-teal-500/20 dark:border-slate-700/70 dark:bg-slate-800/80 dark:focus-within:bg-slate-900 sm:max-w-none sm:w-60 md:w-72">
         <SearchIcon className="h-4 w-4 shrink-0 text-slate-400" />
         <input
           ref={inputRef}
           type="search"
-          aria-label="Quick Search"
+          aria-label={messages.header.quickSearch.ariaLabel}
           aria-controls={isSearchOpen ? searchListboxId : undefined}
-          placeholder="Quick Search..."
+          placeholder={messages.header.quickSearch.placeholder}
           value={searchQuery}
           onFocus={onFocus}
           onChange={onChange}
@@ -364,7 +385,7 @@ const HeaderQuickSearch = memo(function HeaderQuickSearch({
         <div
           id={searchListboxId}
           role="region"
-          aria-label="Quick search results"
+          aria-label={messages.header.quickSearch.resultsAriaLabel}
           className="absolute left-0 top-full z-50 mt-2 w-72 rounded-xl border border-slate-200/80 bg-white py-2 shadow-lg ring-1 ring-slate-900/5 dark:border-slate-800 dark:bg-slate-900"
         >
           {filteredRoutes.length > 0 ? (
@@ -384,7 +405,7 @@ const HeaderQuickSearch = memo(function HeaderQuickSearch({
             </ul>
           ) : (
             <p className="px-4 py-2 text-xs text-slate-500 dark:text-slate-400">
-              No matching workspace pages.
+              {messages.header.quickSearch.noMatches}
             </p>
           )}
         </div>
@@ -398,12 +419,14 @@ const HeaderNotifications = memo(function HeaderNotifications({
   triggerRef,
   notificationsId,
   isOpen,
+  messages,
   onToggle,
 }: {
   containerRef: RefObject<HTMLDivElement | null>;
   triggerRef: RefObject<HTMLButtonElement | null>;
   notificationsId: string;
   isOpen: boolean;
+  messages: Messages;
   onToggle: () => void;
 }) {
   return (
@@ -411,7 +434,7 @@ const HeaderNotifications = memo(function HeaderNotifications({
       <button
         ref={triggerRef}
         type="button"
-        aria-label="Notifications"
+        aria-label={messages.header.notifications.ariaLabel}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         aria-controls={notificationsId}
@@ -425,14 +448,14 @@ const HeaderNotifications = memo(function HeaderNotifications({
         <div
           id={notificationsId}
           role="dialog"
-          aria-label="Notifications"
+          aria-label={messages.header.notifications.ariaLabel}
           className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-slate-200/80 bg-white p-4 shadow-lg ring-1 ring-slate-900/5 dark:border-slate-800 dark:bg-slate-900"
         >
           <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-            Notifications
+            {messages.header.notifications.title}
           </p>
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            You are all caught up. No new notifications.
+            {messages.header.notifications.empty}
           </p>
         </div>
       )}
@@ -452,6 +475,8 @@ const HeaderUserMenu = memo(function HeaderUserMenu({
   roleLabel,
   isSuspended,
   signOutAction,
+  messages,
+  t,
   onToggle,
   onTriggerKeyDown,
   onMenuKeyDown,
@@ -468,6 +493,8 @@ const HeaderUserMenu = memo(function HeaderUserMenu({
   roleLabel: string;
   isSuspended: boolean;
   signOutAction: () => Promise<void> | void;
+  messages: Messages;
+  t: TranslateFn;
   onToggle: () => void;
   onTriggerKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
   onMenuKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
@@ -478,7 +505,9 @@ const HeaderUserMenu = memo(function HeaderUserMenu({
       <button
         ref={triggerRef}
         type="button"
-        aria-label={`User menu (${displayName})`}
+        aria-label={t('header.userMenu.triggerAriaLabel', {
+          name: displayName,
+        })}
         aria-expanded={isOpen}
         aria-haspopup="menu"
         aria-controls={userMenuId}
@@ -515,12 +544,14 @@ const HeaderUserMenu = memo(function HeaderUserMenu({
           ref={cardRef}
           id={userMenuId}
           role="menu"
-          aria-label="User profile menu"
+          aria-label={messages.header.userMenu.menuAriaLabel}
           onKeyDown={onMenuKeyDown}
           className="absolute right-0 top-full z-50 mt-2 w-56 rounded-xl border border-slate-200/80 bg-white py-2 shadow-lg ring-1 ring-slate-900/5 dark:border-slate-800 dark:bg-slate-900"
         >
           <div className="border-b border-slate-100 px-4 py-2 text-xs font-semibold text-slate-500 dark:border-slate-800 dark:text-slate-400">
-            {isAdmin ? 'Admin' : 'Welcome back 👋!'}
+            {isAdmin
+              ? messages.common.userFallback.admin
+              : messages.header.userMenu.welcomeBack}
           </div>
 
           {!isAdmin && !isSuspended && (
@@ -531,7 +562,7 @@ const HeaderUserMenu = memo(function HeaderUserMenu({
               className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800/80 dark:hover:text-white cursor-pointer"
             >
               <UserIcon className="h-4 w-4 shrink-0 text-slate-400" />
-              <span>Profile</span>
+              <span>{messages.nav.profile}</span>
             </Link>
           )}
 
@@ -543,7 +574,7 @@ const HeaderUserMenu = memo(function HeaderUserMenu({
               className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800/80 dark:hover:text-white cursor-pointer"
             >
               <SettingsIcon className="h-4 w-4 shrink-0 text-slate-400" />
-              <span>Account Settings</span>
+              <span>{messages.nav.accountSettings}</span>
             </Link>
           )}
 
@@ -562,7 +593,7 @@ const HeaderUserMenu = memo(function HeaderUserMenu({
               className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-rose-600 transition-colors hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10 cursor-pointer"
             >
               <LogOutIcon className="h-4 w-4 shrink-0" />
-              <span>Sign Out</span>
+              <span>{messages.nav.signOut}</span>
             </button>
           </form>
         </div>
@@ -586,6 +617,7 @@ export const Header = memo(function Header({
   mobileTriggerRef,
 }: HeaderProps) {
   const pathname = useSafePathname();
+  const { locale, messages, t } = useI18n();
   const browserConnectivity = useSyncExternalStore(
     subscribeConnectivity,
     getConnectivitySnapshot,
@@ -653,21 +685,27 @@ export const Header = memo(function Header({
               phone: userPhone,
             }
           : null,
+        locale,
       ),
-    [hasUser, userFullName, userCurrentRole, userEmail, userPhone],
+    [hasUser, userFullName, userCurrentRole, userEmail, userPhone, locale],
   );
 
   const isAdminVariant = variant === 'admin';
-  const effectiveDisplayName = isAdminVariant ? 'Admin' : displayName;
+  const effectiveDisplayName = isAdminVariant
+    ? messages.common.userFallback.admin
+    : displayName;
   const effectiveInitials = isAdminVariant ? 'AD' : initials;
   const effectiveRoleLabel = isAdminVariant ? '' : roleLabel;
+
+  const quickSearchRoutes = useMemo(
+    () => buildQuickSearchRoutes(variant, messages),
+    [variant, messages],
+  );
 
   const filteredRoutes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
-    const routes =
-      variant === 'admin' ? ADMIN_QUICK_SEARCH_ROUTES : QUICK_SEARCH_ROUTES;
-    return routes.filter((item) => {
+    return quickSearchRoutes.filter((item) => {
       if (isSuspended && item.restrictedWhenSuspended) return false;
       return (
         item.labelLower.includes(q) ||
@@ -675,7 +713,7 @@ export const Header = memo(function Header({
         item.keywords.includes(q)
       );
     });
-  }, [searchQuery, isSuspended, variant]);
+  }, [searchQuery, isSuspended, quickSearchRoutes]);
 
   useEffect(() => {
     if (!isUserMenuOpen && !isNotificationsOpen && !isSearchOpen) {
@@ -755,7 +793,9 @@ export const Header = memo(function Header({
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
       const items = Array.from(
-        userMenuCardRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [],
+        userMenuCardRef.current?.querySelectorAll<HTMLElement>(
+          '[role="menuitem"]',
+        ) ?? [],
       );
       if (items.length === 0) return;
 
@@ -822,13 +862,14 @@ export const Header = memo(function Header({
 
   if (variant === 'public') {
     const isAuthenticated = authenticated ?? hasUser;
-    const items = nav ?? (isAuthenticated ? publicAuthenticatedNav : publicNav);
+    const items = nav ?? buildPublicNav(messages, isAuthenticated);
     return (
       <PublicHeader
         items={items}
         actions={actions}
         showOffline={showOffline}
         showReconnected={showReconnected}
+        messages={messages}
       />
     );
   }
@@ -842,7 +883,7 @@ export const Header = memo(function Header({
             <button
               ref={mobileTriggerRef}
               type="button"
-              aria-label="Open sidebar"
+              aria-label={messages.nav.sidebar.openSidebar}
               aria-expanded={isMobileMenuOpen}
               aria-controls={sidebarId}
               onClick={onOpenMobileMenu}
@@ -859,6 +900,7 @@ export const Header = memo(function Header({
             searchQuery={searchQuery}
             isSearchOpen={isSearchOpen}
             filteredRoutes={filteredRoutes}
+            messages={messages}
             onFocus={handleSearchFocus}
             onChange={handleSearchChange}
             onResultClick={handleSearchResultClick}
@@ -866,23 +908,17 @@ export const Header = memo(function Header({
         </div>
 
         {/* Right Utility & User Profile Area */}
-        <div className="flex shrink-0 items-center gap-2.5 sm:gap-3.5">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-3.5">
           {!isAdminVariant && (
             <>
-              <span
-                aria-label="Language mode: Bangla and English"
-                title="Bangla & English mixed-language support"
-                className="hidden items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 sm:inline-flex"
-              >
-                <GlobeIcon className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
-                <span>BN / EN</span>
-              </span>
+              <LanguageSwitcher />
 
               <HeaderNotifications
                 containerRef={notificationsContainerRef}
                 triggerRef={notificationsTriggerRef}
                 notificationsId={notificationsId}
                 isOpen={isNotificationsOpen}
+                messages={messages}
                 onToggle={handleToggleNotifications}
               />
 
@@ -906,6 +942,8 @@ export const Header = memo(function Header({
             roleLabel={effectiveRoleLabel}
             isSuspended={isSuspended}
             signOutAction={signOutAction}
+            messages={messages}
+            t={t}
             onToggle={handleToggleUserMenu}
             onTriggerKeyDown={handleUserTriggerKeyDown}
             onMenuKeyDown={handleMenuKeyDown}
@@ -914,8 +952,12 @@ export const Header = memo(function Header({
         </div>
       </header>
 
-      {showOffline && <OfflineBanner />}
-      {showReconnected && <ReconnectedBanner />}
+      {showOffline && (
+        <OfflineBanner message={messages.header.connectivity.offline} />
+      )}
+      {showReconnected && (
+        <ReconnectedBanner message={messages.header.connectivity.reconnected} />
+      )}
     </>
   );
 });

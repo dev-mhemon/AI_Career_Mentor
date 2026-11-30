@@ -1,4 +1,12 @@
 /** Central mapper: ApiError / UnauthorizedError / NetworkError -> UI-ready error model. Pure; no I/O. */
+import {
+  createTranslator,
+  en,
+  getMessages,
+  readClientLocale,
+  type Locale,
+  type Messages,
+} from '@/lib/i18n';
 import { ApiError, NetworkError } from './client';
 import type {
   M05OperationInput,
@@ -27,412 +35,118 @@ export interface MappedError {
 
 function fieldErrorsOf(err: ApiError): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const d of err.details ?? []) if (d.field && !(d.field in out)) out[d.field] = d.message;
+  for (const d of err.details ?? [])
+    if (d.field && !(d.field in out)) out[d.field] = d.message;
   return out;
 }
 
 export const INVALID_CREDENTIALS_MESSAGE =
-  'Please verify your credentials. The password entered is incorrect.';
+  en.errors.invalidCredentials;
+
+type SafeCodeKey = keyof Messages['errors']['safeCodes'];
+type M05CodeKey = keyof Messages['errors']['m05Codes'];
 
 /**
- * Curated user-facing mappings for M04 AI/Job and M06 Roadmap domain error codes (`C05` §16.4 / §16.5 / §16.6).
- * Never echoes raw `error.message` so provider/model/internal details cannot leak to the UI.
+ * Metadata for M04 AI/Job and M06–M12 domain error codes (`C05` §16.4 / §16.5 / §16.6).
+ * Message text is resolved from the active locale catalog (`messages.errors.safeCodes`).
  */
-const SAFE_CODE_ERRORS: Readonly<
-  Record<string, { message: string; tone: ErrorTone; retryable: boolean }>
+const SAFE_CODE_META: Readonly<
+  Record<SafeCodeKey, { tone: ErrorTone; retryable: boolean }>
 > = {
-  AI_TIMEOUT: {
-    message:
-      'AI generation timed out. Your information has been saved. Please try again.',
-    tone: 'warning',
-    retryable: true,
-  },
-  AI_SERVICE_ERROR: {
-    message:
-      'AI service is temporarily unavailable. Your information has been saved. Please try again later.',
-    tone: 'error',
-    retryable: true,
-  },
-  AI_GENERATION_FAILED: {
-    message:
-      "We couldn't generate this right now. Your information has been saved. Please try again.",
-    tone: 'error',
-    retryable: true,
-  },
-  AI_VALIDATION_FAILED: {
-    message:
-      'Generated output could not be verified and was discarded. Your information has been saved. Please try again.',
-    tone: 'error',
-    retryable: true,
-  },
-  AI_BUDGET_EXHAUSTED: {
-    message:
-      'AI capacity is temporarily unavailable. Your existing roadmaps, plans, and progress remain accessible.',
-    tone: 'warning',
-    retryable: true,
-  },
-  JOB_NOT_FOUND: {
-    message: 'This background task could not be found.',
-    tone: 'warning',
-    retryable: false,
-  },
-  IDEMPOTENCY_KEY_REUSED: {
-    message:
-      'This request key was already used for a different action. Please refresh and try again.',
-    tone: 'warning',
-    retryable: false,
-  },
-  STALE_JOB_INPUT: {
-    message:
-      'Your saved data changed before this task could complete. Please refresh and try again.',
-    tone: 'warning',
-    retryable: false,
-  },
-  DRAFT_STALE: {
-    message:
-      'Your profile or career goal changed after this draft was generated. Refresh the draft before locking.',
-    tone: 'warning',
-    retryable: false,
-  },
-  STALE_VERSION: {
-    message:
-      'A newer version of this roadmap exists. Reload the latest version before continuing.',
-    tone: 'warning',
-    retryable: false,
-  },
-  LARGE_ROADMAP_CONFIRMATION_REQUIRED: {
-    message:
-      'This roadmap exceeds 45 active topics. Confirm that you want to lock a large roadmap before continuing.',
-    tone: 'warning',
-    retryable: false,
-  },
-  RESOURCE_CONFLICT: {
-    message:
-      'A roadmap already exists for this career goal, or an active update is already in progress.',
-    tone: 'warning',
-    retryable: false,
-  },
-  ROADMAP_LIMIT_REACHED: {
-    message:
-      'You have reached the maximum of 3 active roadmaps. Archive an existing roadmap before generating a new one.',
-    tone: 'warning',
-    retryable: false,
-  },
-  INVALID_STATE_TRANSITION: {
-    message:
-      'This action is not allowed in the roadmap’s current state. Refresh to inspect the latest status.',
-    tone: 'warning',
-    retryable: false,
-  },
-  RESOURCE_NOT_FOUND: {
-    message: 'The requested roadmap or resource could not be found.',
-    tone: 'warning',
-    retryable: false,
-  },
-  VERSION_NOT_FOUND: {
-    message: 'The requested roadmap version could not be found.',
-    tone: 'warning',
-    retryable: false,
-  },
-  NO_OPEN_DRAFT: {
-    message:
-      'There is no open draft for this roadmap. View the current locked version instead.',
-    tone: 'warning',
-    retryable: false,
-  },
-  PROFILE_INCOMPLETE: {
-    message:
-      'Complete your profile and confirm a career goal before generating a roadmap.',
-    tone: 'warning',
-    retryable: false,
-  },
-  LEVEL_NOT_CONFIRMED: {
-    message:
-      'Confirm your target career level (Junior, Mid, or Senior) before generating a roadmap.',
-    tone: 'warning',
-    retryable: false,
-  },
-  FEATURE_DISABLED: {
-    message:
-      'Roadmap generation is currently unavailable. Your existing roadmaps, versions, and progress remain accessible.',
-    tone: 'info',
-    retryable: false,
-  },
-  RATE_LIMIT_EXCEEDED: {
-    message:
-      'Roadmap generation limit reached. Your existing roadmaps remain accessible. Please wait before trying again.',
-    tone: 'warning',
-    retryable: true,
-  },
-  DAILY_PLAN_NOT_FOUND: {
-    message:
-      'No Daily Plan exists for this roadmap yet. Confirm your daily study hours to create one.',
-    tone: 'info',
-    retryable: false,
-  },
-  NO_FOCUS_ROADMAP: {
-    message:
-      'No Focus Roadmap is currently selected. Lock or set a Focus Roadmap first.',
-    tone: 'info',
-    retryable: false,
-  },
-  DAILY_PLAN_EXISTS: {
-    message:
-      'A Daily Plan already exists for this roadmap. Use Rebuild Plan if you want to adjust daily study hours.',
-    tone: 'warning',
-    retryable: false,
-  },
-  LEARNING_HOURS_REQUIRED: {
-    message:
-      'Choose daily study hours between 0.5 and 12 hours in 0.5-hour increments before continuing.',
-    tone: 'warning',
-    retryable: false,
-  },
-  ROADMAP_NOT_LOCKED: {
-    message:
-      'This roadmap must be locked before creating or rebuilding a Daily Plan or requesting roadmap merge changes.',
-    tone: 'warning',
-    retryable: false,
-  },
-  ROADMAP_ARCHIVED: {
-    message:
-      'This roadmap is archived and read-only. Select an active locked roadmap instead.',
-    tone: 'warning',
-    retryable: false,
-  },
-  MERGE_ALREADY_PROPOSED: {
-    message:
-      'A merge proposal is already open or being generated for this roadmap. Wait for generation to finish, or review, accept, or reject the existing proposal before requesting another change.',
-    tone: 'warning',
-    retryable: false,
-  },
-  MERGE_NOT_PENDING: {
-    message:
-      'This merge proposal is no longer pending. Refresh to inspect its latest status.',
-    tone: 'warning',
-    retryable: false,
-  },
-  MERGE_EXPANSION_ACK_REQUIRED: {
-    message:
-      'The resulting roadmap is above the recommended topic limit. Confirm the acknowledgement checkbox before accepting this merge.',
-    tone: 'warning',
-    retryable: false,
-  },
-  LEVEL_UNCHANGED: {
-    message:
-      'Choose a Career Level different from your roadmap’s current target level before requesting a level change.',
-    tone: 'warning',
-    retryable: false,
-  },
-  UNDO_NOT_AVAILABLE: {
-    message:
-      'Undo is no longer available because no recent merge can be undone or post-merge learning has already started. Request a new merge proposal for further changes.',
-    tone: 'info',
-    retryable: false,
-  },
-  PLAN_ITEM_NOT_AVAILABLE: {
-    message:
-      'This study unit is not ready for a practice quiz yet. Ensure the roadmap is locked and today’s study guide has finished preparing.',
-    tone: 'warning',
-    retryable: false,
-  },
-  QUIZ_NOT_STARTED: {
-    message:
-      'Start the practice quiz before saving or submitting answers.',
-    tone: 'warning',
-    retryable: false,
-  },
-  QUIZ_NOT_SUBMITTED: {
-    message:
-      'Submit this practice quiz first to view your graded results and feedback.',
-    tone: 'info',
-    retryable: false,
-  },
-  QUIZ_ALREADY_SUBMITTED: {
-    message:
-      'This quiz attempt has already been submitted. View your results below.',
-    tone: 'info',
-    retryable: false,
-  },
-  NO_ANSWERS_SUBMITTED: {
-    message:
-      'Answer at least one question—or select "I don’t know"—before submitting the quiz.',
-    tone: 'warning',
-    retryable: false,
-  },
-  UNANSWERED_CONFIRMATION_REQUIRED: {
-    message:
-      'Some questions are still unanswered. Confirm whether you want to submit anyway or go back to finish.',
-    tone: 'warning',
-    retryable: false,
-  },
-  QUESTION_NOT_IN_QUIZ: {
-    message:
-      'One or more answers did not match this quiz attempt. Refresh the quiz and try again.',
-    tone: 'warning',
-    retryable: false,
-  },
-  RETRY_LIMIT_REACHED: {
-    message:
-      'You have already completed the single retry permitted for this topic’s practice quiz.',
-    tone: 'info',
-    retryable: false,
-  },
-  REVIEW_NOT_RETRYABLE: {
-    message:
-      'This free-response answer was recorded as a non-attempt and cannot be retried for AI review.',
-    tone: 'info',
-    retryable: false,
-  },
-  RAW_RESPONSE_EXPIRED: {
-    message:
-      'The original free-response text has expired under the 90-day privacy retention policy and can no longer be re-evaluated.',
-    tone: 'info',
-    retryable: false,
-  },
-  CONVERSATION_NOT_FOUND: {
-    message:
-      'This mentor conversation could not be found. Select another conversation or start a new one.',
-    tone: 'warning',
-    retryable: false,
-  },
-  UNSUPPORTED_LANGUAGE: {
-    message:
-      'Please write your message in Bangla, English, or natural Bangla-English mixed language.',
-    tone: 'warning',
-    retryable: false,
-  },
-  TARGET_NOT_RATABLE: {
-    message:
-      'This item cannot be rated with stars. Use Report issue instead where available.',
-    tone: 'warning',
-    retryable: false,
-  },
-  TARGET_NOT_FOUND: {
-    message:
-      'The item you are trying to rate or report could not be found or is no longer available.',
-    tone: 'warning',
-    retryable: false,
-  },
-  REPORT_ALREADY_SUBMITTED: {
-    message: 'You have already submitted a report for this item.',
-    tone: 'info',
-    retryable: false,
-  },
-  ADMIN_REQUIRED: {
-    message:
-      'Administrator access is required to perform this action.',
-    tone: 'error',
-    retryable: false,
-  },
-  CANNOT_MODIFY_ADMIN: {
-    message:
-      'Administrator accounts cannot be suspended or modified from this screen.',
-    tone: 'warning',
-    retryable: false,
-  },
-  STATUS_UNCHANGED: {
-    message:
-      'This account is already in the requested status. Refresh to view the latest state.',
-    tone: 'info',
-    retryable: false,
-  },
-  UNKNOWN_FEATURE: {
-    message:
-      'The selected feature key is not recognized. Reload the feature list and try again.',
-    tone: 'warning',
-    retryable: false,
-  },
+  AI_TIMEOUT: { tone: 'warning', retryable: true },
+  AI_SERVICE_ERROR: { tone: 'error', retryable: true },
+  AI_GENERATION_FAILED: { tone: 'error', retryable: true },
+  AI_VALIDATION_FAILED: { tone: 'error', retryable: true },
+  AI_BUDGET_EXHAUSTED: { tone: 'warning', retryable: true },
+  JOB_NOT_FOUND: { tone: 'warning', retryable: false },
+  IDEMPOTENCY_KEY_REUSED: { tone: 'warning', retryable: false },
+  STALE_JOB_INPUT: { tone: 'warning', retryable: false },
+  DRAFT_STALE: { tone: 'warning', retryable: false },
+  STALE_VERSION: { tone: 'warning', retryable: false },
+  LARGE_ROADMAP_CONFIRMATION_REQUIRED: { tone: 'warning', retryable: false },
+  RESOURCE_CONFLICT: { tone: 'warning', retryable: false },
+  ROADMAP_LIMIT_REACHED: { tone: 'warning', retryable: false },
+  INVALID_STATE_TRANSITION: { tone: 'warning', retryable: false },
+  RESOURCE_NOT_FOUND: { tone: 'warning', retryable: false },
+  VERSION_NOT_FOUND: { tone: 'warning', retryable: false },
+  NO_OPEN_DRAFT: { tone: 'warning', retryable: false },
+  PROFILE_INCOMPLETE: { tone: 'warning', retryable: false },
+  LEVEL_NOT_CONFIRMED: { tone: 'warning', retryable: false },
+  FEATURE_DISABLED: { tone: 'info', retryable: false },
+  RATE_LIMIT_EXCEEDED: { tone: 'warning', retryable: true },
+  DAILY_PLAN_NOT_FOUND: { tone: 'info', retryable: false },
+  NO_FOCUS_ROADMAP: { tone: 'info', retryable: false },
+  DAILY_PLAN_EXISTS: { tone: 'warning', retryable: false },
+  LEARNING_HOURS_REQUIRED: { tone: 'warning', retryable: false },
+  ROADMAP_NOT_LOCKED: { tone: 'warning', retryable: false },
+  ROADMAP_ARCHIVED: { tone: 'warning', retryable: false },
+  MERGE_ALREADY_PROPOSED: { tone: 'warning', retryable: false },
+  MERGE_NOT_PENDING: { tone: 'warning', retryable: false },
+  MERGE_EXPANSION_ACK_REQUIRED: { tone: 'warning', retryable: false },
+  LEVEL_UNCHANGED: { tone: 'warning', retryable: false },
+  UNDO_NOT_AVAILABLE: { tone: 'info', retryable: false },
+  PLAN_ITEM_NOT_AVAILABLE: { tone: 'warning', retryable: false },
+  QUIZ_NOT_STARTED: { tone: 'warning', retryable: false },
+  QUIZ_NOT_SUBMITTED: { tone: 'info', retryable: false },
+  QUIZ_ALREADY_SUBMITTED: { tone: 'info', retryable: false },
+  NO_ANSWERS_SUBMITTED: { tone: 'warning', retryable: false },
+  UNANSWERED_CONFIRMATION_REQUIRED: { tone: 'warning', retryable: false },
+  QUESTION_NOT_IN_QUIZ: { tone: 'warning', retryable: false },
+  RETRY_LIMIT_REACHED: { tone: 'info', retryable: false },
+  REVIEW_NOT_RETRYABLE: { tone: 'info', retryable: false },
+  RAW_RESPONSE_EXPIRED: { tone: 'info', retryable: false },
+  CONVERSATION_NOT_FOUND: { tone: 'warning', retryable: false },
+  UNSUPPORTED_LANGUAGE: { tone: 'warning', retryable: false },
+  TARGET_NOT_RATABLE: { tone: 'warning', retryable: false },
+  TARGET_NOT_FOUND: { tone: 'warning', retryable: false },
+  REPORT_ALREADY_SUBMITTED: { tone: 'info', retryable: false },
+  ADMIN_REQUIRED: { tone: 'error', retryable: false },
+  CANNOT_MODIFY_ADMIN: { tone: 'warning', retryable: false },
+  STATUS_UNCHANGED: { tone: 'info', retryable: false },
+  UNKNOWN_FEATURE: { tone: 'warning', retryable: false },
 };
 
 /**
- * Curated user-facing mappings for M05 profile & career-goal error codes (`C05` §14.3/§14.4/§16).
- * Never echoes raw `error.message`, so internals cannot leak to the UI.
+ * Metadata for M05 profile & career-goal error codes (`C05` §14.3/§14.4/§16).
+ * Message text is resolved from the active locale catalog (`messages.errors.m05Codes`).
  */
-const M05_SAFE_ERRORS: Readonly<
-  Record<string, { message: string; tone: ErrorTone; retryable: boolean }>
+const M05_SAFE_META: Readonly<
+  Record<M05CodeKey, { tone: ErrorTone; retryable: boolean }>
 > = {
-  OUT_OF_SCOPE_GOAL: {
-    message:
-      'This goal is outside what we support. AI Career Mentor covers technology careers only. Try a technology role such as "Backend developer" or "Data analyst".',
-    tone: 'warning',
-    retryable: false,
-  },
-  NON_TECH_GOAL: {
-    message:
-      'This goal is outside what we support. AI Career Mentor covers technology careers only. Try a technology role such as "Backend developer" or "Data analyst".',
-    tone: 'warning',
-    retryable: false,
-  },
-  CLARIFICATION_LIMIT_REACHED: {
-    message:
-      'The clarification limit was reached. Review the best interpretation below and confirm it.',
-    tone: 'info',
-    retryable: false,
-  },
-  GOAL_ALREADY_CONFIRMED: {
-    message:
-      'This goal is already confirmed and its text cannot be edited. Discontinue it and create a new goal instead.',
-    tone: 'warning',
-    retryable: false,
-  },
-  ROLE_MISMATCH: {
-    message:
-      'That role is not one of the proposed options. Choose one of the suggested roles and try again.',
-    tone: 'error',
-    retryable: false,
-  },
-  ROADMAP_LIMIT_REACHED: {
-    message:
-      'You have reached the maximum of 3 active roadmaps (3 active goals or roadmaps). Archive or discontinue an existing one before adding another.',
-    tone: 'warning',
-    retryable: false,
-  },
-  SKILL_NOT_FOUND: {
-    message:
-      'We could not find that skill. Pick one of the suggested skills or check the spelling.',
-    tone: 'warning',
-    retryable: false,
-  },
-  FEATURE_DISABLED: {
-    message:
-      'This feature is currently unavailable. Your existing goals, roadmaps, versions, and progress remain accessible.',
-    tone: 'warning',
-    retryable: false,
-  },
-  INVALID_STATE_TRANSITION: {
-    message:
-      'This action is not allowed in the current state, or this goal has already moved to a different step. Refresh to see the latest status.',
-    tone: 'warning',
-    retryable: false,
-  },
-  STALE_VERSION: {
-    message:
-      'A newer version of this roadmap exists, or this goal changed while your update was being processed. Reload the latest version before continuing.',
-    tone: 'warning',
-    retryable: false,
-  },
-  RESOURCE_NOT_FOUND: {
-    message: 'We could not find that item (the requested resource could not be found). It may have been removed.',
-    tone: 'warning',
-    retryable: false,
-  },
+  OUT_OF_SCOPE_GOAL: { tone: 'warning', retryable: false },
+  NON_TECH_GOAL: { tone: 'warning', retryable: false },
+  CLARIFICATION_LIMIT_REACHED: { tone: 'info', retryable: false },
+  GOAL_ALREADY_CONFIRMED: { tone: 'warning', retryable: false },
+  ROLE_MISMATCH: { tone: 'error', retryable: false },
+  ROADMAP_LIMIT_REACHED: { tone: 'warning', retryable: false },
+  SKILL_NOT_FOUND: { tone: 'warning', retryable: false },
+  FEATURE_DISABLED: { tone: 'warning', retryable: false },
+  INVALID_STATE_TRANSITION: { tone: 'warning', retryable: false },
+  STALE_VERSION: { tone: 'warning', retryable: false },
+  RESOURCE_NOT_FOUND: { tone: 'warning', retryable: false },
 };
+
+export interface MapApiErrorOptions {
+  channel?: 'email' | 'phone';
+  feature?:
+    | 'mentor'
+    | 'roadmap'
+    | 'learning'
+    | 'quiz'
+    | 'technology_update';
+  locale?: Locale;
+}
 
 export function mapApiError(
   error: unknown,
-  options?: {
-    channel?: 'email' | 'phone';
-    feature?:
-      | 'mentor'
-      | 'roadmap'
-      | 'learning'
-      | 'quiz'
-      | 'technology_update';
-  },
+  options?: MapApiErrorOptions,
 ): MappedError {
+  const locale = options?.locale ?? readClientLocale();
+  const errCatalog = getMessages(locale).errors;
+  const t = createTranslator(locale);
+
   const base: MappedError = {
-    message: 'Something went wrong. Please try again.',
+    message: errCatalog.generic,
     tone: 'error',
     status: null,
     fieldErrors: {},
@@ -444,7 +158,7 @@ export function mapApiError(
   if (error instanceof NetworkError) {
     return {
       ...base,
-      message: 'Network problem. Check your connection and try again.',
+      message: errCatalog.network,
       tone: 'warning',
     };
   }
@@ -464,8 +178,7 @@ export function mapApiError(
   if (error.code === 'FEATURE_DISABLED' && options?.feature === 'mentor') {
     return {
       ...m,
-      message:
-        'AI Mentor is currently disabled for your account. Your existing conversations and 90-day chat history remain readable.',
+      message: errCatalog.featureOverrides.mentorDisabled,
       tone: 'info',
       retryable: false,
     };
@@ -477,8 +190,7 @@ export function mapApiError(
   ) {
     return {
       ...m,
-      message:
-        'Daily Technology Updates are currently turned off for your account.',
+      message: errCatalog.featureOverrides.techUpdateDisabled,
       tone: 'info',
       retryable: false,
     };
@@ -490,27 +202,29 @@ export function mapApiError(
   ) {
     return {
       ...m,
-      message: 'The requested technology update could not be found.',
+      message: errCatalog.featureOverrides.techUpdateNotFound,
       tone: 'warning',
       retryable: false,
     };
   }
 
-  if (error.code && Object.hasOwn(M05_SAFE_ERRORS, error.code)) {
-    const safe = M05_SAFE_ERRORS[error.code];
+  if (error.code && Object.hasOwn(M05_SAFE_META, error.code)) {
+    const codeKey = error.code as M05CodeKey;
+    const safe = M05_SAFE_META[codeKey];
     return {
       ...m,
-      message: safe.message,
+      message: errCatalog.m05Codes[codeKey],
       tone: safe.tone,
       retryable: safe.retryable,
     };
   }
 
-  if (error.code && Object.hasOwn(SAFE_CODE_ERRORS, error.code)) {
-    const safe = SAFE_CODE_ERRORS[error.code];
+  if (error.code && Object.hasOwn(SAFE_CODE_META, error.code)) {
+    const codeKey = error.code as SafeCodeKey;
+    const safe = SAFE_CODE_META[codeKey];
     return {
       ...m,
-      message: safe.message,
+      message: errCatalog.safeCodes[codeKey],
       tone: safe.tone,
       retryable: safe.retryable,
     };
@@ -520,8 +234,8 @@ export function mapApiError(
     return {
       ...m,
       message: Object.keys(m.fieldErrors).length
-        ? 'Please fix the highlighted fields.'
-        : error.message || 'Check your input and try again.',
+        ? errCatalog.fixHighlightedFields
+        : error.message || errCatalog.checkInput,
       retryable: false,
     };
   }
@@ -538,7 +252,7 @@ export function mapApiError(
     ) {
       return {
         ...m,
-        message: error.message || 'No account found with this email address.',
+        message: error.message || errCatalog.noAccountEmail,
         requiresSignIn: false,
         retryable: false,
       };
@@ -549,7 +263,7 @@ export function mapApiError(
     ) {
       const message =
         !error.message || /^invalid credentials/i.test(error.message.trim())
-          ? INVALID_CREDENTIALS_MESSAGE
+          ? errCatalog.invalidCredentials
           : error.message;
       return {
         ...m,
@@ -560,13 +274,17 @@ export function mapApiError(
     }
     return {
       ...m,
-      message: 'Your session has expired or details are incorrect. Please sign in again.',
+      message: errCatalog.sessionExpired,
       requiresSignIn: true,
       retryable: false,
     };
   }
   if (s === 403) {
-    return { ...m, message: "You don't have permission to do that.", retryable: false };
+    return {
+      ...m,
+      message: errCatalog.forbidden,
+      retryable: false,
+    };
   }
   if (s === 404) {
     return {
@@ -576,14 +294,13 @@ export function mapApiError(
         error.code === 'ACCOUNT_NOT_FOUND' ||
         error.code === 'USER_NOT_FOUND' ||
         error.code === 'ACCOUNT_DELETED'
-          ? error.message || 'No account found with this email address.'
-          : error.message || 'The requested resource was not found.',
+          ? error.message || errCatalog.noAccountEmail
+          : error.message || errCatalog.notFound,
       retryable: false,
     };
   }
   if (s === 409) {
-    let message =
-      error.message || 'This conflicts with existing data. Review and try again.';
+    let message = error.message || errCatalog.conflict;
     if (error.code === 'CONTACT_ALREADY_REGISTERED') {
       const inferredChannel =
         options?.channel ??
@@ -593,14 +310,14 @@ export function mapApiError(
             ? 'email'
             : undefined);
       if (inferredChannel === 'phone') {
-        message = 'This phone number is already registered.';
+        message = errCatalog.phoneAlreadyRegistered;
       } else if (inferredChannel === 'email') {
-        message = 'This email is already registered.';
+        message = errCatalog.emailAlreadyRegistered;
       } else if (
         !error.message ||
         /^contact already registered\.?$/i.test(error.message.trim())
       ) {
-        message = 'This contact is already registered.';
+        message = errCatalog.contactAlreadyRegistered;
       }
     }
     return {
@@ -616,8 +333,8 @@ export function mapApiError(
       ...m,
       message:
         s === 423
-          ? 'Too many attempts. This is temporarily locked.'
-          : 'Too many requests. Please wait before trying again.',
+          ? errCatalog.tooManyAttemptsLocked
+          : errCatalog.tooManyRequests,
       tone: 'warning',
       retryable: wait !== null || error.retryable,
     };
@@ -626,8 +343,8 @@ export function mapApiError(
     return {
       ...m,
       message: m.requestId
-        ? `Server error. Please try again. Reference: ${m.requestId}`
-        : 'Server error. Please try again shortly.',
+        ? t('errors.serverErrorWithRef', { requestId: m.requestId })
+        : errCatalog.serverError,
       retryable: true,
     };
   }
@@ -640,8 +357,11 @@ export type ActionResult<T> =
   | { ok: false; error: MappedError };
 
 /** Converts any thrown value into a serializable, UI-safe failure result. */
-export function toActionFailure(error: unknown): { ok: false; error: MappedError } {
-  return { ok: false, error: mapApiError(error) };
+export function toActionFailure(
+  error: unknown,
+  locale?: Locale,
+): { ok: false; error: MappedError } {
+  return { ok: false, error: mapApiError(error, { locale }) };
 }
 
 /**
@@ -657,7 +377,10 @@ export type M05Invoke = <K extends M05OperationName>(
  * Input is never cleared on error: callers keep their own form values and only
  * merge `fieldErrors` for display. This helper makes that contract explicit.
  */
-export function preserveInput<T extends Record<string, unknown>>(values: T, _error: MappedError): T {
+export function preserveInput<T extends Record<string, unknown>>(
+  values: T,
+  _error: MappedError,
+): T {
   void _error;
   return values;
 }
@@ -669,28 +392,70 @@ export interface ActionErrorLike {
   code?: string;
   retryAfterSeconds?: number;
   fieldErrors?: Record<string, string>;
+  otpConsumed?: boolean;
+  accountReadyForSignin?: boolean;
+}
+
+const BANGLA_SCRIPT_RE = /[\u0980-\u09ff]/;
+const CONSUMED_RESET_CODE_INSTRUCTION_RE =
+  /do not resubmit the reset code|password was updated, but/i;
+
+function isKnownCatalogErrorCode(code: string | undefined): boolean {
+  if (!code) return false;
+  return (
+    Object.hasOwn(M05_SAFE_META, code) || Object.hasOwn(SAFE_CODE_META, code)
+  );
 }
 
 /**
- * Map a server-action failure to the UI error model. Server copy is curated and kept as the
- * message; status/code/retryAfterSeconds/fieldErrors drive tone, countdown and inline errors.
+ * Map a server-action failure to the UI error model.
+ * Honors the selected/active `locale` (`'bn'` | `'en'`) for mapped error codes and HTTP status errors
+ * owned by the mapper (such as `503`), while preserving genuine action-specific instructions
+ * (such as warnings not to resubmit a consumed password-reset code).
  */
-export function mapActionResult(r: ActionErrorLike | null | undefined): MappedError | null {
+export function mapActionResult(
+  r: ActionErrorLike | null | undefined,
+  locale?: Locale,
+): MappedError | null {
   if (!r?.error) return null;
+  const effectiveLocale = locale ?? readClientLocale();
   const status = r.status ?? null;
-  const viaApi = status
-    ? mapApiError(
-        new ApiError(status, r.error, r.code, undefined, [], false, r.retryAfterSeconds ?? null),
-      )
-    : null;
+  const hasMappedCode = isKnownCatalogErrorCode(r.code);
+  const viaApi =
+    status !== null || hasMappedCode
+      ? mapApiError(
+          new ApiError(
+            status ?? 400,
+            r.error,
+            r.code,
+            undefined,
+            [],
+            false,
+            r.retryAfterSeconds ?? null,
+          ),
+          { locale: effectiveLocale },
+        )
+      : null;
+
+  const isConsumedResetInstruction =
+    r.otpConsumed === true ||
+    r.accountReadyForSignin === false ||
+    CONSUMED_RESET_CODE_INSTRUCTION_RE.test(r.error);
+
+  const shouldUseLocalizedViaApiMessage =
+    viaApi !== null &&
+    !isConsumedResetInstruction &&
+    (hasMappedCode ||
+      (effectiveLocale === 'bn' && !BANGLA_SCRIPT_RE.test(r.error)));
+
   return {
-    message: r.error,
+    message: shouldUseLocalizedViaApiMessage ? viaApi.message : r.error,
     tone: viaApi?.tone ?? 'error',
     status,
     code: r.code,
     fieldErrors: r.fieldErrors ?? {},
     retryAfterSeconds: r.retryAfterSeconds ?? null,
-    retryable: viaApi?.retryable ?? true,
+    retryable: isConsumedResetInstruction ? false : (viaApi?.retryable ?? true),
     requestId: undefined,
     requiresSignIn: viaApi?.requiresSignIn ?? false,
   };

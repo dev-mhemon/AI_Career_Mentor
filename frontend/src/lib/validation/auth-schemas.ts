@@ -1,5 +1,12 @@
 /** Shared client-side validation. Mirrors PRD §10 and backend rules; server stays authoritative. */
 
+import {
+  createTranslator,
+  getMessages,
+  readClientLocale,
+  type Locale,
+} from '@/lib/i18n';
+
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const EMAIL_RE = /^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
@@ -14,11 +21,15 @@ export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
-export function validateEmail(raw: string): Result<string> {
+export function validateEmail(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
+  const v = getMessages(locale).validation;
   const value = normalizeEmail(raw);
-  if (!value) return { ok: false, error: 'Enter your email address.' };
+  if (!value) return { ok: false, error: v.emailRequired };
   if (value.length > 254 || value.includes('..') || !EMAIL_RE.test(value))
-    return { ok: false, error: 'Enter a valid email address.' };
+    return { ok: false, error: v.emailInvalid };
   return { ok: true, value };
 }
 
@@ -48,34 +59,43 @@ export function sanitizeBdPhoneDisplay(raw: string): string {
   return digitsOnly;
 }
 
-export function validateBdPhone(raw: string): Result<string> {
-  if (!raw.trim()) return { ok: false, error: 'Enter your phone number.' };
+export function validateBdPhone(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
+  const v = getMessages(locale).validation;
+  if (!raw.trim()) return { ok: false, error: v.phoneRequired };
   const value = normalizeBdPhone(raw);
   if (!value) {
     return {
       ok: false,
-      error: 'Enter a valid Bangladesh mobile number (e.g. 01712345678)',
+      error: v.phoneInvalid,
     };
   }
   return { ok: true, value };
 }
 
 /** Real-time BD phone validator: catches non-digits, invalid prefix, and >11 digits while typing. */
-export function validateBdPhoneLive(raw: string, requireComplete = false): Result<string> {
+export function validateBdPhoneLive(
+  raw: string,
+  requireComplete = false,
+  locale: Locale = readClientLocale(),
+): Result<string> {
+  const v = getMessages(locale).validation;
   const trimmed = raw.trim();
   if (!trimmed) {
     return requireComplete
-      ? { ok: false, error: 'Enter your phone number.' }
+      ? { ok: false, error: v.phoneRequired }
       : { ok: true, value: '' };
   }
 
-  if (requireComplete) return validateBdPhone(trimmed);
+  if (requireComplete) return validateBdPhone(trimmed, locale);
 
   const withoutPlusPrefix = trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
   if (/[^\d\s\-()]/.test(withoutPlusPrefix)) {
     return {
       ok: false,
-      error: 'Enter digits only for a Bangladesh mobile number (e.g. 01712345678).',
+      error: v.phoneDigitsOnly,
     };
   }
 
@@ -83,7 +103,7 @@ export function validateBdPhoneLive(raw: string, requireComplete = false): Resul
   if (!digits) {
     return {
       ok: false,
-      error: 'Enter a valid Bangladesh mobile number (e.g. 01712345678)',
+      error: v.phoneInvalid,
     };
   }
 
@@ -94,19 +114,19 @@ export function validateBdPhoneLive(raw: string, requireComplete = false): Resul
     if (digits.length >= 2 && digits[1] !== '1') {
       return {
         ok: false,
-        error: 'Bangladesh mobile numbers must start with 01 (e.g. 01712345678).',
+        error: v.phoneStartWith01,
       };
     }
     if (digits.length >= 3 && !/[3-9]/.test(digits[2])) {
       return {
         ok: false,
-        error: 'Bangladesh mobile prefix must be 013–019 (e.g. 01712345678).',
+        error: v.phonePrefix013To019,
       };
     }
     if (digits.length > 11) {
       return {
         ok: false,
-        error: 'Bangladesh mobile numbers must be 11 digits (e.g. 01712345678).',
+        error: v.phoneMustBe11Digits,
       };
     }
     return { ok: true, value: digits };
@@ -116,13 +136,13 @@ export function validateBdPhoneLive(raw: string, requireComplete = false): Resul
     if (digits.length >= 2 && !/[3-9]/.test(digits[1])) {
       return {
         ok: false,
-        error: 'Bangladesh mobile prefix must be 013–019 (e.g. 01712345678).',
+        error: v.phonePrefix013To019,
       };
     }
     if (digits.length > 10) {
       return {
         ok: false,
-        error: 'Bangladesh mobile numbers must be 11 digits with leading 0 (e.g. 01712345678).',
+        error: v.phoneMustBe11DigitsLeading0,
       };
     }
     return { ok: true, value: digits };
@@ -130,7 +150,7 @@ export function validateBdPhoneLive(raw: string, requireComplete = false): Resul
 
   return {
     ok: false,
-    error: 'Bangladesh mobile numbers must start with 01 (e.g. 01712345678).',
+    error: v.phoneStartWith01,
   };
 }
 
@@ -138,21 +158,25 @@ export function validateBdPhoneLive(raw: string, requireComplete = false): Resul
 export function validateBdPhoneOnChange(
   raw: string,
   wasBlurredIncomplete: boolean,
+  locale: Locale = readClientLocale(),
 ): { ok: boolean; error?: string; resetBlurred: boolean } {
   if (!raw.trim()) return { ok: true, resetBlurred: true };
-  const live = validateBdPhoneLive(raw, false);
+  const live = validateBdPhoneLive(raw, false, locale);
   if (!live.ok) return { ok: false, error: live.error, resetBlurred: false };
   if (normalizeBdPhone(raw)) return { ok: true, resetBlurred: false };
   if (wasBlurredIncomplete) {
-    const strict = validateBdPhone(raw);
+    const strict = validateBdPhone(raw, locale);
     if (!strict.ok) return { ok: false, error: strict.error, resetBlurred: false };
   }
   return { ok: true, resetBlurred: false };
 }
 
-export function validateEmailLive(raw: string): Result<string> {
+export function validateEmailLive(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
   if (!raw) return { ok: true, value: '' };
-  return validateEmail(raw);
+  return validateEmail(raw, locale);
 }
 
 export type IdentifierKind = 'email' | 'phone' | 'unknown';
@@ -167,30 +191,36 @@ export function detectIdentifier(raw: string): IdentifierKind {
 
 export function validateIdentifier(
   raw: string,
+  locale: Locale = readClientLocale(),
 ): Result<{ kind: 'email' | 'phone'; value: string }> {
   const kind = detectIdentifier(raw);
   if (kind === 'email') {
-    const r = validateEmail(raw);
+    const r = validateEmail(raw, locale);
     return r.ok ? { ok: true, value: { kind, value: r.value } } : r;
   }
   if (kind === 'phone') {
-    const r = validateBdPhone(raw);
+    const r = validateBdPhone(raw, locale);
     return r.ok ? { ok: true, value: { kind, value: r.value } } : r;
   }
-  return { ok: false, error: 'Enter a valid email address or Bangladesh mobile number.' };
+  return {
+    ok: false,
+    error: getMessages(locale).validation.identifierInvalid,
+  };
 }
 
 /** Shared helper for unified Email-or-Phone onChange handlers. */
 export function validateIdentifierOnChange(
   raw: string,
   wasBlurredIncomplete: boolean,
+  locale: Locale = readClientLocale(),
 ): { ok: boolean; error?: string; resetBlurred: boolean } {
+  const v = getMessages(locale).validation;
   if (!raw) return { ok: true, resetBlurred: true };
   const trimmed = raw.trim();
   if (!trimmed) {
     return {
       ok: false,
-      error: 'Enter a valid email address or Bangladesh mobile number.',
+      error: v.identifierInvalid,
       resetBlurred: false,
     };
   }
@@ -198,72 +228,127 @@ export function validateIdentifierOnChange(
     return { ok: true, resetBlurred: false };
   }
   if (detectIdentifier(raw) === 'phone') {
-    return validateBdPhoneOnChange(raw, wasBlurredIncomplete);
+    return validateBdPhoneOnChange(raw, wasBlurredIncomplete, locale);
   }
-  const email = validateEmail(raw);
+  const email = validateEmail(raw, locale);
   return email.ok
     ? { ok: true, resetBlurred: false }
     : {
         ok: false,
-        error: 'Enter a valid email address or Bangladesh mobile number.',
+        error: v.identifierInvalid,
         resetBlurred: false,
       };
 }
 
-export function validatePassword(password: string): Result<string> {
+export function validatePassword(
+  password: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
+  const t = createTranslator(locale);
   if (password.length < PASSWORD_MIN)
-    return { ok: false, error: `Password must be at least ${PASSWORD_MIN} characters.` };
+    return {
+      ok: false,
+      error: t('validation.passwordMin', { min: PASSWORD_MIN }),
+    };
   if (password.length > PASSWORD_MAX)
-    return { ok: false, error: `Password must be at most ${PASSWORD_MAX} characters.` };
+    return {
+      ok: false,
+      error: t('validation.passwordMax', { max: PASSWORD_MAX }),
+    };
   return { ok: true, value: password };
 }
 
-export function validatePasswordLive(password: string): Result<string> {
+export function validatePasswordLive(
+  password: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
   if (!password) return { ok: true, value: '' };
-  return validatePassword(password);
+  return validatePassword(password, locale);
 }
 
 /** Sign-In password check: avoids leaking 8-char policy hints to unauthenticated callers. */
-export function validateLoginPassword(password: string): Result<string> {
-  if (!password) return { ok: false, error: 'Enter your password.' };
+export function validateLoginPassword(
+  password: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
+  const t = createTranslator(locale);
+  if (!password)
+    return { ok: false, error: getMessages(locale).validation.passwordRequired };
   if (password.length > PASSWORD_MAX)
-    return { ok: false, error: `Password must be at most ${PASSWORD_MAX} characters.` };
+    return {
+      ok: false,
+      error: t('validation.passwordMax', { max: PASSWORD_MAX }),
+    };
   return { ok: true, value: password };
 }
 
-export type PasswordStrength = { score: 0 | 1 | 2 | 3 | 4; label: 'Too short' | 'Weak' | 'Fair' | 'Good' | 'Strong' };
+export type PasswordStrength = {
+  score: 0 | 1 | 2 | 3 | 4;
+  label: string;
+};
 
-export function passwordStrength(password: string): PasswordStrength {
-  if (password.length < PASSWORD_MIN) return { score: 0, label: 'Too short' };
+export function passwordStrength(
+  password: string,
+  locale: Locale = readClientLocale(),
+): PasswordStrength {
+  const labels = getMessages(locale).validation.passwordStrength;
+  if (password.length < PASSWORD_MIN)
+    return { score: 0, label: labels.tooShort };
   let score = 1;
   if (password.length >= 12) score++;
   if (/[a-z]/.test(password) && /[A-Z]/.test(password)) score++;
   if (/\d/.test(password) && /[^A-Za-z0-9]/.test(password)) score++;
   const s = Math.min(score, 4) as 1 | 2 | 3 | 4;
-  return { score: s, label: (['Weak', 'Fair', 'Good', 'Strong'] as const)[s - 1] };
+  const tiers = [labels.weak, labels.fair, labels.good, labels.strong] as const;
+  return { score: s, label: tiers[s - 1] };
 }
 
-export function validatePasswordMatch(password: string, confirm: string): Result<string> {
-  if (password !== confirm) return { ok: false, error: 'Passwords do not match.' };
+export function validatePasswordMatch(
+  password: string,
+  confirm: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
+  if (password !== confirm)
+    return {
+      ok: false,
+      error: getMessages(locale).validation.passwordMismatch,
+    };
   return { ok: true, value: confirm };
 }
 
-export function validateOtp(raw: string): Result<string> {
+export function validateOtp(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
   const value = raw.trim();
-  if (!/^\d{6}$/.test(value)) return { ok: false, error: 'Enter the 6-digit code.' };
+  if (!/^\d{6}$/.test(value))
+    return { ok: false, error: getMessages(locale).validation.otpInvalid };
   return { ok: true, value };
 }
 
-export function validateOtpLive(raw: string): Result<string> {
+export function validateOtpLive(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
   if (!raw) return { ok: true, value: '' };
-  return validateOtp(raw);
+  return validateOtp(raw, locale);
 }
 
-export function validateGoal(raw: string): Result<string> {
+export function validateGoal(
+  raw: string,
+  locale: Locale = readClientLocale(),
+): Result<string> {
+  const t = createTranslator(locale);
   const value = raw.trim();
   if (value.length < GOAL_MIN)
-    return { ok: false, error: `Goal must be at least ${GOAL_MIN} characters.` };
+    return {
+      ok: false,
+      error: t('validation.goalMin', { min: GOAL_MIN }),
+    };
   if (value.length > GOAL_MAX)
-    return { ok: false, error: `Goal must be at most ${GOAL_MAX} characters.` };
+    return {
+      ok: false,
+      error: t('validation.goalMax', { max: GOAL_MAX }),
+    };
   return { ok: true, value };
 }

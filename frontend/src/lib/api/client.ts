@@ -16,6 +16,8 @@
  * error-level business logic such as redirects.
  */
 
+import { resolveRuntimeLocale, type Locale } from '@/lib/i18n/config';
+
 function getApiBaseUrl(): string {
   return process.env.NEXT_PUBLIC_API_URL!;
 }
@@ -132,6 +134,7 @@ export const DEFAULT_AUTH_STATE_TIMEOUT_MS = 4000;
 
 export interface ApiFetchOptions extends RequestInit {
   timeoutMs?: number;
+  locale?: Locale;
 }
 
 /**
@@ -231,13 +234,75 @@ function parsePageMeta(raw: unknown): PageMetaDTO | undefined {
   };
 }
 
+async function resolveLocaleWithAbort(
+  explicitLocale?: Locale,
+  signal?: AbortSignal,
+): Promise<Locale> {
+  if (signal?.aborted) {
+    throw new NetworkError(
+      'Request timed out or was aborted. Please try again.',
+    );
+  }
+  if (!signal) {
+    return resolveRuntimeLocale(explicitLocale);
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      resolveRuntimeLocale(explicitLocale),
+      new Promise<never>((_, reject) => {
+        if (signal.aborted) {
+          reject(
+            new NetworkError(
+              'Request timed out or was aborted. Please try again.',
+            ),
+          );
+          return;
+        }
+        onAbort = () => {
+          reject(
+            new NetworkError(
+              'Request timed out or was aborted. Please try again.',
+            ),
+          );
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
 async function apiFetchEnvelope<T>(
   path: string,
   accessToken: string | null,
   options: ApiFetchOptions = {},
 ): Promise<ApiEnvelopeResult<T>> {
   const url = `${getApiBaseUrl()}${path}`;
-  const { timeoutMs, signal: callerSignal, ...fetchOptions } = options;
+  const {
+    timeoutMs,
+    locale: explicitLocale,
+    signal: callerSignal,
+    ...fetchOptions
+  } = options;
+  const rawHeaders = fetchOptions.headers;
+  const hasExplicitAcceptLanguage =
+    rawHeaders instanceof Headers
+      ? rawHeaders.has('accept-language')
+      : Array.isArray(rawHeaders)
+        ? rawHeaders.some(
+            ([k]) =>
+              typeof k === 'string' &&
+              k.toLowerCase() === 'accept-language',
+          )
+        : rawHeaders && typeof rawHeaders === 'object'
+          ? Object.keys(rawHeaders).some(
+              (k) => k.toLowerCase() === 'accept-language',
+            )
+          : false;
 
   const timedAbort =
     (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) ||
@@ -249,6 +314,15 @@ async function apiFetchEnvelope<T>(
   let response: Response;
   let body;
   try {
+    const resolvedLocale = hasExplicitAcceptLanguage
+      ? undefined
+      : await resolveLocaleWithAbort(explicitLocale, signal);
+    if (signal?.aborted) {
+      throw new NetworkError(
+        'Request timed out or was aborted. Please try again.',
+      );
+    }
+
     try {
       response = await fetch(url, {
         cache: 'no-store',
@@ -256,6 +330,9 @@ async function apiFetchEnvelope<T>(
         ...(signal ? { signal } : {}),
         headers: {
           'Content-Type': 'application/json',
+          ...(hasExplicitAcceptLanguage || !resolvedLocale
+            ? {}
+            : { 'Accept-Language': resolvedLocale }),
           ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
           ...fetchOptions.headers,
         },
