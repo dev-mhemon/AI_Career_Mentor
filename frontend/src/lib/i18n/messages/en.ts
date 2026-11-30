@@ -7,6 +7,8 @@ import { enDashboardLearning } from './phase3-dashboard-learning';
 import { enRoadmap } from './phase3-roadmap';
 import { enQuizProgress } from './phase3-quiz-progress';
 import { enMentorUpdatesAi } from './phase3-mentor-updates-ai';
+import { enProfileSettings } from './phase4-profile-settings';
+import { enAdmin } from './phase4-admin';
 
 export const en = {
   common: {
@@ -1250,6 +1252,8 @@ export const en = {
   ...enRoadmap,
   ...enQuizProgress,
   ...enMentorUpdatesAi,
+  ...enProfileSettings,
+  ...enAdmin,
 } as const;
 
 type WidenStringLeaves<T> = T extends string

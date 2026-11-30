@@ -11,6 +11,8 @@ import { ProfileService } from '../profile/profile.service.js';
 import {
   CareerGoalService,
   detectUiLanguage,
+  isBanglaAcceptLanguage,
+  resolveGoalUiLanguage,
 } from './services/career-goal.service.js';
 
 const USER_A = '11111111-1111-4111-8111-111111111111';
@@ -155,6 +157,36 @@ describe('CareerGoalService (EP-C01–EP-C07, R07, R24, R29)', () => {
         'en',
       );
       expect(detectUiLanguage('আমি Node.js Backend শিখতে চাই')).toBe('mixed');
+    });
+
+    it('resolves Accept-Language fallback to bn only when input is pure Latin and highest-quality tag is Bangla', () => {
+      expect(isBanglaAcceptLanguage('bn')).toBe(true);
+      expect(isBanglaAcceptLanguage('bn-BD')).toBe(true);
+      expect(isBanglaAcceptLanguage('bn-BD,bn;q=0.9,en;q=0.8')).toBe(true);
+      expect(isBanglaAcceptLanguage('en;q=0.8, bn-BD;q=0.9')).toBe(true);
+      expect(isBanglaAcceptLanguage('bn,en')).toBe(true);
+      expect(isBanglaAcceptLanguage('en-US,en;q=0.9,bn;q=0.8')).toBe(false);
+      expect(isBanglaAcceptLanguage('en,bn')).toBe(false);
+      expect(isBanglaAcceptLanguage('bn;q=0,en;q=0.5')).toBe(false);
+      expect(isBanglaAcceptLanguage('bn;q=invalid')).toBe(false);
+      expect(isBanglaAcceptLanguage('bnt-US')).toBe(false);
+      expect(isBanglaAcceptLanguage('')).toBe(false);
+      expect(isBanglaAcceptLanguage(undefined)).toBe(false);
+
+      expect(resolveGoalUiLanguage('Backend Engineer', 'bn')).toBe('bn');
+      expect(
+        resolveGoalUiLanguage('Backend Engineer', 'bn-BD,bn;q=0.9,en;q=0.8'),
+      ).toBe('bn');
+      expect(resolveGoalUiLanguage('Backend Engineer')).toBe('en');
+      expect(
+        resolveGoalUiLanguage('Backend Engineer', 'en-US,en;q=0.9,bn;q=0.8'),
+      ).toBe('en');
+      expect(
+        resolveGoalUiLanguage('আমি ব্যাকএন্ড ডেভেলপার হতে চাই', 'en'),
+      ).toBe('bn');
+      expect(resolveGoalUiLanguage('আমি Node.js Backend শিখতে চাই', 'en')).toBe(
+        'mixed',
+      );
     });
   });
 
@@ -766,6 +798,91 @@ describe('CareerGoalService (EP-C01–EP-C07, R07, R24, R29)', () => {
         return true;
       });
     });
+
+    it('aligns AI goal interpretation language with Accept-Language fallback for pure Latin input while honoring detected Bangla and Mixed inputs', async () => {
+      queryMock.mockImplementation(async (sql: string, params?: unknown[]) => {
+        if (sql.includes('private.effective_feature_access')) {
+          return [{ enabled: true }];
+        }
+        if (sql.includes('AS active_count')) {
+          return [{ active_count: 0 }];
+        }
+        if (sql.includes('FROM public.career_roles') && !sql.includes('ANY(')) {
+          return APPROVED_ROLES;
+        }
+        if (sql.includes('INSERT INTO public.career_goals')) {
+          return [
+            {
+              id: GOAL_1,
+              user_id: USER_A,
+              goal_text: String(params?.[1] ?? ''),
+              status: 'awaiting_confirmation',
+              clarification_round: 0,
+              clarification_question: null,
+              clarifications: [],
+              proposed_role_id: ROLE_BACKEND,
+              alternative_role_ids: [],
+              suggested_level: 'junior',
+              target_level: null,
+              created_at: '2026-10-10T08:00:00.000Z',
+            },
+          ];
+        }
+        return [];
+      });
+
+      // 1. Pure Latin input + Accept-Language: bn -> 'bn'
+      await service.createGoal(USER_A, { goal_text: 'Backend Engineer' }, 'bn');
+      expect(
+        (aiExecuteMock.mock.calls.at(-1)?.[0] as AIRequestDTO).language,
+      ).toBe('bn');
+
+      // 2. Pure Latin input + Accept-Language: bn-BD,bn;q=0.9,en;q=0.8 -> 'bn'
+      await service.createGoal(
+        USER_A,
+        { goal_text: 'Backend Engineer' },
+        'bn-BD,bn;q=0.9,en;q=0.8',
+      );
+      expect(
+        (aiExecuteMock.mock.calls.at(-1)?.[0] as AIRequestDTO).language,
+      ).toBe('bn');
+
+      // 3. Pure Latin input + omitted Accept-Language -> 'en'
+      await service.createGoal(USER_A, { goal_text: 'Backend Engineer' });
+      expect(
+        (aiExecuteMock.mock.calls.at(-1)?.[0] as AIRequestDTO).language,
+      ).toBe('en');
+
+      // 4. Pure Latin input + English-primary Accept-Language -> 'en'
+      await service.createGoal(
+        USER_A,
+        { goal_text: 'Backend Engineer' },
+        'en-US,en;q=0.9,bn;q=0.8',
+      );
+      expect(
+        (aiExecuteMock.mock.calls.at(-1)?.[0] as AIRequestDTO).language,
+      ).toBe('en');
+
+      // 5. Bangla input honors 'bn' even when Accept-Language is 'en'
+      await service.createGoal(
+        USER_A,
+        { goal_text: 'আমি ব্যাকএন্ড ডেভেলপার হতে চাই' },
+        'en',
+      );
+      expect(
+        (aiExecuteMock.mock.calls.at(-1)?.[0] as AIRequestDTO).language,
+      ).toBe('bn');
+
+      // 6. Mixed input honors 'mixed' even when Accept-Language is 'en'
+      await service.createGoal(
+        USER_A,
+        { goal_text: 'আমি Node.js Backend শিখতে চাই' },
+        'en',
+      );
+      expect(
+        (aiExecuteMock.mock.calls.at(-1)?.[0] as AIRequestDTO).language,
+      ).toBe('mixed');
+    });
   });
 
   describe('EP-C02 listGoals & EP-C03 getGoal', () => {
@@ -1094,6 +1211,122 @@ describe('CareerGoalService (EP-C01–EP-C07, R07, R24, R29)', () => {
         canonical_role_id: ROLE_BACKEND,
         name: 'Backend Development',
       });
+    });
+
+    it('resolves language with Accept-Language fallback for pure Latin clarification answers and preserves en when omitted', async () => {
+      const makeGoalRow = (goalText: string) => ({
+        id: GOAL_1,
+        user_id: USER_A,
+        goal_text: goalText,
+        status: 'clarifying' as const,
+        clarification_round: 1,
+        clarification_question: 'Do you prefer Backend APIs or DevOps?',
+        clarifications: [],
+        proposed_role_id: null,
+        alternative_role_ids: [],
+        suggested_level: null,
+        target_level: null,
+        created_at: '2026-10-10T08:00:00.000Z',
+      });
+
+      let currentGoal = makeGoalRow('Backend Engineer');
+      let updated = false;
+
+      queryMock.mockImplementation(async (sql: string) => {
+        if (sql.includes('private.effective_feature_access')) {
+          return [{ enabled: true }];
+        }
+        if (
+          sql.includes('FROM public.career_goals') &&
+          sql.includes('FOR UPDATE')
+        ) {
+          return [currentGoal];
+        }
+        if (sql.includes('FROM public.career_roles') && !sql.includes('ANY(')) {
+          return APPROVED_ROLES;
+        }
+        if (sql.includes('UPDATE public.career_goals')) {
+          updated = true;
+          return [];
+        }
+        if (sql.includes('FROM public.career_goals g')) {
+          if (updated) {
+            return [
+              {
+                ...currentGoal,
+                status: 'awaiting_confirmation',
+                clarification_round: 2,
+                clarification_question: null,
+                proposed_role_id: ROLE_BACKEND,
+                role_name: 'Backend Development',
+                alternative_role_ids: [],
+                suggested_level: 'junior',
+              },
+            ];
+          }
+          return [currentGoal];
+        }
+        return [];
+      });
+
+      // 1. Pure Latin goal + answer with Accept-Language: bn -> 'bn'
+      updated = false;
+      await service.answerClarification(
+        USER_A,
+        GOAL_1,
+        { answer: 'Building REST APIs with Node.js' },
+        'bn',
+      );
+      expect(
+        (aiExecuteMock.mock.calls.at(-1)?.[0] as AIRequestDTO).language,
+      ).toBe('bn');
+
+      // 2. Pure Latin goal + answer with Accept-Language: bn-BD,bn;q=0.9,en;q=0.8 -> 'bn'
+      updated = false;
+      await service.answerClarification(
+        USER_A,
+        GOAL_1,
+        { answer: 'Building REST APIs with Node.js' },
+        'bn-BD,bn;q=0.9,en;q=0.8',
+      );
+      expect(
+        (aiExecuteMock.mock.calls.at(-1)?.[0] as AIRequestDTO).language,
+      ).toBe('bn');
+
+      // 3. Pure Latin goal + answer with omitted Accept-Language -> 'en'
+      updated = false;
+      await service.answerClarification(USER_A, GOAL_1, {
+        answer: 'Building REST APIs with Node.js',
+      });
+      expect(
+        (aiExecuteMock.mock.calls.at(-1)?.[0] as AIRequestDTO).language,
+      ).toBe('en');
+
+      // 4. Bangla goal + Bangla answer honors 'bn' even with Accept-Language: en
+      currentGoal = makeGoalRow('আমি ব্যাকএন্ড ডেভেলপার হতে চাই');
+      updated = false;
+      await service.answerClarification(
+        USER_A,
+        GOAL_1,
+        { answer: 'সার্ভার ও ডেটাবেস নিয়ে কাজ করতে চাই' },
+        'en',
+      );
+      expect(
+        (aiExecuteMock.mock.calls.at(-1)?.[0] as AIRequestDTO).language,
+      ).toBe('bn');
+
+      // 5. Latin goal + Bangla answer honors 'mixed' even with Accept-Language: en
+      currentGoal = makeGoalRow('Backend Engineer');
+      updated = false;
+      await service.answerClarification(
+        USER_A,
+        GOAL_1,
+        { answer: 'সার্ভার নিয়ে কাজ করতে চাই' },
+        'en',
+      );
+      expect(
+        (aiExecuteMock.mock.calls.at(-1)?.[0] as AIRequestDTO).language,
+      ).toBe('mixed');
     });
 
     it('rejects 3rd clarification round with 409 CLARIFICATION_LIMIT_REACHED and non-clarifying state with 409 INVALID_STATE_TRANSITION', async () => {

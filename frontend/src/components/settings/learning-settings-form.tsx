@@ -18,6 +18,7 @@ import {
   type LearningSettingsFormValues,
 } from '@/lib/profile/actions';
 import type { ProfileResponse } from '@/lib/api/client';
+import { useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Toast } from '@/components/ui/toast';
 import { Button } from '@/components/ui/button';
@@ -134,16 +135,17 @@ function buildBaseTimezoneCatalog(): {
 }
 
 const LearningSettingsHeader = memo(function LearningSettingsHeader() {
+  const { t } = useI18n();
   return (
     <div className="flex flex-col gap-1">
       <h2
         id="learning-settings-heading"
         className="text-heading-sm text-text-primary"
       >
-        Learning Settings
+        {t('settings.learning.heading')}
       </h2>
       <p className="text-body-sm text-text-secondary">
-        Configure your daily study schedule and local timezone.
+        {t('settings.learning.description')}
       </p>
     </div>
   );
@@ -168,6 +170,7 @@ const TimezoneSelectField = memo(function TimezoneSelectField({
   onChange: (e: ChangeEvent<HTMLSelectElement>) => void;
   onAutoDetect: () => void;
 }) {
+  const { t } = useI18n();
   const timezoneDescribedBy = error ? 'learning-timezone-error' : undefined;
 
   return (
@@ -177,7 +180,7 @@ const TimezoneSelectField = memo(function TimezoneSelectField({
           htmlFor="learning-timezone"
           className="text-label-lg text-text-primary"
         >
-          Timezone
+          {t('settings.learning.timezoneLabel')}
         </label>
         <button
           type="button"
@@ -186,7 +189,7 @@ const TimezoneSelectField = memo(function TimezoneSelectField({
           className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-teal-500/40 bg-teal-500/10 px-2.5 py-0.5 text-xs font-medium text-teal-700 transition-colors hover:border-teal-500/60 hover:bg-teal-500/20 dark:text-teal-300 disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)"
         >
           {AUTO_DETECT_GLOBE_ICON}
-          <span>Auto-detect</span>
+          <span>{t('settings.learning.autoDetect')}</span>
         </button>
       </div>
 
@@ -242,6 +245,7 @@ const LearningSettingsFooter = memo(function LearningSettingsFooter({
   isPending: boolean;
   disabled: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <div className="pt-1">
       <Button
@@ -249,11 +253,80 @@ const LearningSettingsFooter = memo(function LearningSettingsFooter({
         variant="primary"
         size="lg"
         isLoading={isPending}
-        loadingText="Saving..."
+        loadingText={t('settings.learning.saving')}
         disabled={disabled}
       >
-        Save
+        {t('settings.learning.save')}
       </Button>
+    </div>
+  );
+});
+
+/**
+ * In-page UI Language preference control synced with `useI18n()` and the `acm_locale` cookie.
+ * Rendered outside the `EP-P04` `<form>` so `updateLearningSettingsAction` payload stays strictly
+ * `{ timezone, preferred_daily_hours }`.
+ */
+const InterfaceLanguagePreference = memo(function InterfaceLanguagePreference() {
+  const { locale, setLocale, t } = useI18n();
+  const isBn = locale === 'bn';
+  const isEn = locale === 'en';
+
+  return (
+    <div className="mt-6 border-t border-border-subtle pt-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-1">
+          <h3
+            id="interface-language-heading"
+            className="text-label-lg font-medium text-text-primary"
+          >
+            {t('settings.learning.language.heading')}
+          </h3>
+          <p className="text-body-sm text-text-secondary">
+            {t('settings.learning.language.description')}
+          </p>
+        </div>
+
+        <div
+          role="group"
+          aria-label={t('settings.learning.language.groupAria')}
+          data-testid="settings-language-selector"
+          className="inline-flex shrink-0 self-start rounded-lg border border-border-default bg-surface-sunken p-1 sm:self-center"
+        >
+          <button
+            type="button"
+            aria-pressed={isBn}
+            title={t('settings.learning.language.switchToBangla')}
+            onClick={() => {
+              if (!isBn) setLocale('bn');
+            }}
+            className={cn(
+              'inline-flex min-h-9 cursor-pointer items-center justify-center rounded-md px-3.5 py-1.5 text-label font-medium transition-colors duration-(--duration-fast) ease-standard focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring',
+              isBn
+                ? 'bg-action-primary-background text-action-primary-foreground shadow-2xs'
+                : 'text-text-secondary hover:text-text-primary',
+            )}
+          >
+            {t('settings.learning.language.bnLabel')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={isEn}
+            title={t('settings.learning.language.switchToEnglish')}
+            onClick={() => {
+              if (!isEn) setLocale('en');
+            }}
+            className={cn(
+              'inline-flex min-h-9 cursor-pointer items-center justify-center rounded-md px-3.5 py-1.5 text-label font-medium transition-colors duration-(--duration-fast) ease-standard focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring',
+              isEn
+                ? 'bg-action-primary-background text-action-primary-foreground shadow-2xs'
+                : 'text-text-secondary hover:text-text-primary',
+            )}
+          >
+            {t('settings.learning.language.enLabel')}
+          </button>
+        </div>
+      </div>
     </div>
   );
 });
@@ -312,6 +385,7 @@ export function LearningSettingsForm({
   isSuspended = false,
   onRetry,
 }: LearningSettingsFormProps) {
+  const { t } = useI18n();
   const router = useRouter();
   const [state, formAction, isPending] = useActionState<
     LearningSettingsActionState,
@@ -470,11 +544,12 @@ export function LearningSettingsForm({
           id="learning-settings-heading"
           className="text-heading-sm text-text-primary"
         >
-          Learning Settings
+          {t('settings.learning.heading')}
         </h2>
         <p className="mt-2 text-body-sm text-text-secondary">
-          Learning settings cannot be modified while your account is suspended.
+          {t('settings.learning.suspendedNotice')}
         </p>
+        <InterfaceLanguagePreference />
       </section>
     );
   }
@@ -506,7 +581,7 @@ export function LearningSettingsForm({
         <Alert
           variant="warning"
           role="alert"
-          retryLabel="Retry"
+          retryLabel={t('settings.learning.retry')}
           onRetry={handleRetry}
           className="mt-4"
         >
@@ -538,7 +613,7 @@ export function LearningSettingsForm({
           autoDismissMs={4000}
           onDismiss={handleDismissToast}
         >
-          Learning settings saved.
+          {t('settings.learning.savedToast')}
         </Toast>
       )}
 
@@ -559,7 +634,7 @@ export function LearningSettingsForm({
             id="learning-preferred-daily-hours"
             name="preferred_daily_hours"
             variant="number"
-            label="Preferred Daily Hours"
+            label={t('settings.learning.preferredDailyHoursLabel')}
             min="0.5"
             max="12"
             step="0.5"
@@ -575,6 +650,8 @@ export function LearningSettingsForm({
 
         <LearningSettingsFooter isPending={isPending} disabled={hasLoadError} />
       </form>
+
+      <InterfaceLanguagePreference />
     </section>
   );
 }

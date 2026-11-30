@@ -1,6 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
+import { useI18n } from '@/lib/i18n';
 import { cn } from '@/components/ui/cn';
 import { Button } from '@/components/ui/button';
 import { SpinnerIcon } from '@/components/ui/icons';
@@ -66,13 +67,19 @@ export function AdminDataTable<T>({
   loading = false,
   refreshing = false,
   skeletonRowCount = 5,
-  emptyTitle = 'No matching records',
-  emptyDescription = 'Adjust your filters or date range to see results.',
+  emptyTitle,
+  emptyDescription,
   onClearFilters,
-  clearFiltersLabel = 'Clear filters',
+  clearFiltersLabel,
   pagination,
   className,
 }: AdminDataTableProps<T>) {
+  const { t } = useI18n();
+  const resolvedEmptyTitle = emptyTitle ?? t('admin.table.emptyTitle');
+  const resolvedEmptyDescription =
+    emptyDescription ?? t('admin.table.emptyDescription');
+  const resolvedClearFiltersLabel =
+    clearFiltersLabel ?? t('admin.table.clearFilters');
   const showInitialSkeleton = loading && rows.length === 0;
 
   return (
@@ -84,7 +91,7 @@ export function AdminDataTable<T>({
           className="inline-flex items-center gap-1.5 self-end text-caption text-text-secondary"
         >
           <SpinnerIcon className="h-3.5 w-3.5 text-action-primary-background" />
-          <span>Refreshing results…</span>
+          <span>{t('admin.table.refreshing')}</span>
         </div>
       )}
 
@@ -155,10 +162,10 @@ export function AdminDataTable<T>({
                 >
                   <div className="mx-auto flex max-w-md flex-col items-center gap-2">
                     <p className="text-body-md font-semibold text-text-primary">
-                      {emptyTitle}
+                      {resolvedEmptyTitle}
                     </p>
                     <p className="text-body-sm text-text-secondary">
-                      {emptyDescription}
+                      {resolvedEmptyDescription}
                     </p>
                     {onClearFilters && (
                       <div className="pt-2">
@@ -168,7 +175,7 @@ export function AdminDataTable<T>({
                           size="md"
                           onClick={onClearFilters}
                         >
-                          {clearFiltersLabel}
+                          {resolvedClearFiltersLabel}
                         </Button>
                       </div>
                     )}
@@ -223,7 +230,7 @@ export function AdminDataTable<T>({
                 disabled={!pagination.hasPrevious || Boolean(pagination.loading)}
                 onClick={pagination.onPrevious}
               >
-                Previous
+                {t('admin.table.previous')}
               </Button>
             )}
             <Button
@@ -234,7 +241,7 @@ export function AdminDataTable<T>({
               loading={Boolean(pagination.loading)}
               onClick={pagination.onNext}
             >
-              {pagination.nextLabel ?? 'Next'}
+              {pagination.nextLabel ?? t('admin.table.next')}
             </Button>
           </div>
         </div>

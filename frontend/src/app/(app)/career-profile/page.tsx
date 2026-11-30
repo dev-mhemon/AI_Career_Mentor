@@ -10,6 +10,7 @@ import {
   type M05OperationOutput,
 } from '@/lib/api/client';
 import { toActionFailure, type ActionResult } from '@/lib/api/error-mapper';
+import { getServerTranslations } from '@/lib/i18n/server';
 import { CareerProfileView } from '@/components/career/career-profile-view';
 import { AppShellSync } from '@/components/ui/app-shell-context';
 
@@ -48,8 +49,12 @@ async function runOperation<K extends M05OperationName>(
   input: M05OperationInput<K>,
   readOnly: boolean,
 ): Promise<ActionResult<M05OperationOutput<K>>> {
+  const { locale } = await getServerTranslations();
   if (!ALLOWED_OPERATIONS.has(op)) {
-    return toActionFailure(new ApiError(403, 'Operation not allowed', 'INVALID_OPERATION'));
+    return toActionFailure(
+      new ApiError(403, 'Operation not allowed', 'INVALID_OPERATION'),
+      locale,
+    );
   }
   try {
     const supabase = await createSupabaseServerClient(readOnly ? { readOnly: true } : undefined);
@@ -65,7 +70,7 @@ async function runOperation<K extends M05OperationName>(
     return { ok: true, data };
   } catch (err) {
     if (isNextRedirect(err)) throw err;
-    return toActionFailure(err);
+    return toActionFailure(err, locale);
   }
 }
 

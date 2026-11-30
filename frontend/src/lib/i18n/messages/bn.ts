@@ -12,6 +12,8 @@ import { bnDashboardLearning } from './phase3-dashboard-learning';
 import { bnRoadmap } from './phase3-roadmap';
 import { bnQuizProgress } from './phase3-quiz-progress';
 import { bnMentorUpdatesAi } from './phase3-mentor-updates-ai';
+import { bnProfileSettings } from './phase4-profile-settings';
+import { bnAdmin } from './phase4-admin';
 
 export const bn: Messages = {
   common: {
@@ -1276,4 +1278,6 @@ export const bn: Messages = {
   ...bnRoadmap,
   ...bnQuizProgress,
   ...bnMentorUpdatesAi,
+  ...bnProfileSettings,
+  ...bnAdmin,
 } satisfies Messages;

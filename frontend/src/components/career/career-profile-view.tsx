@@ -16,6 +16,7 @@ import {
   type M05Invoke,
   type MappedError,
 } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -47,13 +48,6 @@ const STATUS_ORDER: readonly GoalStatus[] = [
   'clarifying',
   'discontinued',
 ];
-
-const STATUS_HEADING: Record<GoalStatus, string> = {
-  confirmed: 'Confirmed goals',
-  awaiting_confirmation: 'Awaiting confirmation',
-  clarifying: 'Needs clarification',
-  discontinued: 'Discontinued goals',
-};
 
 function PlusIcon({ className, ...props }: SVGProps<SVGSVGElement>) {
   return (
@@ -99,27 +93,48 @@ function ArchiveIcon({ className, ...props }: SVGProps<SVGSVGElement>) {
   );
 }
 
-const INLINE_GOAL_STEPS = [
-  { number: 1, label: '1. Career Goal', title: 'Career Goal' },
-  { number: 2, label: '2. Confirm Role', title: 'Confirm Role' },
-] as const;
-
 function InlineGoalStepHeader({ currentStep }: { currentStep: 1 | 2 }) {
-  const total = INLINE_GOAL_STEPS.length;
-  const active = INLINE_GOAL_STEPS[currentStep - 1];
+  const { locale, t } = useI18n();
+  const inlineGoalSteps = [
+    {
+      number: 1,
+      label: t('careerGoals.inlineSteps.step1Label'),
+      title: t('careerGoals.inlineSteps.step1Title'),
+    },
+    {
+      number: 2,
+      label: t('careerGoals.inlineSteps.step2Label'),
+      title: t('careerGoals.inlineSteps.step2Title'),
+    },
+  ] as const;
+  const total = inlineGoalSteps.length;
+  const active = inlineGoalSteps[currentStep - 1];
+  const currentFormatted = formatNumber(currentStep, locale);
+  const totalFormatted = formatNumber(total, locale);
+
   return (
     <Stepper
       className="mb-6"
       title={active.title}
-      stepCounterText={`Step ${currentStep} of ${total}`}
+      stepCounterText={t('careerGoals.inlineSteps.stepCounter', {
+        current: currentFormatted,
+        total: totalFormatted,
+      })}
       percentComplete={Math.round((currentStep / total) * 100)}
-      ariaLabel="Add career goal steps"
-      progressAriaLabel={`Add career goal progress: Step ${currentStep} of ${total}`}
+      ariaLabel={t('careerGoals.inlineSteps.stepsAria')}
+      progressAriaLabel={t('careerGoals.inlineSteps.progressAria', {
+        current: currentFormatted,
+        total: totalFormatted,
+      })}
       progressValueNow={currentStep}
       progressValueMin={1}
       progressValueMax={total}
-      progressValueText={`Step ${currentStep} of ${total}: ${active.title}`}
-      steps={INLINE_GOAL_STEPS.map((step) => ({
+      progressValueText={t('careerGoals.inlineSteps.progressValueText', {
+        current: currentFormatted,
+        total: totalFormatted,
+        title: active.title,
+      })}
+      steps={inlineGoalSteps.map((step) => ({
         id: String(step.number),
         label: step.label,
         status:
@@ -156,6 +171,7 @@ export function CareerProfileView({
   userId,
   invoke,
 }: CareerProfileViewProps) {
+  const { locale, t } = useI18n();
   const [goals, setGoals] = useState<CareerGoalResponse[]>(initialGoals);
   const [profile, setProfile] = useState<ProfileResponse | null>(initialProfile);
   const [nextCursor, setNextCursor] = useState<string | null>(initialNextCursor);
@@ -310,12 +326,18 @@ export function CareerProfileView({
     setClarifyingGoal((prev) =>
       prev && prev.goal.id === confirmedGoal.id ? null : prev,
     );
-    showSuccessToast('Career goal confirmed.');
+    showSuccessToast(t('careerGoals.toasts.goalConfirmed'));
   }
 
   const activeCount = goals.filter((g) => g.status !== 'discontinued').length;
   const canAddGoal = activeCount < MAX_ACTIVE_GOALS;
-  const editError = validateBoundedText(editText, GOAL_TEXT_MIN, GOAL_TEXT_MAX, 'Goal');
+  const editError = validateBoundedText(
+    editText,
+    GOAL_TEXT_MIN,
+    GOAL_TEXT_MAX,
+    'Goal',
+    locale,
+  );
 
   function isEditableGoalStatus(status: GoalStatus): boolean {
     return status === 'clarifying' || status === 'awaiting_confirmation';
@@ -375,7 +397,7 @@ export function CareerProfileView({
       });
     } catch (err) {
       setPending(false);
-      setError(mapApiError(err));
+      setError(mapApiError(err, { locale }));
       return;
     }
     setPending(false);
@@ -390,7 +412,7 @@ export function CareerProfileView({
     setGoals((prev) => prev.map((g) => (g.id === goal.id ? result.data : g)));
     setClarifyingGoal((prev) => (prev?.goal.id === goal.id ? null : prev));
     setEditingId(null);
-    showSuccessToast('Goal updated.');
+    showSuccessToast(t('careerGoals.toasts.goalUpdated'));
   }
 
   async function confirmDiscontinue() {
@@ -404,7 +426,7 @@ export function CareerProfileView({
     } catch (err) {
       setPending(false);
       setDiscontinueTarget(null);
-      setError(mapApiError(err));
+      setError(mapApiError(err, { locale }));
       return;
     }
     if (!result.ok) {
@@ -522,8 +544,8 @@ export function CareerProfileView({
     }
     showSuccessToast(
       result.data.archived_roadmap_id
-        ? 'Goal discontinued. Its roadmap was archived and your progress and evidence were kept.'
-        : 'Goal discontinued. Your progress and evidence were kept.',
+        ? t('careerGoals.toasts.goalDiscontinuedWithRoadmap')
+        : t('careerGoals.toasts.goalDiscontinued'),
     );
   }
 
@@ -536,7 +558,7 @@ export function CareerProfileView({
       result = await invoke('listCareerGoals', { limit: 100, cursor: nextCursor });
     } catch (err) {
       setPending(false);
-      setError(mapApiError(err));
+      setError(mapApiError(err, { locale }));
       return;
     }
     setPending(false);
@@ -588,16 +610,19 @@ export function CareerProfileView({
     items: goals.filter((g) => g.status === status),
   })).filter((group) => group.items.length > 0);
 
+  const activeCountFormatted = formatNumber(activeCount, locale);
+  const maxActiveFormatted = formatNumber(MAX_ACTIVE_GOALS, locale);
+
   return (
     <div className="flex flex-col gap-8 sm:gap-10">
       {/* Page Header Band */}
       <header className="flex flex-col justify-between gap-4 border-b border-border-default pb-6 sm:flex-row sm:items-end">
         <div className="min-w-0">
           <h1 className="text-[26px] font-bold leading-tight tracking-[-0.025em] text-text-primary sm:text-[30px]">
-            Career Profile
+            {t('careerGoals.heading')}
           </h1>
           <p className="mt-1.5 text-[14.5px] leading-relaxed text-text-secondary">
-            Your goals, skills and learning preferences in one place.
+            {t('careerGoals.description')}
           </p>
         </div>
 
@@ -621,7 +646,7 @@ export function CareerProfileView({
               className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-action-primary-background px-4 text-[14px] leading-none font-semibold text-action-primary-foreground shadow-xs transition-all duration-150 hover:bg-action-primary-background-hover active:bg-action-primary-background-active disabled:cursor-not-allowed disabled:bg-action-primary-background-disabled disabled:text-action-primary-foreground-disabled sm:w-auto"
             >
               <PlusIcon className="h-4 w-4" />
-              <span>Add a career goal</span>
+              <span>{t('careerGoals.addGoalButton')}</span>
             </button>
           ) : (
             <div className="group relative inline-flex w-full sm:w-auto">
@@ -635,14 +660,17 @@ export function CareerProfileView({
                 className="inline-flex h-10 w-full cursor-not-allowed select-none items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200/90 bg-slate-100 px-4 text-[14px] leading-none font-semibold text-slate-400 shadow-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:w-auto dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-500"
               >
                 <InfoIcon className="h-4 w-4 text-slate-400 dark:text-slate-500" />
-                <span>Add a career goal</span>
+                <span>{t('careerGoals.addGoalButton')}</span>
               </button>
               <div
                 id="goal-limit-tooltip"
                 role="tooltip"
                 className="pointer-events-none invisible absolute top-full right-0 z-30 mt-2 w-64 rounded-lg border border-slate-800 bg-slate-900 px-3.5 py-2.5 text-left text-caption leading-snug font-normal text-white opacity-0 shadow-lg transition-all duration-150 group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100 dark:border-slate-700 dark:bg-slate-800"
               >
-                You have {activeCount} active goals (maximum {MAX_ACTIVE_GOALS}). Discontinue one to add another.
+                {t('careerGoals.goalLimitTooltip', {
+                  active: activeCountFormatted,
+                  max: maxActiveFormatted,
+                })}
               </div>
             </div>
           )}
@@ -684,10 +712,13 @@ export function CareerProfileView({
                 tabIndex={-1}
                 className="text-[17px] font-semibold tracking-[-0.015em] text-text-primary focus:outline-none focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
               >
-                Career goals
+                {t('careerGoals.goalsHeading')}
               </h2>
               <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[12px] leading-none font-semibold tabular-nums text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                {activeCount} / {MAX_ACTIVE_GOALS} active
+                {t('careerGoals.activeCountBadge', {
+                  active: activeCountFormatted,
+                  max: maxActiveFormatted,
+                })}
               </span>
             </div>
           </div>
@@ -695,7 +726,7 @@ export function CareerProfileView({
           {/* Inline 2-Step Add Career Goal Flow (Step 1: Career Goal -> Step 2: Confirm Role) */}
           {isAddingGoal && (
             <section
-              aria-label="Add a career goal"
+              aria-label={t('careerGoals.addGoalRegionAria')}
               className="rounded-xl border border-border-default bg-surface-default p-6 shadow-xs"
             >
               <InlineGoalStepHeader currentStep={1} />
@@ -705,7 +736,7 @@ export function CareerProfileView({
                 invoke={invoke}
                 userId={userId}
                 initialDailyHours={profile?.preferred_daily_hours ?? null}
-                backLabel="Cancel"
+                backLabel={t('careerGoals.cancel')}
                 onBack={closeAddGoalModal}
                 shouldPersistDraft={() =>
                   inlineAddSessionId !== null &&
@@ -739,7 +770,7 @@ export function CareerProfileView({
 
           {clarifyingGoal && (
             <section
-              aria-label="Review and confirm career goal"
+              aria-label={t('careerGoals.reviewConfirmRegionAria')}
               className="rounded-xl border border-border-default bg-surface-default p-6 shadow-xs"
             >
               <InlineGoalStepHeader currentStep={2} />
@@ -780,11 +811,10 @@ export function CareerProfileView({
                 <CompassIcon className="h-5 w-5" />
               </div>
               <p className="mt-3.5 text-[16px] font-semibold text-text-primary">
-                You have no career goals yet. Add one to get started.
+                {t('careerGoals.emptyTitle')}
               </p>
               <p className="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed text-text-secondary">
-                Add a technology career goal and confirm your target level to
-                build a structured roadmap.
+                {t('careerGoals.emptyDescription')}
               </p>
             </div>
           )}
@@ -794,6 +824,10 @@ export function CareerProfileView({
             const isActionGroup =
               group.status === 'awaiting_confirmation' ||
               group.status === 'clarifying';
+            const groupHeading = t(
+              `careerGoals.statusHeadings.${group.status}`,
+            );
+            const groupCount = formatNumber(group.items.length, locale);
 
             if (isDiscontinuedGroup) {
               return (
@@ -812,10 +846,10 @@ export function CareerProfileView({
                       <span className="flex min-w-0 items-center gap-2.5">
                         <ArchiveIcon className="h-4 w-4 text-slate-400" />
                         <span className="text-[13.5px] leading-none font-semibold text-text-secondary">
-                          {STATUS_HEADING[group.status]}
+                          {groupHeading}
                         </span>{' '}
                         <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11.5px] leading-none font-semibold tabular-nums text-text-muted dark:border-slate-700 dark:bg-slate-800">
-                          ({group.items.length})
+                          ({groupCount})
                         </span>
                       </span>
                       <ChevronDownIcon
@@ -871,7 +905,7 @@ export function CareerProfileView({
                     }
                   />
                   <h3 className="text-[13.5px] font-semibold tabular-nums text-text-secondary">
-                    {STATUS_HEADING[group.status]} ({group.items.length})
+                    {groupHeading} ({groupCount})
                   </h3>
                 </div>
                 <ul className="flex flex-col gap-3.5">
@@ -937,7 +971,7 @@ export function CareerProfileView({
                 disabled={pending}
                 onClick={loadMore}
               >
-                Show more goals
+                {t('careerGoals.showMoreGoals')}
               </Button>
             </div>
           )}
@@ -945,7 +979,7 @@ export function CareerProfileView({
 
         {/* Right Column: Sticky Context Sidebar (Skills on top + Learning Preferences below) */}
         <aside
-          aria-label="Skills and learning preferences"
+          aria-label={t('careerGoals.sidebarAria')}
           className="flex min-w-0 flex-col gap-6 lg:sticky lg:top-6"
         >
           <CareerSkillsSection
@@ -960,7 +994,7 @@ export function CareerProfileView({
             onSkillsSaved={(updatedProfile) => {
               mergeSkillsProfile(updatedProfile);
               setIsEditingSkills(false);
-              showSuccessToast('Skills updated.');
+              showSuccessToast(t('careerGoals.toasts.skillsUpdated'));
             }}
           />
 
@@ -987,7 +1021,7 @@ export function CareerProfileView({
                   : updatedProfile,
               );
               setIsEditingPreferences(false);
-              showSuccessToast('Learning preferences updated.');
+              showSuccessToast(t('careerGoals.toasts.preferencesUpdated'));
             }}
           />
         </aside>
@@ -1005,13 +1039,11 @@ export function CareerProfileView({
       >
         <Modal.Header>
           <div className="min-w-0">
-            <Modal.Title>Discontinue this goal?</Modal.Title>
+            <Modal.Title>{t('careerGoals.discontinueModal.title')}</Modal.Title>
             <Modal.Description>
-              Its linked roadmap will be archived and Focus will move to another
-              active roadmap if needed. Your progress and learning evidence are
-              kept.
+              {t('careerGoals.discontinueModal.description')}
               {discontinueTarget?.roadmap_id
-                ? ' If you only want to change Career Level or adjust topics on this same goal, use Change Career Level or Request Change (Merge) on the roadmap instead of discontinuing.'
+                ? ` ${t('careerGoals.discontinueModal.descriptionRoadmapHint')}`
                 : ''}
             </Modal.Description>
           </div>
@@ -1022,7 +1054,7 @@ export function CareerProfileView({
             <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-900/60">
               <div>
                 <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Career goal
+                  {t('careerGoals.discontinueModal.careerGoalLabel')}
                 </p>
                 <p
                   dir="auto"
@@ -1038,7 +1070,9 @@ export function CareerProfileView({
                       className="h-3.5 w-3.5 text-teal-600 dark:text-teal-300"
                       aria-hidden="true"
                     />
-                    <span className="font-normal opacity-80">Roadmap:</span>
+                    <span className="font-normal opacity-80">
+                      {t('careerGoals.discontinueModal.roadmapLabel')}
+                    </span>
                     <span>{discontinueTarget.proposed_role.name}</span>
                   </span>
                 </div>
@@ -1052,14 +1086,14 @@ export function CareerProfileView({
             onClick={() => setDiscontinueTarget(null)}
             disabled={pending}
           >
-            Cancel
+            {t('careerGoals.discontinueModal.cancel')}
           </Button>
           <Button
             variant="destructive"
             loading={pending}
             onClick={confirmDiscontinue}
           >
-            Discontinue goal
+            {t('careerGoals.discontinueModal.confirm')}
           </Button>
         </Modal.Footer>
       </Modal>

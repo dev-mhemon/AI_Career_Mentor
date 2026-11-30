@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { listAdminAuditLogs, type AuditLogDTO } from '@/lib/api/client';
 import { mapApiError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n, type TranslateFn } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { DatePicker } from '@/components/ui/date-picker';
@@ -18,6 +19,7 @@ import {
   AdminDataTable,
   type AdminDataTableColumn,
 } from './admin-data-table';
+import { formatAdminUtcTimestamp } from './admin-feature-labels';
 import { parseStrictUtcDateMs } from './admin-usage-view';
 
 const UUID_PATTERN =
@@ -43,24 +45,22 @@ const EMPTY_AUDIT_FILTERS: AuditFilters = {
   to: '',
 };
 
-function formatUtcTimestamp(iso: string): string {
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  return `${parsed.toISOString().replace('T', ' ').slice(0, 19)} UTC`;
-}
-
 function shortenUuid(id: string | null): string {
   if (!id) return '—';
   return id.length > 13 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
 }
 
-function summarizeStateRecord(record: Record<string, unknown> | null): string {
-  if (!record) return 'none';
+function summarizeStateRecord(
+  record: Record<string, unknown> | null,
+  t: TranslateFn,
+): string {
+  if (!record) return t('admin.auditLogs.diff.none');
+  const inheritLabel = t('admin.auditLogs.diff.inherit');
   const parts = Object.entries(record)
     .filter(([k]) => k !== 'reason')
     .slice(0, 3)
-    .map(([k, v]) => `${k}: ${v === null ? 'inherit' : String(v)}`);
-  return parts.length > 0 ? parts.join(', ') : 'recorded';
+    .map(([k, v]) => `${k}: ${v === null ? inheritLabel : String(v)}`);
+  return parts.length > 0 ? parts.join(', ') : t('admin.auditLogs.diff.recorded');
 }
 
 const textInputClass =
@@ -71,6 +71,7 @@ const textInputClass =
  * Displays filtered, keyset-paginated, immutable admin audit records with zero private user text.
  */
 export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
+  const { locale, t } = useI18n();
   const [filtersDraft, setFiltersDraft] =
     useState<AuditFilters>(EMPTY_AUDIT_FILTERS);
   const [activeFilters, setActiveFilters] =
@@ -212,20 +213,18 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
       const toTrimmed = filtersDraft.to.trim();
 
       if (actorTrimmed && !UUID_PATTERN.test(actorTrimmed)) {
-        setFilterError('Actor ID must be a valid UUID.');
+        setFilterError(t('admin.auditLogs.validation.invalidActorUuid'));
         return;
       }
       if (targetTrimmed && !UUID_PATTERN.test(targetTrimmed)) {
-        setFilterError('Target User ID must be a valid UUID.');
+        setFilterError(t('admin.auditLogs.validation.invalidTargetUuid'));
         return;
       }
       if (fromTrimmed && toTrimmed) {
         const fromMs = parseStrictUtcDateMs(fromTrimmed);
         const toMs = parseStrictUtcDateMs(toTrimmed);
         if (fromMs === null || toMs === null || fromMs > toMs) {
-          setFilterError(
-            'Audit log start date must be on or before end date.',
-          );
+          setFilterError(t('admin.auditLogs.validation.startAfterEnd'));
           return;
         }
       }
@@ -243,7 +242,7 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
       setCurrentCursor(undefined);
       void fetchAuditLogs(nextFilters, undefined, auditLogs.length > 0);
     },
-    [auditLogs.length, fetchAuditLogs, filtersDraft],
+    [auditLogs.length, fetchAuditLogs, filtersDraft, t],
   );
 
   const handleClearFilters = useCallback(() => {
@@ -286,17 +285,17 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
     () => [
       {
         key: 'created_at',
-        header: 'Timestamp (UTC)',
+        header: t('admin.auditLogs.table.colTimestampUtc'),
         align: 'left',
         render: (row) => (
           <span className="whitespace-nowrap font-mono text-caption text-text-secondary">
-            {formatUtcTimestamp(row.created_at)}
+            {formatAdminUtcTimestamp(row.created_at, locale, true)}
           </span>
         ),
       },
       {
         key: 'action',
-        header: 'Action',
+        header: t('admin.auditLogs.table.colAction'),
         align: 'center',
         render: (row) => (
           <span className="inline-flex items-center rounded-md border border-border-default bg-surface-subtle px-2 py-0.5 font-mono text-caption font-medium text-text-primary">
@@ -306,7 +305,7 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
       },
       {
         key: 'actor_id',
-        header: 'Actor',
+        header: t('admin.auditLogs.table.colActor'),
         align: 'center',
         render: (row) => (
           <span
@@ -319,7 +318,7 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
       },
       {
         key: 'target',
-        header: 'Target',
+        header: t('admin.auditLogs.table.colTarget'),
         align: 'center',
         render: (row) => (
           <div className="flex flex-col items-center gap-0.5">
@@ -337,25 +336,25 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
       },
       {
         key: 'diff',
-        header: 'Before → After',
+        header: t('admin.auditLogs.table.colBeforeAfter'),
         align: 'center',
         render: (row) => (
           <div className="flex flex-wrap items-center justify-center gap-1.5 text-caption">
             <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-text-secondary">
-              {summarizeStateRecord(row.before)}
+              {summarizeStateRecord(row.before, t)}
             </span>
             <span aria-hidden="true" className="text-text-tertiary">
               →
             </span>
             <span className="rounded bg-feedback-info-background px-1.5 py-0.5 font-mono text-feedback-info-text">
-              {summarizeStateRecord(row.after)}
+              {summarizeStateRecord(row.after, t)}
             </span>
           </div>
         ),
       },
       {
         key: 'request_id',
-        header: 'Request ID',
+        header: t('admin.auditLogs.table.colRequestId'),
         align: 'right',
         render: (row) => (
           <span
@@ -367,7 +366,7 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
         ),
       },
     ],
-    [],
+    [locale, t],
   );
 
   return (
@@ -380,11 +379,10 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
           id="admin-audit-logs-heading"
           className="text-heading-lg font-semibold text-text-primary"
         >
-          Admin Audit Logs
+          {t('admin.auditLogs.title')}
         </h1>
         <p className="max-w-xl text-body-sm text-text-secondary">
-          Immutable, append-only record of every administrative status and
-          feature-control write.
+          {t('admin.auditLogs.subtitle')}
         </p>
       </header>
 
@@ -398,12 +396,12 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
             htmlFor="audit-action-filter"
             className="text-label-lg text-text-primary"
           >
-            Action
+            {t('admin.auditLogs.filters.actionLabel')}
           </label>
           <input
             id="audit-action-filter"
             type="text"
-            placeholder="e.g. user.suspend"
+            placeholder={t('admin.auditLogs.filters.actionPlaceholder')}
             value={filtersDraft.action}
             onChange={(e) =>
               setFiltersDraft((prev) => ({
@@ -420,12 +418,12 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
             htmlFor="audit-actor-filter"
             className="text-label-lg text-text-primary"
           >
-            Actor UUID
+            {t('admin.auditLogs.filters.actorLabel')}
           </label>
           <input
             id="audit-actor-filter"
             type="text"
-            placeholder="Admin UUID"
+            placeholder={t('admin.auditLogs.filters.actorPlaceholder')}
             value={filtersDraft.actor_id}
             onChange={(e) =>
               setFiltersDraft((prev) => ({
@@ -442,12 +440,12 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
             htmlFor="audit-target-filter"
             className="text-label-lg text-text-primary"
           >
-            Target User UUID
+            {t('admin.auditLogs.filters.targetLabel')}
           </label>
           <input
             id="audit-target-filter"
             type="text"
-            placeholder="Target user UUID"
+            placeholder={t('admin.auditLogs.filters.targetPlaceholder')}
             value={filtersDraft.target_user_id}
             onChange={(e) =>
               setFiltersDraft((prev) => ({
@@ -461,8 +459,8 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
 
         <DatePicker
           id="audit-from-filter"
-          label="Audit From (UTC)"
-          placeholder="Start date"
+          label={t('admin.auditLogs.filters.fromLabel')}
+          placeholder={t('admin.auditLogs.filters.fromPlaceholder')}
           value={filtersDraft.from}
           clearable={true}
           className="lg:col-span-2"
@@ -476,8 +474,8 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
 
         <DatePicker
           id="audit-to-filter"
-          label="Audit To (UTC)"
-          placeholder="End date"
+          label={t('admin.auditLogs.filters.toLabel')}
+          placeholder={t('admin.auditLogs.filters.toPlaceholder')}
           value={filtersDraft.to}
           clearable={true}
           className="lg:col-span-2"
@@ -497,7 +495,7 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
             className="h-11 shrink-0 whitespace-nowrap"
             loading={refreshing}
           >
-            Filter
+            {t('admin.auditLogs.filters.filterButton')}
           </Button>
           <Button
             type="button"
@@ -507,7 +505,7 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
             disabled={isAtDefaultFilters}
             onClick={handleClearFilters}
           >
-            Clear filters
+            {t('admin.table.clearFilters')}
           </Button>
         </div>
       </form>
@@ -535,21 +533,21 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
               }
             >
               <RefreshCwIcon className="h-4 w-4" />
-              <span>Retry audit logs</span>
+              <span>{t('admin.auditLogs.retryAuditLogs')}</span>
             </Button>
           </div>
         </Alert>
       )}
 
       <AdminDataTable
-        regionLabel="Admin audit logs table"
+        regionLabel={t('admin.auditLogs.table.regionLabel')}
         columns={auditColumns}
         rows={auditLogs}
         rowKey={(row) => row.id}
         loading={loading}
         refreshing={refreshing}
-        emptyTitle="No matching audit activity"
-        emptyDescription="No administrative audit records matched the current filters."
+        emptyTitle={t('admin.auditLogs.table.emptyTitle')}
+        emptyDescription={t('admin.auditLogs.table.emptyDescription')}
         onClearFilters={!isAtDefaultFilters ? handleClearFilters : undefined}
         pagination={{
           hasPrevious: cursorStack.length > 0,
@@ -557,7 +555,9 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
           onPrevious: handlePreviousPage,
           onNext: handleNextPage,
           loading: refreshing,
-          pageLabel: `Page ${cursorStack.length + 1}`,
+          pageLabel: t('admin.table.pageLabel', {
+            page: formatNumber(cursorStack.length + 1, locale),
+          }),
         }}
       />
     </main>

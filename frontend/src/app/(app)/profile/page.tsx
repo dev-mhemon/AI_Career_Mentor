@@ -10,6 +10,7 @@ import {
   type ProfileContactInfo,
 } from '@/lib/profile/actions';
 import { extractMetadataProfile } from '@/lib/profile/metadata';
+import { getServerTranslations } from '@/lib/i18n/server';
 import { ProfileSetupForm } from '@/components/onboarding/profile-setup-form';
 import { AppShellSync } from '@/components/ui/app-shell-context';
 
@@ -68,6 +69,8 @@ export default async function ProfilePage() {
     phoneVerified: contactChannels.phoneVerified,
   };
 
+  const { t } = await getServerTranslations();
+
   return (
     <>
       <AppShellSync
@@ -82,10 +85,10 @@ export default async function ProfilePage() {
       <main className="mx-auto w-full max-w-3xl px-4 py-8 sm:py-10">
         <header className="mb-6 flex flex-col gap-1">
           <h1 className="text-heading-xl font-semibold tracking-tight text-text-primary">
-            Profile
+            {t('profile.heading')}
           </h1>
           <p className="text-body-sm text-text-secondary">
-            Manage your personal information, background, and experience level.
+            {t('profile.description')}
           </p>
         </header>
 

@@ -1,6 +1,7 @@
 'use client';
 
 import { memo } from 'react';
+import { useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 
@@ -26,6 +27,8 @@ export const VerifiedContactPrompt = memo(function VerifiedContactPrompt({
   isSuspended = false,
   onAddContactClick,
 }: VerifiedContactPromptProps) {
+  const { t } = useI18n();
+
   if (verifiedContact) {
     return null;
   }
@@ -34,11 +37,11 @@ export const VerifiedContactPrompt = memo(function VerifiedContactPrompt({
     <Alert
       variant="warning"
       role="alert"
-      title="Verified Contact Required"
+      title={t('settings.verifiedPrompt.title')}
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-body-sm">
-          Your account does not have a verified email or phone number yet. Add and verify a contact channel below before performing security-sensitive actions such as account deletion.
+          {t('settings.verifiedPrompt.body')}
         </p>
         {!isSuspended &&
           (onAddContactClick ? (
@@ -49,14 +52,14 @@ export const VerifiedContactPrompt = memo(function VerifiedContactPrompt({
               onClick={onAddContactClick}
               className="shrink-0"
             >
-              Add Contact
+              {t('settings.verifiedPrompt.addContact')}
             </Button>
           ) : (
             <a
               href="#add-contact-heading"
               className="inline-flex h-8 min-h-11 shrink-0 items-center justify-center rounded-md border border-action-secondary-border bg-action-secondary-background px-3 text-label font-medium text-action-secondary-foreground transition-colors duration-(--duration-fast) ease-standard hover:border-action-secondary-border-hover hover:bg-action-secondary-background-hover"
             >
-              Add Contact
+              {t('settings.verifiedPrompt.addContact')}
             </a>
           ))}
       </div>

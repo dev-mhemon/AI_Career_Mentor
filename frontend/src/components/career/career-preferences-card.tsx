@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useState, type SVGProps } from 'react';
 import type { LearningPreference, ProfileResponse } from '@/lib/api/client';
 import type { M05Invoke } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { cn } from '@/components/ui/cn';
 import { ClockIcon, GlobeIcon } from '@/components/ui/icons';
 import { Modal } from '@/components/ui/modal';
@@ -84,13 +85,6 @@ function UserPenIcon({ className, ...props }: SVGProps<SVGSVGElement>) {
   );
 }
 
-const PREFERENCE_LABEL: Record<LearningPreference, string> = {
-  reading: 'Reading',
-  hands_on: 'Hands-on',
-  visual: 'Visual',
-  mixed: 'Mixed',
-};
-
 export interface CareerPreferencesCardProps {
   profile: ProfileResponse | null;
   isEditingPreferences: boolean;
@@ -115,7 +109,11 @@ export function CareerPreferencesCard({
   onCancelEditPreferences,
   onPreferencesSaved,
 }: CareerPreferencesCardProps) {
+  const { locale, t } = useI18n();
   const [prefsSaving, setPrefsSaving] = useState(false);
+
+  const preferenceLabel = (pref: LearningPreference): string =>
+    t(`careerGoals.preferences.styles.${pref}`);
 
   return (
     <section
@@ -129,7 +127,7 @@ export function CareerPreferencesCard({
           id="prefs-heading"
           className="text-[17px] font-semibold tracking-[-0.015em] text-text-primary"
         >
-          Learning preferences
+          {t('careerGoals.preferences.heading')}
         </h2>
       </div>
 
@@ -147,13 +145,13 @@ export function CareerPreferencesCard({
                   <LayersIcon className="h-4 w-4" />
                 </div>
                 <dt className="text-[13px] font-medium text-text-secondary">
-                  Learning style
+                  {t('careerGoals.preferences.learningStyleLabel')}
                 </dt>
               </div>
               <dd className="text-right text-[14.5px] font-semibold text-text-primary">
                 {profile.learning_preference
-                  ? PREFERENCE_LABEL[profile.learning_preference]
-                  : 'Not set'}
+                  ? preferenceLabel(profile.learning_preference)
+                  : t('careerGoals.preferences.notSet')}
               </dd>
             </div>
 
@@ -167,13 +165,15 @@ export function CareerPreferencesCard({
                   <ClockIcon className="h-4 w-4" />
                 </div>
                 <dt className="text-[13px] font-medium text-text-secondary">
-                  Daily study hours
+                  {t('careerGoals.preferences.dailyStudyHoursLabel')}
                 </dt>
               </div>
               <dd className="text-right font-mono text-[14.5px] font-semibold tabular-nums text-text-primary">
                 {profile.preferred_daily_hours !== null
-                  ? `${profile.preferred_daily_hours} h`
-                  : 'Not set'}
+                  ? t('careerGoals.preferences.hoursValue', {
+                      hours: formatNumber(profile.preferred_daily_hours, locale),
+                    })
+                  : t('careerGoals.preferences.notSet')}
               </dd>
             </div>
 
@@ -187,11 +187,11 @@ export function CareerPreferencesCard({
                   <GlobeIcon className="h-4 w-4" />
                 </div>
                 <dt className="text-[13px] font-medium text-text-secondary">
-                  Timezone
+                  {t('careerGoals.preferences.timezoneLabel')}
                 </dt>
               </div>
               <dd className="truncate text-right font-mono text-[13.5px] font-medium text-text-primary">
-                {profile.timezone ?? 'Not set'}
+                {profile.timezone ?? t('careerGoals.preferences.notSet')}
               </dd>
             </div>
           </dl>
@@ -206,7 +206,7 @@ export function CareerPreferencesCard({
             className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-lg px-3 text-[13px] leading-none font-semibold text-text-brand transition-colors hover:bg-action-ghost-background-hover active:bg-action-ghost-background-active disabled:cursor-not-allowed disabled:text-text-disabled"
           >
             <SlidersHorizontalIcon className="h-3.5 w-3.5" />
-            <span>Edit preferences</span>
+            <span>{t('careerGoals.preferences.editPreferences')}</span>
           </button>
 
           <Link
@@ -214,7 +214,7 @@ export function CareerPreferencesCard({
             className="inline-flex h-9 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3 text-[13px] leading-none font-medium text-text-secondary transition-colors hover:bg-border-default/50 hover:text-text-primary"
           >
             <UserPenIcon className="h-3.5 w-3.5" />
-            <span>Edit profile</span>
+            <span>{t('careerGoals.preferences.editProfile')}</span>
           </Link>
         </div>
       </div>
@@ -228,9 +228,9 @@ export function CareerPreferencesCard({
       >
         <Modal.Header>
           <div className="min-w-0">
-            <Modal.Title>Edit learning preferences</Modal.Title>
+            <Modal.Title>{t('careerGoals.preferences.modalTitle')}</Modal.Title>
             <Modal.Description>
-              Pick the learning style that fits you best.
+              {t('careerGoals.preferences.modalDescription')}
             </Modal.Description>
           </div>
           <Modal.Close />

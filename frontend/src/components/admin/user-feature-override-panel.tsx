@@ -16,6 +16,7 @@ import {
   type AdminUserSummaryDTO,
 } from '@/lib/api/client';
 import { mapApiError } from '@/lib/api/error-mapper';
+import { useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -30,6 +31,7 @@ import {
 import {
   ADMIN_FEATURE_META_BY_KEY,
   formatAdminUserContact,
+  getFeatureLabel,
 } from './admin-feature-labels';
 import { UserStatusBadge } from './admin-user-detail-drawer';
 
@@ -57,6 +59,7 @@ export function UserFeatureOverridePanel({
   globalRefreshNonce,
   onOverrideSaved,
 }: UserFeatureOverridePanelProps) {
+  const { t } = useI18n();
   const [searchInput, setSearchInput] = useState('');
   const [searchResults, setSearchResults] = useState<AdminUserSummaryDTO[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -180,11 +183,10 @@ export function UserFeatureOverridePanel({
           id="user-overrides-heading"
           className="text-heading-md font-semibold text-text-primary"
         >
-          Per-User Feature Overrides
+          {t('admin.features.overrides.heading')}
         </h2>
         <p className="text-body-sm text-text-secondary">
-          Search a user account to enable, disable, or inherit individual
-          feature access (including enabling Daily Technology Updates per user).
+          {t('admin.features.overrides.subtitle')}
         </p>
       </div>
 
@@ -196,7 +198,7 @@ export function UserFeatureOverridePanel({
               htmlFor="override-user-search"
               className="text-label-lg text-text-primary"
             >
-              Find user (email, phone fragment, or UUID)
+              {t('admin.features.overrides.searchLabel')}
             </label>
             <div className="relative">
               <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-tertiary" />
@@ -207,20 +209,20 @@ export function UserFeatureOverridePanel({
                 autoComplete="off"
                 value={searchInput}
                 onChange={(e) => handleSearchInputChange(e.target.value)}
-                placeholder="Type email, phone fragment, or UUID…"
+                placeholder={t('admin.features.overrides.searchPlaceholder')}
                 className={cn(inputBaseClass, 'pl-9 pr-16')}
               />
               <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
                 {searchLoading && (
                   <SpinnerIcon
-                    aria-label="Searching users"
+                    aria-label={t('admin.features.overrides.searchingAria')}
                     className="h-4 w-4 text-action-primary-background"
                   />
                 )}
                 {searchInput.length > 0 && (
                   <button
                     type="button"
-                    aria-label="Clear user search"
+                    aria-label={t('admin.features.overrides.clearSearchAria')}
                     onClick={handleClearSearch}
                     className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-subtle hover:text-text-primary focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
                   >
@@ -244,13 +246,13 @@ export function UserFeatureOverridePanel({
           !searchError &&
           searchInput.trim().length > 0 && (
             <p className="rounded-xl border border-border-default bg-surface-subtle/50 px-3.5 py-2.5 text-body-sm text-text-secondary">
-              No matching users found. Try another contact fragment or UUID.
+              {t('admin.features.overrides.noUsersFound')}
             </p>
           )}
 
         {searchResults.length > 0 && (
           <ul
-            aria-label="Matching users"
+            aria-label={t('admin.features.overrides.matchingUsersAria')}
             className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-700 dark:bg-slate-900"
           >
             {searchResults.map((user) => {
@@ -279,7 +281,7 @@ export function UserFeatureOverridePanel({
                     <div className="flex shrink-0 items-center gap-2">
                       {isSelected && (
                         <span className="rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-700 dark:border-teal-500/30 dark:bg-teal-500/15 dark:text-teal-300">
-                          Selected
+                          {t('admin.features.overrides.selectedBadge')}
                         </span>
                       )}
                       <UserStatusBadge status={user.status} />
@@ -303,8 +305,7 @@ export function UserFeatureOverridePanel({
         />
       ) : (
         <div className="rounded-lg border border-dashed border-border-default px-4 py-6 text-center text-body-sm text-text-secondary">
-          Search and select a user above to inspect and manage their per-user
-          feature overrides.
+          {t('admin.features.overrides.selectPrompt')}
         </div>
       )}
     </section>
@@ -326,6 +327,7 @@ function SelectedUserOverrideMatrix({
   onOverrideSaved,
   onChangeUser,
 }: SelectedUserOverrideMatrixProps) {
+  const { locale, t } = useI18n();
   const [detail, setDetail] = useState<AdminUserDetailDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -428,14 +430,19 @@ function SelectedUserOverrideMatrix({
         mutationEpochRef.current += 1;
         abortPendingDetail();
         setDetail(updated);
-        const label = ADMIN_FEATURE_META_BY_KEY[featureKey]?.label ?? featureKey;
+        const label = getFeatureLabel(featureKey, locale);
         const stateText =
           nextValue === null
-            ? 'Inherit default'
+            ? t('admin.features.overrides.stateInheritDefault')
             : nextValue
-              ? 'Enabled'
-              : 'Disabled';
-        onOverrideSaved(`Updated ${label} override to ${stateText}.`);
+              ? t('admin.common.enabled')
+              : t('admin.common.disabled');
+        onOverrideSaved(
+          t('admin.features.overrides.toastUpdated', {
+            feature: label,
+            state: stateText,
+          }),
+        );
       } catch (err) {
         if (!mountedRef.current) {
           return;
@@ -457,7 +464,7 @@ function SelectedUserOverrideMatrix({
         }
       }
     },
-    [onOverrideSaved, savingKey, userId],
+    [locale, onOverrideSaved, savingKey, t, userId],
   );
 
   if (loading && !detail) {
@@ -493,7 +500,7 @@ function SelectedUserOverrideMatrix({
             }}
           >
             <RefreshCwIcon className="h-4 w-4" />
-            <span>Retry user</span>
+            <span>{t('admin.features.overrides.retryUser')}</span>
           </Button>
         </div>
       </Alert>
@@ -522,16 +529,16 @@ function SelectedUserOverrideMatrix({
             className="h-9 shrink-0 whitespace-nowrap"
             onClick={onChangeUser}
           >
-            Change user
+            {t('admin.features.overrides.changeUser')}
           </Button>
         </div>
       </div>
 
       {detail.status === 'suspended' && (
         <Alert variant="warning">
-          This account is <strong>suspended</strong>. System suspension
-          overrides all feature permissions — effective access remains OFF until
-          the account is reactivated.
+          {t('admin.features.overrides.suspendedBefore')}{' '}
+          <strong>{t('admin.features.overrides.suspendedEmphasis')}</strong>
+          {t('admin.features.overrides.suspendedAfter')}
         </Alert>
       )}
 
@@ -543,7 +550,7 @@ function SelectedUserOverrideMatrix({
 
       <div
         role="region"
-        aria-label="Per-user feature overrides table"
+        aria-label={t('admin.features.overrides.tableRegionLabel')}
         tabIndex={0}
         className="overflow-x-auto rounded-xl border border-border-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
       >
@@ -551,44 +558,59 @@ function SelectedUserOverrideMatrix({
           <thead>
             <tr className="border-b border-border-default bg-surface-subtle text-caption font-semibold uppercase tracking-wider text-text-secondary">
               <th scope="col" className="px-4 py-3 text-left">
-                Feature
+                {t('admin.features.overrides.colFeature')}
               </th>
               <th scope="col" className="px-4 py-3 text-center">
-                Global
+                {t('admin.features.overrides.colGlobal')}
               </th>
               <th scope="col" className="px-4 py-3 text-center">
-                User Override
+                {t('admin.features.overrides.colUserOverride')}
               </th>
               <th scope="col" className="px-4 py-3 text-right">
-                Effective Access
+                {t('admin.features.overrides.colEffectiveAccess')}
               </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border-subtle">
             {detail.feature_access.map((entry) => {
               const meta = ADMIN_FEATURE_META_BY_KEY[entry.feature_key];
+              const featureLabel = getFeatureLabel(entry.feature_key, locale);
               const isRowSaving = savingKey === entry.feature_key;
               const rowDisabled = savingKey !== null;
               const options: Array<{
+                key: 'enabled' | 'disabled' | 'inherit';
                 label: string;
                 value: boolean | null;
               }> = [
-                { label: 'Enabled', value: true },
-                { label: 'Disabled', value: false },
-                { label: 'Inherit', value: null },
+                {
+                  key: 'enabled',
+                  label: t('admin.common.enabled'),
+                  value: true,
+                },
+                {
+                  key: 'disabled',
+                  label: t('admin.common.disabled'),
+                  value: false,
+                },
+                {
+                  key: 'inherit',
+                  label: t('admin.common.inherit'),
+                  value: null,
+                },
               ];
 
               return (
                 <tr key={entry.feature_key}>
                   <td className="px-4 py-3 text-left align-middle">
                     <div className="font-medium text-text-primary">
-                      {meta?.label ?? entry.feature_key}
+                      {featureLabel}
                     </div>
                     <div className="font-mono text-caption text-text-tertiary">
                       {entry.feature_key}
+                      {' · '}
                       {meta && !meta.defaultUserEnabled
-                        ? ' · default OFF'
-                        : ' · default ON'}
+                        ? t('admin.features.overrides.defaultOff')
+                        : t('admin.features.overrides.defaultOn')}
                     </div>
                   </td>
 
@@ -600,14 +622,19 @@ function SelectedUserOverrideMatrix({
                           : 'inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
                       }
                     >
-                      {entry.global_enabled ? 'Global ON' : 'Global OFF'}
+                      {entry.global_enabled
+                        ? t('admin.features.globalOn')
+                        : t('admin.features.globalOff')}
                     </span>
                   </td>
 
                   <td className="px-4 py-3 text-center align-middle">
                     <div
                       role="group"
-                      aria-label={`${meta?.label ?? entry.feature_key} override`}
+                      aria-label={t(
+                        'admin.features.overrides.overrideGroupAria',
+                        { feature: featureLabel },
+                      )}
                       aria-busy={isRowSaving ? 'true' : undefined}
                       className={cn(
                         'inline-grid w-[252px] grid-cols-3 rounded-xl border border-slate-200 bg-slate-50 p-1 transition-opacity duration-150 dark:border-slate-700 dark:bg-slate-800/70',
@@ -624,7 +651,7 @@ function SelectedUserOverrideMatrix({
                               : 'bg-slate-700 text-white shadow-xs';
                         return (
                           <button
-                            key={opt.label}
+                            key={opt.key}
                             type="button"
                             aria-pressed={selected}
                             disabled={rowDisabled || selected}
@@ -652,12 +679,14 @@ function SelectedUserOverrideMatrix({
                     {entry.effective ? (
                       <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-caption font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
                         <CheckCircleIcon className="h-3.5 w-3.5" />
-                        <span>Effective ON</span>
+                        <span>{t('admin.features.overrides.effectiveOn')}</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-caption font-semibold text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300">
                         <LockIcon className="h-3.5 w-3.5" />
-                        <span>Effective OFF</span>
+                        <span>
+                          {t('admin.features.overrides.effectiveOff')}
+                        </span>
                       </span>
                     )}
                   </td>

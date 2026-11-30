@@ -20,6 +20,7 @@ import {
   clearOAuthLoginHint,
   clearRememberedLogin,
 } from '@/lib/auth/remember-login';
+import { useI18n, type TranslateFn } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -45,15 +46,15 @@ const INVALID_PASSWORD_ERROR_PATTERN =
   /invalid password|incorrect password|re-?authentication|reauth_required|invalid credentials|সঠিক পাসওয়ার্ড/i;
 
 /**
- * Normalizes backend/action error copy into crisp single-line English messages for the deletion modal.
+ * Normalizes backend/action error copy into crisp single-line localized messages for the deletion modal.
  */
-function formatAccountDeletionError(rawError: string): string {
+function formatAccountDeletionError(rawError: string, t: TranslateFn): string {
   const trimmed = rawError.trim();
   if (!trimmed) {
-    return 'Something went wrong. Please try again.';
+    return t('settings.accountDeletion.genericError');
   }
   if (INVALID_PASSWORD_ERROR_PATTERN.test(trimmed)) {
-    return 'Incorrect password.';
+    return t('settings.accountDeletion.incorrectPasswordError');
   }
   return trimmed;
 }
@@ -67,6 +68,7 @@ const DangerZoneOverview = memo(function DangerZoneOverview({
   canDeleteAccount: boolean;
   onOpenModal: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -74,25 +76,23 @@ const DangerZoneOverview = memo(function DangerZoneOverview({
           className="rounded-md border border-feedback-danger-border bg-feedback-danger-background px-2.5 py-0.5 text-caption font-semibold text-feedback-danger-text"
           role="status"
         >
-          Danger Zone
+          {t('settings.accountDeletion.dangerZoneBadge')}
         </span>
         <h2
           id="danger-zone-heading"
           className="text-heading-sm text-text-danger"
         >
-          Account Deletion
+          {t('settings.accountDeletion.heading')}
         </h2>
       </div>
 
       <p className="text-body-sm text-text-secondary">
-        Permanently delete your account, profile, learning roadmaps, and practice history. Raw
-        text and messages are retained for up to 90 days for safety compliance, and AI operational
-        logs are automatically purged within 30 days. This action cannot be undone.
+        {t('settings.accountDeletion.description')}
       </p>
 
       {isSuspended && (
         <p className="text-caption font-medium text-text-warning">
-          Account deletion remains available while your account is suspended.
+          {t('settings.accountDeletion.suspendedNotice')}
         </p>
       )}
 
@@ -104,7 +104,7 @@ const DangerZoneOverview = memo(function DangerZoneOverview({
           onClick={onOpenModal}
           disabled={!canDeleteAccount}
         >
-          Delete Account
+          {t('settings.accountDeletion.deleteButton')}
         </Button>
       </div>
     </div>
@@ -151,6 +151,7 @@ export function AccountDeletionCard({
   hasPasswordAuth = true,
   linkedProviders = [],
 }: AccountDeletionCardProps) {
+  const { t } = useI18n();
   const router = useRouter();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
@@ -233,7 +234,9 @@ export function AccountDeletionCard({
           } catch (err) {
             if (!isSubscribed) return;
             setPollError(
-              err instanceof Error ? err.message : 'Unable to verify account deletion status.',
+              err instanceof Error
+                ? err.message
+                : t('settings.accountDeletion.pollStatusError'),
             );
             setPollingStopped(true);
           } finally {
@@ -252,7 +255,7 @@ export function AccountDeletionCard({
         }
       };
     }
-  }, [state.status, state.deletionReceipt, isPendingStatus, pollingStopped, router]);
+  }, [state.status, state.deletionReceipt, isPendingStatus, pollingStopped, router, t]);
 
   const handleOpenModal = useCallback(() => {
     setPasswordInput('');
@@ -299,7 +302,7 @@ export function AccountDeletionCard({
   const activeErrorRaw =
     (state !== dismissedErrorState ? state.error : undefined) || pollError;
   const visibleError = activeErrorRaw
-    ? formatAccountDeletionError(activeErrorRaw)
+    ? formatAccountDeletionError(activeErrorRaw, t)
     : null;
 
   return (
@@ -330,13 +333,13 @@ export function AccountDeletionCard({
               id="delete-account-modal-title"
               className="text-heading-md text-text-danger"
             >
-              Are you sure?
+              {t('settings.accountDeletion.modalTitle')}
             </h3>
 
             <p id="delete-account-modal-desc" className="text-body-sm text-text-secondary">
               {hasPasswordAuth
-                ? 'This action cannot be undone. Enter your account password below to confirm deletion.'
-                : 'This action cannot be undone. Confirm below to permanently delete your account.'}
+                ? t('settings.accountDeletion.modalDescriptionPassword')
+                : t('settings.accountDeletion.modalDescriptionSession')}
             </p>
 
             {visibleError && (
@@ -347,7 +350,7 @@ export function AccountDeletionCard({
 
             {isPolling && (
               <Alert variant="info" role="status">
-                Processing account deletion, please wait...
+                {t('settings.accountDeletion.pollingStatus')}
               </Alert>
             )}
 
@@ -357,19 +360,22 @@ export function AccountDeletionCard({
                   id="password-input"
                   name="password"
                   variant="password"
-                  label="Account Password"
+                  label={t('settings.accountDeletion.passwordLabel')}
                   required
                   value={passwordInput}
                   onChange={handlePasswordChange}
-                  placeholder="Password"
+                  placeholder={t('settings.accountDeletion.passwordPlaceholder')}
                   autoComplete="current-password"
                   readOnly={isPending}
                   disabled={isPolling}
                 />
               ) : (
                 <div className="rounded-lg border border-border-subtle bg-surface-subtle p-3 text-caption text-text-secondary">
-                  Your identity will be verified through your active sign-in session
-                  {linkedProviders.length > 0 ? ` (${linkedProviders.join(', ')})` : ''}.
+                  {linkedProviders.length > 0
+                    ? t('settings.accountDeletion.sessionVerificationNoteWithProviders', {
+                        providers: linkedProviders.join(', '),
+                      })
+                    : t('settings.accountDeletion.sessionVerificationNote')}
                 </div>
               )}
 
@@ -381,17 +387,17 @@ export function AccountDeletionCard({
                   onClick={handleCloseModal}
                   disabled={isBusy}
                 >
-                  Cancel
+                  {t('settings.accountDeletion.cancel')}
                 </Button>
                 <Button
                   type="submit"
                   variant="destructive"
                   size="md"
                   isLoading={isBusy}
-                  loadingText="Deleting..."
+                  loadingText={t('settings.accountDeletion.deleting')}
                   disabled={isSubmitDisabled}
                 >
-                  Confirm Deletion
+                  {t('settings.accountDeletion.confirmDeletion')}
                 </Button>
               </div>
             </form>

@@ -7,6 +7,7 @@ import {
   type AdminUserStatus,
 } from '@/lib/api/client';
 import { mapApiError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
@@ -80,6 +81,7 @@ function UserStatusModalInner({
   onClose,
   onSuccess,
 }: UserStatusModalInnerProps) {
+  const { locale, t } = useI18n();
   const nextStatus: AdminUserStatus =
     user.status === 'active' ? 'suspended' : 'active';
   const isSuspending = nextStatus === 'suspended';
@@ -113,12 +115,15 @@ function UserStatusModalInner({
     const trimmed = reason.trim();
     const len = countCodePoints(trimmed);
     if (hasNulOrUnpairedSurrogate(trimmed)) {
-      setValidationError('Reason contains unsupported control characters.');
+      setValidationError(t('admin.statusModal.validation.controlChars'));
       return;
     }
     if (len < REASON_MIN_CODE_POINTS || len > REASON_MAX_CODE_POINTS) {
       setValidationError(
-        `Reason must be between ${REASON_MIN_CODE_POINTS} and ${REASON_MAX_CODE_POINTS} characters.`,
+        t('admin.statusModal.validation.lengthRange', {
+          min: formatNumber(REASON_MIN_CODE_POINTS, locale),
+          max: formatNumber(REASON_MAX_CODE_POINTS, locale),
+        }),
       );
       return;
     }
@@ -157,10 +162,15 @@ function UserStatusModalInner({
       <Modal.Header>
         <div className="min-w-0">
           <Modal.Title>
-            {isSuspending ? 'Suspend User Account' : 'Reactivate User Account'}
+            {isSuspending
+              ? t('admin.statusModal.suspendTitle')
+              : t('admin.statusModal.reactivateTitle')}
           </Modal.Title>
           <Modal.Description>
-            Target account: {formatAdminUserContact(user)} ({user.id.slice(0, 8)}…)
+            {t('admin.statusModal.targetAccount', {
+              contact: formatAdminUserContact(user),
+              shortId: user.id.slice(0, 8),
+            })}
           </Modal.Description>
         </div>
         <Modal.Close disabled={submitting} />
@@ -170,8 +180,8 @@ function UserStatusModalInner({
         <Modal.Body className="flex flex-col gap-4">
           <Alert variant={isSuspending ? 'warning' : 'info'}>
             {isSuspending
-              ? 'Suspension blocks all normal learning and AI features regardless of feature overrides. Existing learner data remains preserved and the user retains access to account deletion.'
-              : 'Reactivating restores access to all preserved roadmaps, Daily Plans, and learning progress subject to current global and per-user feature controls.'}
+              ? t('admin.statusModal.suspendWarning')
+              : t('admin.statusModal.reactivateInfo')}
           </Alert>
 
           <div className="flex flex-col gap-1.5">
@@ -180,7 +190,7 @@ function UserStatusModalInner({
                 htmlFor="admin-status-reason"
                 className="text-label-md font-medium text-text-primary"
               >
-                Mandatory Audit Reason
+                {t('admin.statusModal.reasonLabel')}
               </label>
               <span
                 aria-live="polite"
@@ -190,7 +200,10 @@ function UserStatusModalInner({
                     : 'text-text-secondary'
                 }`}
               >
-                {trimmedLength} / {REASON_MAX_CODE_POINTS}
+                {t('admin.statusModal.characterCount', {
+                  current: formatNumber(trimmedLength, locale),
+                  max: formatNumber(REASON_MAX_CODE_POINTS, locale),
+                })}
               </span>
             </div>
             <textarea
@@ -207,8 +220,8 @@ function UserStatusModalInner({
               aria-describedby="admin-status-reason-hint"
               placeholder={
                 isSuspending
-                  ? 'Describe the policy reason for suspending this account (3–300 characters)…'
-                  : 'Describe the reason for reactivating this account (3–300 characters)…'
+                  ? t('admin.statusModal.suspendPlaceholder')
+                  : t('admin.statusModal.reactivatePlaceholder')
               }
               className="w-full rounded-lg border border-border-default bg-surface-raised p-3 text-body-sm text-text-primary placeholder:text-text-tertiary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus disabled:cursor-not-allowed disabled:opacity-60"
             />
@@ -216,8 +229,7 @@ function UserStatusModalInner({
               id="admin-status-reason-hint"
               className="text-caption text-text-secondary"
             >
-              Recorded in the immutable admin audit log (3–300 characters
-              required).
+              {t('admin.statusModal.reasonHint')}
             </p>
             {validationError && (
               <p
@@ -244,7 +256,7 @@ function UserStatusModalInner({
             disabled={submitting}
             onClick={onClose}
           >
-            Cancel
+            {t('admin.common.cancel')}
           </Button>
           <Button
             type="submit"
@@ -253,7 +265,9 @@ function UserStatusModalInner({
             loading={submitting}
             disabled={submitting}
           >
-            {isSuspending ? 'Confirm Suspend' : 'Confirm Reactivate'}
+            {isSuspending
+              ? t('admin.statusModal.confirmSuspend')
+              : t('admin.statusModal.confirmReactivate')}
           </Button>
         </Modal.Footer>
       </form>

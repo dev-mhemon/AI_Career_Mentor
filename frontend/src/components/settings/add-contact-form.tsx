@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { useRouter } from 'next/navigation';
 import { addContactAction, type AuthActionResult } from '@/lib/auth/actions';
+import { useI18n } from '@/lib/i18n';
 import {
   saveVerificationDraft,
   clearVerificationDraft,
@@ -45,13 +46,14 @@ const TAB_BUTTON_BASE_CLASS =
   'flex min-h-11 flex-1 cursor-pointer items-center justify-center rounded-md px-3 py-2 text-center text-label font-medium transition-colors duration-(--duration-fast) ease-standard disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)';
 
 const AddContactHeader = memo(function AddContactHeader() {
+  const { t } = useI18n();
   return (
     <div>
       <h2 id="add-contact-heading" className="text-heading-sm text-text-primary">
-        Contact Channels
+        {t('settings.contact.heading')}
       </h2>
       <p className="mt-1 text-body-sm text-text-secondary">
-        Add and verify an email address or Bangladesh mobile number to secure your account.
+        {t('settings.contact.description')}
       </p>
     </div>
   );
@@ -69,6 +71,7 @@ export function AddContactForm({
   verifiedEmail = null,
   verifiedPhone = null,
 }: AddContactFormProps) {
+  const { locale, t } = useI18n();
   const [state, formAction, isPending] = useActionState<AuthActionResult, FormData>(
     addContactAction,
     {},
@@ -127,15 +130,15 @@ export function AddContactForm({
         setDismissedServerState(currentState);
       }
       if (activeTab === 'email') {
-        const check = validateEmailLive(v);
+        const check = validateEmailLive(v, locale);
         setContactError(check.ok ? undefined : check.error);
       } else {
-        const check = validateBdPhoneOnChange(v, phoneBlurredRef.current);
+        const check = validateBdPhoneOnChange(v, phoneBlurredRef.current, locale);
         if (check.resetBlurred) phoneBlurredRef.current = false;
         setContactError(check.error);
       }
     },
-    [activeTab],
+    [activeTab, locale],
   );
 
   const handleContactBlur = useCallback(
@@ -147,15 +150,15 @@ export function AddContactForm({
       if (activeTab === 'phone') phoneBlurredRef.current = true;
       const check =
         activeTab === 'email'
-          ? validateEmail(e.target.value)
-          : validateBdPhone(e.target.value);
+          ? validateEmail(e.target.value, locale)
+          : validateBdPhone(e.target.value, locale);
       if (!check.ok) setContactError(check.error);
       else {
         if (activeTab === 'email') setContact(check.value);
         setContactError(undefined);
       }
     },
-    [activeTab],
+    [activeTab, locale],
   );
 
   if (isSuspended) {
@@ -165,10 +168,10 @@ export function AddContactForm({
         className="rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs"
       >
         <h2 id="add-contact-heading" className="text-heading-sm text-text-primary">
-          Contact Channels
+          {t('settings.contact.heading')}
         </h2>
         <p className="mt-2 text-body-sm text-text-secondary">
-          Adding or verifying contact methods is unavailable while your account is suspended.
+          {t('settings.contact.suspendedNotice')}
         </p>
       </section>
     );
@@ -181,7 +184,7 @@ export function AddContactForm({
     const contactSummary =
       verifiedContacts.length > 0
         ? verifiedContacts.join(' · ')
-        : 'Primary contact method';
+        : t('settings.contact.primaryFallback');
 
     return (
       <section
@@ -193,7 +196,7 @@ export function AddContactForm({
             id="add-contact-heading"
             className="text-heading-sm text-text-primary"
           >
-            Contact Channels
+            {t('settings.contact.heading')}
           </h2>
           <span className="truncate text-body-sm text-text-secondary">
             {contactSummary}
@@ -201,7 +204,7 @@ export function AddContactForm({
         </div>
         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-feedback-success-border bg-feedback-success-background px-2.5 py-0.5 text-caption font-medium text-feedback-success-text">
           <CheckCircleIcon className="h-3.5 w-3.5 text-feedback-success-icon" />
-          Verified
+          {t('settings.contact.verifiedBadge')}
         </span>
       </section>
     );
@@ -228,7 +231,7 @@ export function AddContactForm({
           }`}
           aria-pressed={activeTab === 'email'}
         >
-          Email
+          {t('settings.contact.emailTab')}
         </button>
         <button
           type="button"
@@ -241,7 +244,7 @@ export function AddContactForm({
           }`}
           aria-pressed={activeTab === 'phone'}
         >
-          Phone
+          {t('settings.contact.phoneTab')}
         </button>
       </div>
 
@@ -254,8 +257,8 @@ export function AddContactForm({
           const form = e.currentTarget;
           const check =
             activeTab === 'email'
-              ? validateEmail(contact)
-              : validateBdPhone(contact);
+              ? validateEmail(contact, locale)
+              : validateBdPhone(contact, locale);
           if (!check.ok) {
             e.preventDefault();
             if (activeTab === 'phone' && contact.trim()) {
@@ -286,8 +289,8 @@ export function AddContactForm({
           variant={activeTab === 'email' ? 'email' : 'phone_bd'}
           label={
             activeTab === 'email'
-              ? 'Email Address'
-              : 'Bangladesh Mobile Number'
+              ? t('settings.contact.emailLabel')
+              : t('settings.contact.phoneLabel')
           }
           autoComplete={activeTab === 'email' ? 'email' : 'tel'}
           required
@@ -298,10 +301,14 @@ export function AddContactForm({
           }
           onChange={handleContactChange}
           onBlur={handleContactBlur}
-          placeholder={activeTab === 'email' ? 'Enter your email' : '01XXXXXXXXX'}
+          placeholder={
+            activeTab === 'email'
+              ? t('settings.contact.emailPlaceholder')
+              : t('auth.common.phonePlaceholder')
+          }
           hint={
             activeTab === 'phone'
-              ? 'Bangladesh mobile numbers only (e.g. 01XXXXXXXXX).'
+              ? t('settings.contact.phoneHint')
               : undefined
           }
         />
@@ -311,9 +318,9 @@ export function AddContactForm({
           variant="primary"
           size="lg"
           isLoading={isPending}
-          loadingText="Sending code..."
+          loadingText={t('settings.contact.sendingCode')}
         >
-          Send Verification Code
+          {t('settings.contact.sendCode')}
         </Button>
       </form>
     </section>

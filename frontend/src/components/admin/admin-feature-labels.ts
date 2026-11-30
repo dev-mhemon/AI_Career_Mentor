@@ -1,4 +1,10 @@
 import type { AdminFeatureKey } from '@/lib/api/client';
+import {
+  createTranslator,
+  formatDate,
+  readClientLocale,
+  type Locale,
+} from '@/lib/i18n';
 
 export type AdminFeatureMeta = {
   key: AdminFeatureKey;
@@ -62,11 +68,74 @@ export const ADMIN_FEATURE_META_BY_KEY: Readonly<
   ADMIN_FEATURE_META_LIST.map((item) => [item.key, item]),
 ) as Record<AdminFeatureKey, AdminFeatureMeta>;
 
-export function formatAdminUtcTimestamp(iso: string | null): string {
+const ADMIN_FEATURE_KEY_SET: ReadonlySet<string> = new Set<AdminFeatureKey>(
+  ADMIN_FEATURE_META_LIST.map((item) => item.key),
+);
+
+/**
+ * Resolves the localized display label for a known `AdminFeatureKey`
+ * without React hooks (safe in client components, server modules, and tests).
+ */
+export function getFeatureLabel(
+  key: AdminFeatureKey,
+  locale: Locale = readClientLocale(),
+): string {
+  if (!ADMIN_FEATURE_KEY_SET.has(key)) return key;
+  const t = createTranslator(locale);
+  return t(`admin.featureLabels.${key}.label`);
+}
+
+/**
+ * Resolves the localized description for a known `AdminFeatureKey`
+ * without React hooks (safe in client components, server modules, and tests).
+ */
+export function getFeatureDescription(
+  key: AdminFeatureKey,
+  locale: Locale = readClientLocale(),
+): string {
+  if (!ADMIN_FEATURE_KEY_SET.has(key)) return '';
+  const t = createTranslator(locale);
+  return t(`admin.featureLabels.${key}.description`);
+}
+
+/**
+ * Resolves localized metadata for a known `AdminFeatureKey`.
+ */
+export function getAdminFeatureMeta(
+  key: AdminFeatureKey,
+  locale: Locale = readClientLocale(),
+): AdminFeatureMeta {
+  const base = ADMIN_FEATURE_META_BY_KEY[key];
+  return {
+    key,
+    label: getFeatureLabel(key, locale),
+    description: getFeatureDescription(key, locale),
+    defaultUserEnabled: base?.defaultUserEnabled ?? true,
+  };
+}
+
+/**
+ * Formats an ISO timestamp in UTC according to the active locale.
+ */
+export function formatAdminUtcTimestamp(
+  iso: string | null,
+  locale: Locale = readClientLocale(),
+  includeSeconds = false,
+): string {
   if (!iso) return '—';
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
-  return `${parsed.toISOString().replace('T', ' ').slice(0, 16)} UTC`;
+  return formatDate(parsed, locale, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(includeSeconds ? { second: '2-digit' } : {}),
+    hour12: false,
+    timeZone: 'UTC',
+    timeZoneName: 'short',
+  });
 }
 
 /**

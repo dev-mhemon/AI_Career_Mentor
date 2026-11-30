@@ -2,6 +2,7 @@
 
 import { memo, type ReactNode, useCallback, useState } from 'react';
 import { linkIdentityAction } from '@/lib/auth/actions';
+import { useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Toast } from '@/components/ui/toast';
 import { Button } from '@/components/ui/button';
@@ -25,16 +26,12 @@ export interface IdentityLinkingCardsProps {
 
 interface ProviderMeta {
   id: 'google' | 'facebook';
-  name: string;
-  description: string;
   icon: ReactNode;
 }
 
 const PROVIDERS: ProviderMeta[] = [
   {
     id: 'google',
-    name: 'Google',
-    description: 'Sign in with Google',
     icon: (
       <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
         <path
@@ -58,8 +55,6 @@ const PROVIDERS: ProviderMeta[] = [
   },
   {
     id: 'facebook',
-    name: 'Facebook',
-    description: 'Sign in with Facebook',
     icon: (
       <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
         <path
@@ -84,20 +79,30 @@ const ProviderLinkingCard = memo(function ProviderLinkingCard({
   disabled: boolean;
   onConnect: (providerId: 'google' | 'facebook') => void;
 }) {
+  const { t } = useI18n();
+  const providerName =
+    provider.id === 'google'
+      ? t('settings.identityLinking.googleName')
+      : t('settings.identityLinking.facebookName');
+  const providerDescription =
+    provider.id === 'google'
+      ? t('settings.identityLinking.googleDescription')
+      : t('settings.identityLinking.facebookDescription');
+
   return (
     <div className="flex items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface-default p-4">
       <div className="flex items-center gap-3">
         {provider.icon}
         <div>
-          <p className="text-label-lg text-text-primary">{provider.name}</p>
-          <p className="text-caption text-text-muted">{provider.description}</p>
+          <p className="text-label-lg text-text-primary">{providerName}</p>
+          <p className="text-caption text-text-muted">{providerDescription}</p>
         </div>
       </div>
 
       {isLinked ? (
         <span className="inline-flex items-center gap-1.5 rounded-full border border-feedback-success-border bg-feedback-success-background px-3 py-1 text-caption font-medium text-feedback-success-text">
           <CheckCircleIcon className="h-3.5 w-3.5 text-feedback-success-icon" />
-          Connected
+          {t('settings.identityLinking.connected')}
         </span>
       ) : (
         <Button
@@ -105,12 +110,14 @@ const ProviderLinkingCard = memo(function ProviderLinkingCard({
           variant="secondary"
           size="sm"
           isLoading={isPending}
-          loadingText="Connecting..."
+          loadingText={t('settings.identityLinking.connecting')}
           disabled={disabled}
           onClick={() => onConnect(provider.id)}
-          aria-label={`Connect ${provider.name} account`}
+          aria-label={t('settings.identityLinking.connectAccountAria', {
+            provider: providerName,
+          })}
         >
-          Connect
+          {t('settings.identityLinking.connect')}
         </Button>
       )}
     </div>
@@ -142,6 +149,7 @@ export function IdentityLinkingCards({
   initialSuccess,
   initialError,
 }: IdentityLinkingCardsProps) {
+  const { t } = useI18n();
   const [error, setError] = useState<string | null>(initialError ?? null);
   const [success, setSuccess] = useState<string | null>(initialSuccess ?? null);
   const [pendingProvider, setPendingProvider] = useState<'google' | 'facebook' | null>(null);
@@ -165,12 +173,12 @@ export function IdentityLinkingCards({
       setSuccess(null);
 
       if (isSuspended) {
-        setError('Cannot link social accounts while your account is suspended.');
+        setError(t('settings.identityLinking.suspendedError'));
         return;
       }
 
       if (!verifiedContact) {
-        setError('A verified email or phone number is required before linking a social account.');
+        setError(t('settings.identityLinking.verifiedRequiredError'));
         return;
       }
 
@@ -188,18 +196,26 @@ export function IdentityLinkingCards({
               return base.includes(provider) ? base : [...base, provider];
             });
           }
-          setSuccess(`${provider === 'google' ? 'Google' : 'Facebook'} account linked.`);
+          const providerName =
+            provider === 'google'
+              ? t('settings.identityLinking.googleName')
+              : t('settings.identityLinking.facebookName');
+          setSuccess(
+            t('settings.identityLinking.accountLinkedToast', {
+              provider: providerName,
+            }),
+          );
         }
       } catch (err) {
         if (err instanceof Error && err.message === 'NEXT_REDIRECT') {
           return;
         }
-        setError('Failed to link social account. Please try again.');
+        setError(t('settings.identityLinking.linkFailedError'));
       } finally {
         setPendingProvider(null);
       }
     },
-    [isSuspended, linkedProviders, verifiedContact],
+    [isSuspended, linkedProviders, t, verifiedContact],
   );
 
   const handleDismissSuccess = useCallback(() => {
@@ -217,10 +233,10 @@ export function IdentityLinkingCards({
     >
       <div>
         <h3 id="identity-linking-heading" className="text-heading-sm text-text-primary">
-          Linked Identities
+          {t('settings.identityLinking.heading')}
         </h3>
         <p className="mt-1 text-body-sm text-text-secondary">
-          Connect Google or Facebook to your account for faster sign-in.
+          {t('settings.identityLinking.description')}
         </p>
       </div>
 
@@ -248,9 +264,7 @@ export function IdentityLinkingCards({
           className="flex items-start gap-2 rounded-lg border border-feedback-warning-border bg-feedback-warning-background p-3 text-caption text-feedback-warning-text"
         >
           <WarningIcon className="mt-0.5 shrink-0 text-feedback-warning-icon" />
-          <span>
-            Your account must have a verified contact method (email or phone) to link a social account.
-          </span>
+          <span>{t('settings.identityLinking.verifiedContactNote')}</span>
         </div>
       )}
 

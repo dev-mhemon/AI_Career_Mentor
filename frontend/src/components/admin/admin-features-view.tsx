@@ -8,14 +8,16 @@ import {
   type FeatureControlDTO,
 } from '@/lib/api/client';
 import { mapApiError } from '@/lib/api/error-mapper';
+import { useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { InfoIcon, RefreshCwIcon } from '@/components/ui/icons';
 import { Toast } from '@/components/ui/toast';
 import { ToggleSwitch } from '@/components/ui/toggle-switch';
 import {
-  ADMIN_FEATURE_META_BY_KEY,
   formatAdminUtcTimestamp,
+  getFeatureDescription,
+  getFeatureLabel,
 } from './admin-feature-labels';
 import { UserFeatureOverridePanel } from './user-feature-override-panel';
 
@@ -33,6 +35,7 @@ export function AdminFeaturesView({
   accessToken,
   initialUserId = null,
 }: AdminFeaturesViewProps) {
+  const { locale, t } = useI18n();
   const [features, setFeatures] = useState<FeatureControlDTO[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -110,9 +113,11 @@ export function AdminFeaturesView({
           ),
         );
         setGlobalRefreshNonce((n) => n + 1);
-        const label = ADMIN_FEATURE_META_BY_KEY[featureKey]?.label ?? featureKey;
+        const label = getFeatureLabel(featureKey, locale);
         setToastMessage(
-          `${label} is now globally ${updated.enabled ? 'enabled' : 'disabled'}.`,
+          updated.enabled
+            ? t('admin.features.toastGlobalEnabled', { feature: label })
+            : t('admin.features.toastGlobalDisabled', { feature: label }),
         );
       } catch (err) {
         if (!mountedRef.current || activeTokenRef.current !== requestToken) {
@@ -126,7 +131,7 @@ export function AdminFeaturesView({
         }
       }
     },
-    [savingFeatureKey],
+    [locale, savingFeatureKey, t],
   );
 
   return (
@@ -145,12 +150,10 @@ export function AdminFeaturesView({
           id="admin-features-heading"
           className="text-heading-lg font-semibold text-text-primary"
         >
-          Feature Access Controls
+          {t('admin.features.title')}
         </h1>
         <p className="max-w-2xl text-body-sm text-text-secondary">
-          Manage global feature availability and per-user feature overrides. All
-          changes are verified server-side and recorded in the immutable audit
-          log.
+          {t('admin.features.subtitle')}
         </p>
       </header>
 
@@ -162,14 +165,14 @@ export function AdminFeaturesView({
         <InfoIcon className="mt-0.5 h-4 w-4 text-feedback-info-icon" />
         <div className="flex flex-col gap-1">
           <p className="font-mono text-caption font-semibold sm:text-body-sm">
-            Account Active &and; Global Enabled &and; (User Override ?? Default)
-            = Effective Access
+            {t('admin.features.formula.expression')}
           </p>
           <p className="text-caption sm:text-body-sm">
-            <strong>Daily Technology Updates</strong> (
-            <code>technology_update</code>) defaults to <strong>OFF</strong> per
-            user until enabled. Disabling any feature blocks new generation only
-            and never deletes existing learner roadmaps, plans, or progress.
+            <strong>{t('admin.featureLabels.technology_update.label')}</strong>{' '}
+            (<code>technology_update</code>){' '}
+            {t('admin.features.formula.beforeOff')}{' '}
+            <strong>{t('admin.common.off')}</strong>{' '}
+            {t('admin.features.formula.afterOff')}
           </p>
         </div>
       </div>
@@ -184,11 +187,10 @@ export function AdminFeaturesView({
             id="global-features-heading"
             className="text-heading-md font-semibold text-text-primary"
           >
-            Global Feature Matrix
+            {t('admin.features.globalMatrix.heading')}
           </h2>
           <p className="text-body-sm text-text-secondary">
-            Global switches apply immediately to all users. A globally disabled
-            feature cannot be overridden by a per-user enable.
+            {t('admin.features.globalMatrix.subtitle')}
           </p>
         </div>
 
@@ -226,14 +228,18 @@ export function AdminFeaturesView({
                 }}
               >
                 <RefreshCwIcon className="h-4 w-4" />
-                <span>Retry features</span>
+                <span>{t('admin.features.globalMatrix.retryFeatures')}</span>
               </Button>
             </div>
           </Alert>
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {features.map((row) => {
-              const meta = ADMIN_FEATURE_META_BY_KEY[row.feature_key];
+              const featureLabel = getFeatureLabel(row.feature_key, locale);
+              const featureDescription = getFeatureDescription(
+                row.feature_key,
+                locale,
+              );
               const isSaving = savingFeatureKey === row.feature_key;
               return (
                 <div
@@ -245,8 +251,8 @@ export function AdminFeaturesView({
                     checked={row.enabled}
                     saving={isSaving}
                     disabled={savingFeatureKey !== null && !isSaving}
-                    label={meta?.label ?? row.feature_key}
-                    description={`${row.feature_key} · ${meta?.description ?? ''}`}
+                    label={featureLabel}
+                    description={`${row.feature_key} · ${featureDescription}`}
                     onCheckedChange={(next) =>
                       void handleToggleGlobal(row.feature_key, next)
                     }
@@ -259,10 +265,17 @@ export function AdminFeaturesView({
                           : 'inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-caption font-semibold text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
                       }
                     >
-                      {row.enabled ? 'Global ON' : 'Global OFF'}
+                      {row.enabled
+                        ? t('admin.features.globalOn')
+                        : t('admin.features.globalOff')}
                     </span>
                     <span className="font-mono">
-                      Updated {formatAdminUtcTimestamp(row.updated_at)}
+                      {t('admin.features.globalMatrix.updatedAt', {
+                        timestamp: formatAdminUtcTimestamp(
+                          row.updated_at,
+                          locale,
+                        ),
+                      })}
                     </span>
                   </div>
                 </div>

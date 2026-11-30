@@ -15,6 +15,13 @@ import {
   type UsageSummaryDTO,
 } from '@/lib/api/client';
 import { mapApiError } from '@/lib/api/error-mapper';
+import {
+  createTranslator,
+  formatNumber as formatI18nNumber,
+  readClientLocale,
+  useI18n,
+  type Locale,
+} from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { DatePicker } from '@/components/ui/date-picker';
@@ -118,51 +125,31 @@ export function getDefaultUtcDateRange(todayOverride?: string): {
   };
 }
 
-export function validateUtcDateRange(from: string, to: string): string | null {
+export function validateUtcDateRange(
+  from: string,
+  to: string,
+  locale: Locale = readClientLocale(),
+): string | null {
+  const t = createTranslator(locale);
   const fromMs = parseStrictUtcDateMs(from);
   if (fromMs === null) {
-    return 'Enter a valid UTC start date (YYYY-MM-DD).';
+    return t('admin.usage.validation.invalidStartDate');
   }
   const toMs = parseStrictUtcDateMs(to);
   if (toMs === null) {
-    return 'Enter a valid UTC end date (YYYY-MM-DD).';
+    return t('admin.usage.validation.invalidEndDate');
   }
   if (fromMs > toMs) {
-    return 'Start date (from) must be on or before end date (to).';
+    return t('admin.usage.validation.startAfterEnd');
   }
   const inclusiveDays = Math.round((toMs - fromMs) / MS_PER_UTC_DAY) + 1;
   if (inclusiveDays > MAX_INCLUSIVE_UTC_DAYS) {
-    return `Date range cannot exceed ${MAX_INCLUSIVE_UTC_DAYS} inclusive UTC days.`;
+    return t('admin.usage.validation.rangeTooLong', {
+      maxDays: formatI18nNumber(MAX_INCLUSIVE_UTC_DAYS, locale),
+    });
   }
   return null;
 }
-
-function formatNumber(value: number): string {
-  return value.toLocaleString('en-US');
-}
-
-function formatNullableNumber(value: number | null): string {
-  return value === null ? '—' : value.toLocaleString('en-US');
-}
-
-function formatUsd(value: number): string {
-  return `$${value.toFixed(4)}`;
-}
-
-const RANGE_PRESET_OPTIONS = [
-  { value: '7d', label: 'Last 7 Days' },
-  { value: '14d', label: 'Last 14 Days' },
-  { value: '30d', label: 'Last 30 Days' },
-  { value: 'this_month', label: 'This Month' },
-  { value: '90d', label: 'Last 90 Days' },
-  { value: 'custom', label: 'Custom' },
-] as const;
-
-const GROUP_BY_OPTIONS = [
-  { value: 'day', label: 'Day (UTC)' },
-  { value: 'feature', label: 'Feature' },
-  { value: 'provider', label: 'Provider' },
-] as const;
 
 /**
  * Screen 23 (`/admin`): Admin Dashboard & Usage Telemetry (`C09` §3.5, `R16`, `R30`, `PRD §50–§51`).
@@ -173,6 +160,51 @@ export function AdminUsageView({
   accessToken,
   initialTodayUtc,
 }: AdminUsageViewProps) {
+  const { locale, t } = useI18n();
+
+  const formatCount = useCallback(
+    (value: number) => formatI18nNumber(value, locale),
+    [locale],
+  );
+  const formatNullableCount = useCallback(
+    (value: number | null) =>
+      value === null ? '—' : formatI18nNumber(value, locale),
+    [locale],
+  );
+  const formatUsd = useCallback(
+    (value: number) =>
+      formatI18nNumber(value, locale, {
+        style: 'currency',
+        currency: 'USD',
+        minimumFractionDigits: 4,
+        maximumFractionDigits: 4,
+      }),
+    [locale],
+  );
+
+  const rangePresetOptions = useMemo(
+    () =>
+      [
+        { value: '7d', label: t('admin.usage.presets.last7Days') },
+        { value: '14d', label: t('admin.usage.presets.last14Days') },
+        { value: '30d', label: t('admin.usage.presets.last30Days') },
+        { value: 'this_month', label: t('admin.usage.presets.thisMonth') },
+        { value: '90d', label: t('admin.usage.presets.last90Days') },
+        { value: 'custom', label: t('admin.usage.presets.custom') },
+      ] as const,
+    [t],
+  );
+
+  const groupByOptions = useMemo(
+    () =>
+      [
+        { value: 'day', label: t('admin.usage.groupByOptions.day') },
+        { value: 'feature', label: t('admin.usage.groupByOptions.feature') },
+        { value: 'provider', label: t('admin.usage.groupByOptions.provider') },
+      ] as const,
+    [t],
+  );
+
   const defaultRange = useMemo(
     () => getDefaultUtcDateRange(initialTodayUtc),
     [initialTodayUtc],
@@ -272,7 +304,7 @@ export function AdminUsageView({
   const handleUsageSubmit = useCallback(
     (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
-      const validationMsg = validateUtcDateRange(fromInput, toInput);
+      const validationMsg = validateUtcDateRange(fromInput, toInput, locale);
       if (validationMsg) {
         setRangeError(validationMsg);
         return;
@@ -287,7 +319,7 @@ export function AdminUsageView({
         Boolean(usage),
       );
     },
-    [fetchUsage, fromInput, toInput, groupByInput, usage],
+    [fetchUsage, fromInput, groupByInput, locale, toInput, usage],
   );
 
   const handlePresetChange = useCallback(
@@ -313,7 +345,7 @@ export function AdminUsageView({
   const handleGroupByChange = useCallback(
     (nextGroupBy: AdminUsageGroupBy) => {
       setGroupByInput(nextGroupBy);
-      const validationMsg = validateUtcDateRange(fromInput, toInput);
+      const validationMsg = validateUtcDateRange(fromInput, toInput, locale);
       if (validationMsg) {
         setRangeError(validationMsg);
         return;
@@ -328,7 +360,7 @@ export function AdminUsageView({
         Boolean(usage),
       );
     },
-    [fetchUsage, fromInput, toInput, usage],
+    [fetchUsage, fromInput, locale, toInput, usage],
   );
 
   const maxBucketRequests = useMemo(() => {
@@ -347,10 +379,10 @@ export function AdminUsageView({
         key: 'key',
         header:
           usage?.series.group_by === 'feature'
-            ? 'Feature'
+            ? t('admin.usage.table.colFeature')
             : usage?.series.group_by === 'provider'
-              ? 'Provider'
-              : 'UTC Date',
+              ? t('admin.usage.table.colProvider')
+              : t('admin.usage.table.colUtcDate'),
         align: 'left',
         render: (row) => (
           <span className="font-mono text-caption font-medium text-text-primary">
@@ -360,42 +392,42 @@ export function AdminUsageView({
       },
       {
         key: 'requests',
-        header: 'Requests',
+        header: t('admin.usage.table.colRequests'),
         align: 'center',
-        render: (row) => formatNumber(row.requests),
+        render: (row) => formatCount(row.requests),
       },
       {
         key: 'failures',
-        header: 'Failures',
+        header: t('admin.usage.table.colFailures'),
         align: 'center',
-        render: (row) => formatNullableNumber(row.failures),
+        render: (row) => formatNullableCount(row.failures),
       },
       {
         key: 'fallbacks_used',
-        header: 'Fallbacks',
+        header: t('admin.usage.table.colFallbacks'),
         align: 'center',
-        render: (row) => formatNullableNumber(row.fallbacks_used),
+        render: (row) => formatNullableCount(row.fallbacks_used),
       },
       {
         key: 'input_units',
-        header: 'Input Units',
+        header: t('admin.usage.table.colInputUnits'),
         align: 'center',
-        render: (row) => formatNullableNumber(row.input_units),
+        render: (row) => formatNullableCount(row.input_units),
       },
       {
         key: 'output_units',
-        header: 'Output Units',
+        header: t('admin.usage.table.colOutputUnits'),
         align: 'center',
-        render: (row) => formatNullableNumber(row.output_units),
+        render: (row) => formatNullableCount(row.output_units),
       },
       {
         key: 'estimated_cost_usd',
-        header: 'Est. Cost (USD)',
+        header: t('admin.usage.table.colEstCostUsd'),
         align: 'right',
         render: (row) => formatUsd(row.estimated_cost_usd),
       },
     ],
-    [usage?.series.group_by],
+    [formatCount, formatNullableCount, formatUsd, t, usage?.series.group_by],
   );
 
   return (
@@ -409,11 +441,10 @@ export function AdminUsageView({
           id="admin-dashboard-heading"
           className="text-heading-lg font-semibold text-text-primary"
         >
-          Admin Dashboard
+          {t('admin.usage.title')}
         </h1>
         <p className="max-w-xl text-body-sm text-text-secondary">
-          Monitor platform usage and AI cost telemetry. Private learner content
-          is excluded.
+          {t('admin.usage.subtitle')}
         </p>
       </header>
 
@@ -424,10 +455,10 @@ export function AdminUsageView({
       >
         <InfoIcon className="mt-0.5 h-4 w-4 text-feedback-info-icon" />
         <p>
-          <strong>Retained data window:</strong> AI operational logs are
-          retained for up to <strong>30 days</strong>. Requests older than the
-          active retention window are purged and do not appear in historical AI
-          totals or series buckets.
+          <strong>{t('admin.usage.retentionNotice.lead')}</strong>{' '}
+          {t('admin.usage.retentionNotice.beforeDays')}{' '}
+          <strong>{t('admin.usage.retentionNotice.days')}</strong>
+          {t('admin.usage.retentionNotice.afterDays')}
         </p>
       </div>
 
@@ -443,11 +474,14 @@ export function AdminUsageView({
               className="inline-flex items-center gap-1.5 text-heading-md font-semibold text-text-primary"
             >
               <BarChartIcon className="h-5 w-5 text-action-primary-background" />
-              <span>Aggregate Usage</span>
+              <span>{t('admin.usage.aggregateHeading')}</span>
             </h2>
             {usage && (
               <p className="mt-0.5 text-caption text-text-secondary">
-                Inclusive UTC range: {usage.range.from} to {usage.range.to}
+                {t('admin.usage.inclusiveRange', {
+                  from: usage.range.from,
+                  to: usage.range.to,
+                })}
               </p>
             )}
           </div>
@@ -461,9 +495,9 @@ export function AdminUsageView({
               <Select
                 id="usage-range-preset"
                 name="range_preset"
-                label="Range"
+                label={t('admin.usage.filters.range')}
                 value={preset}
-                options={RANGE_PRESET_OPTIONS}
+                options={rangePresetOptions}
                 onChange={(e) =>
                   handlePresetChange(e.target.value as UsageRangePreset)
                 }
@@ -472,7 +506,7 @@ export function AdminUsageView({
 
             <DatePicker
               id="usage-from-date"
-              label="From (UTC)"
+              label={t('admin.usage.filters.fromUtc')}
               value={fromInput}
               clearable={false}
               className="lg:col-span-3"
@@ -485,7 +519,7 @@ export function AdminUsageView({
 
             <DatePicker
               id="usage-to-date"
-              label="To (UTC)"
+              label={t('admin.usage.filters.toUtc')}
               value={toInput}
               clearable={false}
               className="lg:col-span-3"
@@ -500,9 +534,9 @@ export function AdminUsageView({
               <Select
                 id="usage-group-by"
                 name="group_by"
-                label="Group by"
+                label={t('admin.usage.filters.groupBy')}
                 value={groupByInput}
-                options={GROUP_BY_OPTIONS}
+                options={groupByOptions}
                 onChange={(e) =>
                   handleGroupByChange(e.target.value as AdminUsageGroupBy)
                 }
@@ -517,7 +551,7 @@ export function AdminUsageView({
                 className="h-11 w-full shrink-0 whitespace-nowrap"
                 loading={usageRefreshing}
               >
-                Apply Range
+                {t('admin.usage.filters.applyRange')}
               </Button>
             </div>
           </form>
@@ -541,6 +575,7 @@ export function AdminUsageView({
                   const validationMsg = validateUtcDateRange(
                     fromInput,
                     toInput,
+                    locale,
                   );
                   if (validationMsg) {
                     setRangeError(validationMsg);
@@ -557,7 +592,7 @@ export function AdminUsageView({
                 }}
               >
                 <RefreshCwIcon className="h-4 w-4" />
-                <span>Retry usage</span>
+                <span>{t('admin.usage.retryUsage')}</span>
               </Button>
             </div>
           </Alert>
@@ -580,46 +615,54 @@ export function AdminUsageView({
         ) : usage ? (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <MetricCard
-              label="Total Users"
-              value={formatNumber(usage.users.total)}
-              helper={`${formatNumber(usage.users.active_last_7_days)} active in last 7 days`}
+              label={t('admin.usage.metrics.totalUsers.label')}
+              value={formatCount(usage.users.total)}
+              helper={t('admin.usage.metrics.totalUsers.helper', {
+                count: formatCount(usage.users.active_last_7_days),
+              })}
             />
             <MetricCard
-              label="Roadmaps Locked"
-              value={formatNumber(usage.counts.roadmaps_locked)}
-              helper="In selected UTC range"
+              label={t('admin.usage.metrics.roadmapsLocked.label')}
+              value={formatCount(usage.counts.roadmaps_locked)}
+              helper={t('admin.usage.metrics.inSelectedRange')}
             />
             <MetricCard
-              label="Quizzes Submitted"
-              value={formatNumber(usage.counts.quizzes_submitted)}
-              helper="In selected UTC range"
+              label={t('admin.usage.metrics.quizzesSubmitted.label')}
+              value={formatCount(usage.counts.quizzes_submitted)}
+              helper={t('admin.usage.metrics.inSelectedRange')}
             />
             <MetricCard
-              label="Mentor Messages (Count)"
-              value={formatNumber(usage.counts.mentor_messages)}
-              helper="Aggregate count only — content excluded"
+              label={t('admin.usage.metrics.mentorMessages.label')}
+              value={formatCount(usage.counts.mentor_messages)}
+              helper={t('admin.usage.metrics.mentorMessages.helper')}
             />
             <MetricCard
-              label="Tech Updates Generated"
-              value={formatNumber(usage.counts.technology_updates_generated)}
-              helper="In selected UTC range"
+              label={t('admin.usage.metrics.techUpdatesGenerated.label')}
+              value={formatCount(usage.counts.technology_updates_generated)}
+              helper={t('admin.usage.metrics.inSelectedRange')}
             />
             <MetricCard
-              label="AI Requests"
-              value={formatNumber(usage.ai.requests)}
-              helper={`${formatNumber(usage.ai.failures)} failures · ${formatNumber(usage.ai.fallbacks_used)} fallbacks`}
+              label={t('admin.usage.metrics.aiRequests.label')}
+              value={formatCount(usage.ai.requests)}
+              helper={t('admin.usage.metrics.aiRequests.helper', {
+                failures: formatCount(usage.ai.failures),
+                fallbacks: formatCount(usage.ai.fallbacks_used),
+              })}
             />
             <MetricCard
-              label="AI Usage Units"
-              value={formatNumber(
+              label={t('admin.usage.metrics.aiUsageUnits.label')}
+              value={formatCount(
                 usage.ai.usage_units.input + usage.ai.usage_units.output,
               )}
-              helper={`${formatNumber(usage.ai.usage_units.input)} in · ${formatNumber(usage.ai.usage_units.output)} out`}
+              helper={t('admin.usage.metrics.aiUsageUnits.helper', {
+                input: formatCount(usage.ai.usage_units.input),
+                output: formatCount(usage.ai.usage_units.output),
+              })}
             />
             <MetricCard
-              label="Estimated AI Cost"
+              label={t('admin.usage.metrics.estimatedAiCost.label')}
               value={formatUsd(usage.ai.estimated_cost_usd)}
-              helper="Within 30-day retained log window"
+              helper={t('admin.usage.metrics.estimatedAiCost.helper')}
             />
           </div>
         ) : null}
@@ -629,11 +672,20 @@ export function AdminUsageView({
           <div className="rounded-xl border border-border-default bg-surface-raised p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-heading-sm font-semibold text-text-primary">
-                AI Request Series ({usage.series.group_by})
+                {t('admin.usage.series.heading', {
+                  groupBy: t(
+                    `admin.usage.series.groupByLabels.${usage.series.group_by}`,
+                  ),
+                })}
               </h3>
               <span className="text-caption text-text-secondary">
-                {usage.series.buckets.length}{' '}
-                {usage.series.buckets.length === 1 ? 'bucket' : 'buckets'}
+                {usage.series.buckets.length === 1
+                  ? t('admin.usage.series.bucketSingular', {
+                      count: formatCount(1),
+                    })
+                  : t('admin.usage.series.bucketPlural', {
+                      count: formatCount(usage.series.buckets.length),
+                    })}
               </span>
             </div>
             <div className="flex max-h-64 flex-col gap-2 overflow-y-auto pr-1">
@@ -660,8 +712,10 @@ export function AdminUsageView({
                       />
                     </div>
                     <span className="whitespace-nowrap font-mono tabular-nums text-text-primary">
-                      {formatNumber(bucket.requests)} req ·{' '}
-                      {formatUsd(bucket.estimated_cost_usd)}
+                      {t('admin.usage.series.bucketMeta', {
+                        requests: formatCount(bucket.requests),
+                        cost: formatUsd(bucket.estimated_cost_usd),
+                      })}
                     </span>
                   </div>
                 );
@@ -672,14 +726,14 @@ export function AdminUsageView({
 
         {/* Tabular Series Breakdown */}
         <AdminDataTable
-          regionLabel="AI usage series breakdown table"
+          regionLabel={t('admin.usage.table.regionLabel')}
           columns={bucketColumns}
           rows={usage?.series.buckets ?? []}
           rowKey={(row) => row.key}
           loading={usageLoading}
           refreshing={usageRefreshing}
-          emptyTitle="No usage buckets in range"
-          emptyDescription="Zero usage counts are valid for the selected range or dimension."
+          emptyTitle={t('admin.usage.table.emptyTitle')}
+          emptyDescription={t('admin.usage.table.emptyDescription')}
         />
       </section>
     </main>

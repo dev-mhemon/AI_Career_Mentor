@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpCode,
   Param,
   Patch,
@@ -85,9 +86,12 @@ export class CareerGoalController {
   async createGoal(
     @Req() req: AuthenticatedCareerRequest,
     @Body() dto: CareerGoalCreateDTO,
+    @Headers('accept-language') acceptLanguage?: string,
   ): Promise<CareerGoalResponseDTO> {
     const userId = assertAuthenticatedUserId(req);
-    return this.careerGoalService.createGoal(userId, dto);
+    return acceptLanguage !== undefined
+      ? this.careerGoalService.createGoal(userId, dto, acceptLanguage)
+      : this.careerGoalService.createGoal(userId, dto);
   }
 
   /**
@@ -164,10 +168,18 @@ export class CareerGoalController {
     @Req() req: AuthenticatedCareerRequest,
     @Param('id') id: string,
     @Body() dto: GoalClarificationDTO,
+    @Headers('accept-language') acceptLanguage?: string,
   ): Promise<CareerGoalResponseDTO> {
     const userId = assertAuthenticatedUserId(req);
     const goalId = assertValidGoalIdParam(id);
-    return this.careerGoalService.answerClarification(userId, goalId, dto);
+    return acceptLanguage !== undefined
+      ? this.careerGoalService.answerClarification(
+          userId,
+          goalId,
+          dto,
+          acceptLanguage,
+        )
+      : this.careerGoalService.answerClarification(userId, goalId, dto);
   }
 
   /**
@@ -198,10 +210,13 @@ export class CareerGoalController {
     @Req() req: AuthenticatedCareerRequest,
     @Param('id') id: string,
     @Body() dto: CareerGoalCreateDTO,
+    @Headers('accept-language') acceptLanguage?: string,
   ): Promise<CareerGoalResponseDTO> {
     const userId = assertAuthenticatedUserId(req);
     const goalId = assertValidGoalIdParam(id);
-    return this.careerGoalService.updateGoal(userId, goalId, dto);
+    return acceptLanguage !== undefined
+      ? this.careerGoalService.updateGoal(userId, goalId, dto, acceptLanguage)
+      : this.careerGoalService.updateGoal(userId, goalId, dto);
   }
 
   /**

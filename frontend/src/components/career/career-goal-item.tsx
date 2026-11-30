@@ -3,6 +3,7 @@
 import type { FormEvent, ReactNode, SVGProps } from 'react';
 import Link from 'next/link';
 import type { CareerGoalResponse } from '@/lib/api/client';
+import { formatDate, formatNumber, useI18n, type Locale } from '@/lib/i18n';
 import { Button } from '@/components/ui/button';
 import { GoalStatusBadge } from '@/components/ui/career-card';
 import { cn } from '@/components/ui/cn';
@@ -114,16 +115,17 @@ function SignalBarsIcon({ className, ...props }: SVGProps<SVGSVGElement>) {
 
 function formatArchivedDate(
   goal: CareerGoalResponse & { discontinued_at?: string | null },
+  locale: Locale,
 ): string | null {
   const raw = goal.discontinued_at;
   if (typeof raw !== 'string' || !raw.trim()) return null;
   const parsed = new Date(raw);
   if (Number.isNaN(parsed.getTime())) return null;
-  return new Intl.DateTimeFormat('en-US', {
+  return formatDate(parsed, locale, {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
-  }).format(parsed);
+  });
 }
 
 export interface CareerGoalItemProps {
@@ -173,16 +175,25 @@ export function CareerGoalItem({
   generateHandoffProps,
   generateHandoff,
 }: CareerGoalItemProps) {
+  const { locale, t } = useI18n();
   const isDiscontinued = goal.status === 'discontinued';
   const isConfirmed = goal.status === 'confirmed';
   const isActionNeeded =
     goal.status === 'awaiting_confirmation' || goal.status === 'clarifying';
   const levelText = goal.target_level ?? goal.suggested_level;
-  const capitalizedLevel = levelText
-    ? `${levelText.charAt(0).toUpperCase()}${levelText.slice(1)}`
-    : null;
-  const roadmapLabel = isActionNeeded ? 'Suggested roadmap' : 'Roadmap';
-  const archivedDate = isDiscontinued ? formatArchivedDate(goal) : null;
+  const localizedLevel =
+    levelText === 'junior'
+      ? t('careerGoals.item.levels.junior')
+      : levelText === 'mid'
+        ? t('careerGoals.item.levels.mid')
+        : levelText === 'senior'
+          ? t('careerGoals.item.levels.senior')
+          : null;
+  const roadmapLabel = isActionNeeded
+    ? t('careerGoals.item.suggestedRoadmap')
+    : t('careerGoals.item.roadmap');
+  const levelLabel = t('careerGoals.item.levelLabel');
+  const archivedDate = isDiscontinued ? formatArchivedDate(goal, locale) : null;
 
   if (isDiscontinued) {
     return (
@@ -201,19 +212,19 @@ export function CareerGoalItem({
 
             {archivedDate && (
               <span className="shrink-0 text-[12px] leading-none tabular-nums text-text-muted">
-                Archived {archivedDate}
+                {t('careerGoals.item.archivedOn', { date: archivedDate })}
               </span>
             )}
           </div>
 
-          {(goal.proposed_role || capitalizedLevel) && (
+          {(goal.proposed_role || localizedLevel) && (
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
               <span className="sr-only">
                 {goal.proposed_role
                   ? `${roadmapLabel}: ${goal.proposed_role.name}`
                   : ''}
-                {goal.proposed_role && capitalizedLevel ? ' · ' : ''}
-                {capitalizedLevel ? `Level: ${capitalizedLevel}` : ''}
+                {goal.proposed_role && localizedLevel ? ' · ' : ''}
+                {localizedLevel ? `${levelLabel}: ${localizedLevel}` : ''}
               </span>
               {goal.proposed_role && (
                 <span
@@ -227,14 +238,16 @@ export function CareerGoalItem({
                   <span>{goal.proposed_role.name}</span>
                 </span>
               )}
-              {capitalizedLevel && (
+              {localizedLevel && (
                 <span
                   aria-hidden="true"
                   className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-200/90 bg-white/80 px-2.5 py-1 text-[12px] leading-none font-medium text-text-secondary dark:border-slate-700 dark:bg-slate-800/70"
                 >
                   <SignalBarsIcon className="block h-3.5 w-3.5 shrink-0 text-text-muted" />
-                  <span className="font-normal text-text-muted">Level:</span>
-                  <span>{capitalizedLevel}</span>
+                  <span className="font-normal text-text-muted">
+                    {levelLabel}:
+                  </span>
+                  <span>{localizedLevel}</span>
                 </span>
               )}
             </div>
@@ -244,7 +257,7 @@ export function CareerGoalItem({
         <div className="border-t border-slate-200/70 bg-slate-100/50 px-4 py-2.5 sm:px-5 dark:border-slate-800/80 dark:bg-slate-900/80">
           <p className="inline-flex items-center gap-2 text-[12px] leading-none text-text-secondary">
             <ShieldCheckIcon className="block h-3.5 w-3.5 shrink-0 text-teal-600/80 dark:text-teal-400/80" />
-            <span>Progress &amp; shared skill evidence preserved</span>
+            <span>{t('careerGoals.item.preservedEvidence')}</span>
           </p>
         </div>
       </li>
@@ -262,7 +275,7 @@ export function CareerGoalItem({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-text-muted">
-              Career goal
+              {t('careerGoals.item.careerGoalOverline')}
             </p>
             <div className="mt-1 flex flex-wrap items-center gap-2.5">
               <p
@@ -274,14 +287,14 @@ export function CareerGoalItem({
               <GoalStatusBadge status={goal.status} />
             </div>
 
-            {(goal.proposed_role || capitalizedLevel) && (
+            {(goal.proposed_role || localizedLevel) && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <span className="sr-only">
                   {goal.proposed_role
                     ? `${roadmapLabel}: ${goal.proposed_role.name}`
                     : ''}
-                  {goal.proposed_role && capitalizedLevel ? ' · ' : ''}
-                  {capitalizedLevel ? `Level: ${capitalizedLevel}` : ''}
+                  {goal.proposed_role && localizedLevel ? ' · ' : ''}
+                  {localizedLevel ? `${levelLabel}: ${localizedLevel}` : ''}
                 </span>
                 {goal.proposed_role && (
                   <span
@@ -305,16 +318,16 @@ export function CareerGoalItem({
                     <span>{goal.proposed_role.name}</span>
                   </span>
                 )}
-                {capitalizedLevel && (
+                {localizedLevel && (
                   <span
                     aria-hidden="true"
                     className="inline-flex items-center justify-center gap-1.5 rounded-md border border-border-default bg-surface-subtle px-2.5 py-1 text-[12.5px] leading-none font-semibold text-text-primary"
                   >
                     <SignalBarsIcon className="block h-3.5 w-3.5 shrink-0 text-text-muted" />
                     <span className="font-normal text-text-secondary">
-                      Level:
+                      {levelLabel}:
                     </span>
-                    <span>{capitalizedLevel}</span>
+                    <span>{localizedLevel}</span>
                   </span>
                 )}
               </div>
@@ -325,8 +338,8 @@ export function CareerGoalItem({
                 <AlertCircleIcon className="block h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>
                   {goal.status === 'clarifying'
-                    ? 'Action needed — answer one quick question to match your roadmap.'
-                    : 'Action needed — confirm your roadmap and level to lock this goal.'}
+                    ? t('careerGoals.item.actionNeededClarifying')
+                    : t('careerGoals.item.actionNeededConfirm')}
                 </span>
               </p>
             )}
@@ -341,7 +354,7 @@ export function CareerGoalItem({
           >
             <Input
               variant="textarea"
-              label="Edit goal"
+              label={t('careerGoals.item.editGoalLabel')}
               rows={3}
               value={editText}
               readOnly={pending}
@@ -354,7 +367,10 @@ export function CareerGoalItem({
                 aria-live="polite"
                 className="font-mono text-caption tabular-nums text-text-secondary"
               >
-                {codePointLength(editText.trim())} / {GOAL_TEXT_MAX} characters
+                {t('careerGoals.item.characterCount', {
+                  count: formatNumber(codePointLength(editText.trim()), locale),
+                  max: formatNumber(GOAL_TEXT_MAX, locale),
+                })}
               </p>
               <div className="flex items-center gap-2">
                 <Button
@@ -364,15 +380,15 @@ export function CareerGoalItem({
                   disabled={pending}
                   onClick={onCancelEdit}
                 >
-                  Cancel
+                  {t('careerGoals.item.cancel')}
                 </Button>
                 <Button
                   type="submit"
                   size="sm"
                   isLoading={pending}
-                  loadingText="Saving..."
+                  loadingText={t('careerGoals.item.saving')}
                 >
-                  Save goal
+                  {t('careerGoals.item.saveGoal')}
                 </Button>
               </div>
             </div>
@@ -391,7 +407,9 @@ export function CareerGoalItem({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="inline-flex items-center gap-1.5 text-xs leading-none text-slate-500 dark:text-slate-400">
                 <LockIcon className="block h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500" />
-                <p className="leading-none">Confirmed goal text cannot be edited.</p>
+                <p className="leading-none">
+                  {t('careerGoals.item.confirmedImmutableNotice')}
+                </p>
               </div>
               <div className="ml-auto flex flex-wrap items-center gap-2.5">
                 <Button
@@ -400,11 +418,13 @@ export function CareerGoalItem({
                   variant="secondary"
                   disabled={pending || disableDiscontinue}
                   onClick={onDiscontinue}
-                  aria-label={`Discontinue goal: ${goal.goal_text}`}
+                  aria-label={t('careerGoals.item.discontinueGoalAria', {
+                    goal: goal.goal_text,
+                  })}
                   className={discontinueButtonClass}
                 >
                   <BanIcon className="block h-4 w-4 shrink-0" />
-                  <span>Discontinue</span>
+                  <span>{t('careerGoals.item.discontinue')}</span>
                 </Button>
                 {primaryCta}
               </div>
@@ -426,7 +446,7 @@ export function CareerGoalItem({
               href={`/roadmaps/${encodeURIComponent(goal.roadmap_id)}`}
               className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-action-primary-background px-3.5 py-2 text-sm font-medium leading-none whitespace-nowrap text-action-primary-foreground transition-colors duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active"
             >
-              <span>View Roadmap</span>
+              <span>{t('careerGoals.item.viewRoadmap')}</span>
               <ArrowRightIcon className="block h-4 w-4 shrink-0" aria-hidden="true" />
             </Link>,
           );
@@ -465,8 +485,8 @@ export function CareerGoalItem({
                 onClick={onReviewOrClarify}
               >
                 {goal.status === 'clarifying'
-                  ? 'Resume clarification'
-                  : 'Review & confirm'}
+                  ? t('careerGoals.item.resumeClarification')
+                  : t('careerGoals.item.reviewAndConfirm')}
               </Button>
             )}
             {editable && (
@@ -477,7 +497,7 @@ export function CareerGoalItem({
                 disabled={pending}
                 onClick={onStartEdit}
               >
-                Edit goal text
+                {t('careerGoals.item.editGoalText')}
               </Button>
             )}
           </div>
@@ -488,11 +508,13 @@ export function CareerGoalItem({
             variant="secondary"
             disabled={pending}
             onClick={onDiscontinue}
-            aria-label={`Discontinue goal: ${goal.goal_text}`}
+            aria-label={t('careerGoals.item.discontinueGoalAria', {
+              goal: goal.goal_text,
+            })}
             className={cn(discontinueButtonClass, 'self-start sm:self-auto')}
           >
             <BanIcon className="block h-4 w-4 shrink-0" />
-            <span>Discontinue</span>
+            <span>{t('careerGoals.item.discontinue')}</span>
           </Button>
         </div>
       )}

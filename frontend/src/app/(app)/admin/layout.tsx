@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { logoutAction } from '@/lib/auth/actions';
 import { getAuthenticatedShellUser } from '@/lib/auth/shell-user';
 import { getAppSessionStateResult } from '@/lib/auth/user';
+import { getServerTranslations } from '@/lib/i18n/server';
 import { Alert } from '@/components/ui/alert';
 import { AppShellSync } from '@/components/ui/app-shell-context';
 import { Button } from '@/components/ui/button';
@@ -24,7 +25,10 @@ export default async function AdminRouteLayout({
 }: {
   children: ReactNode;
 }) {
-  const result = await getAppSessionStateResult();
+  const [{ t }, result] = await Promise.all([
+    getServerTranslations(),
+    getAppSessionStateResult(),
+  ]);
 
   if (result.status === 'unauthenticated') {
     redirect('/login');
@@ -38,19 +42,18 @@ export default async function AdminRouteLayout({
           <main className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center">
             <div className="flex flex-col gap-5 rounded-xl border border-border-default bg-surface-raised p-6 shadow-md sm:p-8">
               <h1 className="text-heading-lg text-text-primary">
-                Admin Console Temporarily Unavailable
+                {t('admin.layout.unavailableTitle')}
               </h1>
               <Alert variant="error_retryable" role="alert">
-                We could not verify administrator privileges right now. Please
-                try again in a moment.
+                {t('admin.layout.unavailableBody')}
               </Alert>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link href="/admin" className={primaryLinkClass}>
-                  Try Again
+                  {t('admin.layout.tryAgain')}
                 </Link>
                 <form action={logoutAction}>
                   <Button type="submit" variant="secondary" size="md">
-                    Sign Out
+                    {t('admin.layout.signOut')}
                   </Button>
                 </form>
               </div>
@@ -81,20 +84,20 @@ export default async function AdminRouteLayout({
                 </span>
                 <div>
                   <p className="text-caption font-semibold uppercase tracking-wider text-feedback-danger-text">
-                    403 Access Denied
+                    {t('admin.layout.accessDeniedCode')}
                   </p>
                   <h1
                     id="admin-denied-heading"
                     className="text-heading-md text-text-primary"
                   >
-                    Administrator access required
+                    {t('admin.layout.accessDeniedTitle')}
                   </h1>
                 </div>
               </div>
               <Alert variant="error_retryable" role="alert">
                 {isSuspended
-                  ? 'Suspended accounts cannot access the Admin Console. You can still manage account settings or request account deletion.'
-                  : 'Your account does not have active platform administrator privileges. This area is restricted to server-verified administrators.'}
+                  ? t('admin.layout.suspendedDeniedBody')
+                  : t('admin.layout.nonAdminDeniedBody')}
               </Alert>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link
@@ -103,7 +106,9 @@ export default async function AdminRouteLayout({
                 >
                   <ArrowLeftIcon className="h-4 w-4" />
                   <span>
-                    {isSuspended ? 'Go to Account Settings' : 'Back to Dashboard'}
+                    {isSuspended
+                      ? t('admin.layout.goToAccountSettings')
+                      : t('admin.layout.backToDashboard')}
                   </span>
                 </Link>
               </div>

@@ -258,6 +258,48 @@ describe('CareerGoalController (EP-C01–EP-C07 /api/v1/career/goals)', () => {
     expect(serviceMock.discontinueGoal).toHaveBeenCalledWith(USER_ID, GOAL_ID);
   });
 
+  it('forwards optional Accept-Language header to CareerGoalService on EP-C01, EP-C04, and EP-C06', async () => {
+    const req = { user: { sub: USER_ID, status: 'active' } };
+    const bnHeader = 'bn-BD,bn;q=0.9,en;q=0.8';
+
+    await controller.createGoal(
+      req,
+      { goal_text: 'Backend Engineer' },
+      bnHeader,
+    );
+    expect(serviceMock.createGoal).toHaveBeenCalledWith(
+      USER_ID,
+      { goal_text: 'Backend Engineer' },
+      bnHeader,
+    );
+
+    await controller.answerClarification(
+      req,
+      GOAL_ID,
+      { answer: 'Node.js APIs' },
+      bnHeader,
+    );
+    expect(serviceMock.answerClarification).toHaveBeenCalledWith(
+      USER_ID,
+      GOAL_ID,
+      { answer: 'Node.js APIs' },
+      bnHeader,
+    );
+
+    await controller.updateGoal(
+      req,
+      GOAL_ID,
+      { goal_text: 'Backend Engineer' },
+      bnHeader,
+    );
+    expect(serviceMock.updateGoal).toHaveBeenCalledWith(
+      USER_ID,
+      GOAL_ID,
+      { goal_text: 'Backend Engineer' },
+      bnHeader,
+    );
+  });
+
   it('rejects missing authentication with 401 AUTH_REQUIRED and malformed :id UUIDs with 400 INVALID_FORMAT', async () => {
     await expect(
       controller.createGoal({}, { goal_text: 'Backend developer' }),
@@ -606,6 +648,185 @@ describe('CareerGoalController (EP-C01–EP-C07 /api/v1/career/goals)', () => {
       expect(serviceMock.listGoals).toHaveBeenLastCalledWith(USER_ID, {
         cursor: undefined,
       });
+    } finally {
+      try {
+        await app?.close();
+      } finally {
+        await closeJwksServer();
+      }
+    }
+  });
+
+  it('extracts Accept-Language HTTP header via @Headers on EP-C01 and EP-C04 when enabled and omits it when absent', async () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ec', {
+      namedCurve: 'prime256v1',
+    });
+    const publicJwk = publicKey.export({ format: 'jwk' });
+    const jwksServer = createServer((req, res) => {
+      if (req.url === '/auth/v1/.well-known/jwks.json') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            keys: [
+              {
+                ...publicJwk,
+                kid: 'test-kid-1',
+                use: 'sig',
+                alg: 'ES256',
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    let app: INestApplication | undefined;
+    let jwksClosed = false;
+    const closeJwksServer = () =>
+      new Promise<void>((resolve) => {
+        if (jwksClosed || !jwksServer.listening) {
+          jwksClosed = true;
+          resolve();
+          return;
+        }
+        jwksClosed = true;
+        jwksServer.close(() => resolve());
+      });
+
+    await new Promise<void>((resolve, reject) => {
+      jwksServer.once('error', reject);
+      jwksServer.listen(0, '127.0.0.1', resolve);
+    });
+
+    try {
+      const address = jwksServer.address() as AddressInfo;
+      const supabaseUrl = `http://127.0.0.1:${address.port}`;
+
+      const databaseStub = {
+        query: vi.fn().mockResolvedValue([]),
+        transaction: vi.fn(
+          async (
+            _userId: string | null,
+            op: (db: {
+              query: (sql: string) => Promise<unknown[]>;
+            }) => Promise<unknown>,
+          ) =>
+            op({
+              query: async (sql: string) => {
+                if (sql.includes('FROM public.feature_controls')) {
+                  return [
+                    {
+                      enabled: true,
+                      default_user_enabled: true,
+                      override: null,
+                    },
+                  ];
+                }
+                return [
+                  {
+                    status: 'active',
+                    verified_contact: true,
+                    session_approved: true,
+                    unrevoked_session_approved: true,
+                  },
+                ];
+              },
+            }),
+        ),
+      };
+
+      const moduleRef = await Test.createTestingModule({
+        imports: [
+          ConfigModule.forRoot({
+            isGlobal: true,
+            ignoreEnvFile: true,
+            ignoreEnvVars: true,
+            load: [
+              () => ({
+                SUPABASE_URL: supabaseUrl,
+                SUPABASE_ANON_KEY: 'sb_publishable_test_key',
+                AI_EXECUTION_MODE: 'synthetic',
+              }),
+            ],
+          }),
+          ThrottlerModule.forRoot([{ ttl: 60000, limit: 10 }]),
+          TestDataSourceModule,
+          CareerModule,
+        ],
+      })
+        .overrideProvider(ConfigService)
+        .useValue({
+          get: (key: string) => {
+            if (key === 'SUPABASE_URL') return supabaseUrl;
+            if (key === 'SUPABASE_ANON_KEY') return 'sb_publishable_test_key';
+            if (key === 'AI_EXECUTION_MODE') return 'synthetic';
+            return undefined;
+          },
+        })
+        .overrideProvider(CareerGoalService)
+        .useValue(serviceMock)
+        .overrideProvider(DatabaseService)
+        .useValue(databaseStub)
+        .compile();
+
+      app = moduleRef.createNestApplication();
+      configureHttp(app);
+      await app.init();
+
+      const token = signEs256Jwt(privateKey, {
+        sub: USER_ID,
+        session_id: SESSION_ID,
+        aud: 'authenticated',
+        iss: `${supabaseUrl}/auth/v1`,
+        exp: Math.floor(Date.now() / 1000) + 300,
+      });
+
+      const createBnRes = await request(app.getHttpServer())
+        .post('/api/v1/career/goals')
+        .set('Authorization', `Bearer ${token}`)
+        .set('Accept-Language', 'bn-BD,bn;q=0.9,en;q=0.8')
+        .send({ goal_text: 'Backend Engineer' });
+      expect(createBnRes.status).toBe(201);
+      expect(serviceMock.createGoal).toHaveBeenLastCalledWith(
+        USER_ID,
+        { goal_text: 'Backend Engineer' },
+        'bn-BD,bn;q=0.9,en;q=0.8',
+      );
+
+      const createNoHeaderRes = await request(app.getHttpServer())
+        .post('/api/v1/career/goals')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ goal_text: 'Backend Engineer' });
+      expect(createNoHeaderRes.status).toBe(201);
+      expect(serviceMock.createGoal).toHaveBeenLastCalledWith(USER_ID, {
+        goal_text: 'Backend Engineer',
+      });
+
+      const clarifyBnRes = await request(app.getHttpServer())
+        .post(`/api/v1/career/goals/${GOAL_ID}/clarifications`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('Accept-Language', 'bn')
+        .send({ answer: 'REST APIs with Node.js' });
+      expect(clarifyBnRes.status).toBe(200);
+      expect(serviceMock.answerClarification).toHaveBeenLastCalledWith(
+        USER_ID,
+        GOAL_ID,
+        { answer: 'REST APIs with Node.js' },
+        'bn',
+      );
+
+      const clarifyNoHeaderRes = await request(app.getHttpServer())
+        .post(`/api/v1/career/goals/${GOAL_ID}/clarifications`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ answer: 'REST APIs with Node.js' });
+      expect(clarifyNoHeaderRes.status).toBe(200);
+      expect(serviceMock.answerClarification).toHaveBeenLastCalledWith(
+        USER_ID,
+        GOAL_ID,
+        { answer: 'REST APIs with Node.js' },
+      );
     } finally {
       try {
         await app?.close();

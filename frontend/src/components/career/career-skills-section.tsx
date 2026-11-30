@@ -3,6 +3,7 @@
 import { useState, type ComponentType, type SVGProps } from 'react';
 import type { ProfileResponse, ProfileSkillDTO } from '@/lib/api/client';
 import type { M05Invoke } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n, type TranslateFn } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { cn } from '@/components/ui/cn';
 import {
@@ -88,50 +89,47 @@ function Repeat2Icon({ className, ...props }: SVGProps<SVGSVGElement>) {
   );
 }
 
-interface SkillStateMeta {
-  label: string;
-  title?: string;
+interface SkillStateStyle {
   containerClass: string;
   iconClass: string;
   Icon: ComponentType<{ className?: string }>;
 }
 
-const SELF_REPORTED_META: SkillStateMeta = {
-  label: 'Self-reported',
-  title: 'Self-reported skill — starts at Learning until verified by practice',
+interface SkillStateMeta extends SkillStateStyle {
+  label: string;
+  title?: string;
+}
+
+const SELF_REPORTED_STYLE: SkillStateStyle = {
   containerClass:
     'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300',
   iconClass: 'text-slate-500 dark:text-slate-400',
   Icon: UserIcon,
 };
 
-const LEARNING_STATE_META: Record<
+const LEARNING_STATE_STYLE: Record<
   ProfileSkillDTO['learning_state'],
-  SkillStateMeta
+  SkillStateStyle
 > = {
   not_started: {
-    label: 'Not started',
     containerClass:
       'border-learning-not-started-border bg-learning-not-started-background text-learning-not-started-text',
     iconClass: 'text-learning-not-started-text',
     Icon: CircleDashedIcon,
   },
   learning: {
-    label: 'Learning',
     containerClass:
       'border-learning-learning-border bg-learning-learning-background text-learning-learning-text',
     iconClass: 'text-learning-learning-text',
     Icon: BookOpenIcon,
   },
   practicing: {
-    label: 'Practicing',
     containerClass:
       'border-learning-practicing-border bg-learning-practicing-background text-learning-practicing-text',
     iconClass: 'text-learning-practicing-text',
     Icon: Repeat2Icon,
   },
   proficient: {
-    label: 'Proficient',
     containerClass:
       'border-learning-proficient-border bg-learning-proficient-background text-learning-proficient-text',
     iconClass: 'text-learning-proficient-text',
@@ -139,11 +137,29 @@ const LEARNING_STATE_META: Record<
   },
 };
 
-function resolveSkillBadgeMeta(skill: ProfileSkillDTO): SkillStateMeta {
+function resolveSkillBadgeMeta(
+  skill: ProfileSkillDTO,
+  t: TranslateFn,
+): SkillStateMeta {
   if (skill.learning_state === 'learning' && skill.source === 'self_reported') {
-    return SELF_REPORTED_META;
+    return {
+      ...SELF_REPORTED_STYLE,
+      label: t('careerGoals.skills.badges.selfReported'),
+      title: t('careerGoals.skills.badges.selfReportedTitle'),
+    };
   }
-  return LEARNING_STATE_META[skill.learning_state] ?? SELF_REPORTED_META;
+  const style = LEARNING_STATE_STYLE[skill.learning_state];
+  if (!style) {
+    return {
+      ...SELF_REPORTED_STYLE,
+      label: t('careerGoals.skills.badges.selfReported'),
+      title: t('careerGoals.skills.badges.selfReportedTitle'),
+    };
+  }
+  return {
+    ...style,
+    label: t(`careerGoals.skills.badges.${skill.learning_state}`),
+  };
 }
 
 export interface CareerSkillsSectionProps {
@@ -174,6 +190,7 @@ export function CareerSkillsSection({
   onProfileCommitted,
   onSkillsSaved,
 }: CareerSkillsSectionProps) {
+  const { locale, t } = useI18n();
   const [skillsSaving, setSkillsSaving] = useState(false);
   const skills = profile?.existing_skills ?? [];
   const unresolvedSkills = profile?.unresolved_skills ?? [];
@@ -192,7 +209,11 @@ export function CareerSkillsSection({
             id="skills-heading"
             className="text-[17px] font-semibold tracking-[-0.015em] tabular-nums text-text-primary"
           >
-            {totalSkillCount > 0 ? `Skills (${totalSkillCount})` : 'Skills'}
+            {totalSkillCount > 0
+              ? t('careerGoals.skills.headingWithCount', {
+                  count: formatNumber(totalSkillCount, locale),
+                })
+              : t('careerGoals.skills.heading')}
           </h2>
         </div>
 
@@ -203,7 +224,7 @@ export function CareerSkillsSection({
           className="inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[13px] leading-none font-semibold text-text-brand transition-colors hover:bg-action-ghost-background-hover active:bg-action-ghost-background-active disabled:cursor-not-allowed disabled:text-text-disabled"
         >
           <PencilIcon className="h-3.5 w-3.5" />
-          <span>Edit skills</span>
+          <span>{t('careerGoals.skills.editSkills')}</span>
         </button>
       </div>
 
@@ -216,11 +237,11 @@ export function CareerSkillsSection({
       {profile && (totalSkillCount > 0 || unresolvedSkills.length > 0) && (
         <div className="overflow-hidden rounded-xl border border-border-default bg-surface-default shadow-xs">
           <ul
-            aria-label="Your skills"
+            aria-label={t('careerGoals.skills.listAria')}
             className="divide-y divide-border-subtle"
           >
             {skills.map((skill) => {
-              const stateMeta = resolveSkillBadgeMeta(skill);
+              const stateMeta = resolveSkillBadgeMeta(skill, t);
               const StateIcon = stateMeta.Icon;
 
               return (
@@ -267,7 +288,9 @@ export function CareerSkillsSection({
                 <div className="flex shrink-0 items-center">
                   <span className="inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-feedback-warning-border bg-feedback-warning-background px-2 text-[11.5px] leading-none font-medium text-feedback-warning-text">
                     <AlertCircleIcon className="h-3 w-3 text-feedback-warning-icon" />
-                    <span>Needs clarification</span>
+                    <span>
+                      {t('careerGoals.skills.badges.needsClarification')}
+                    </span>
                   </span>
                 </div>
               </li>
@@ -283,13 +306,13 @@ export function CareerSkillsSection({
           </div>
           <p className="mt-3 text-[15px] font-semibold text-text-primary">
             {profile.existing_skills_none
-              ? 'No prior technical skills (you are starting from zero).'
-              : 'No skills added yet.'}
+              ? t('careerGoals.skills.emptyNoneTitle')
+              : t('careerGoals.skills.emptyDefaultTitle')}
           </p>
           <p className="mx-auto mt-1 max-w-sm text-[13.5px] leading-relaxed text-text-secondary">
             {profile.existing_skills_none
-              ? 'Your profile is set to complete beginner. You can add skills anytime as you learn.'
-              : 'Add your existing technical skills so your career roadmaps match your background.'}
+              ? t('careerGoals.skills.emptyNoneDescription')
+              : t('careerGoals.skills.emptyDefaultDescription')}
           </p>
         </div>
       )}
@@ -303,11 +326,9 @@ export function CareerSkillsSection({
       >
         <Modal.Header>
           <div className="min-w-0">
-            <Modal.Title>Edit skills</Modal.Title>
+            <Modal.Title>{t('careerGoals.skills.modalTitle')}</Modal.Title>
             <Modal.Description>
-              Self-reported skills start at Learning unless stronger practice
-              evidence exists. Updating skills never silently alters a locked
-              roadmap.
+              {t('careerGoals.skills.modalDescription')}
             </Modal.Description>
           </div>
           <Modal.Close />

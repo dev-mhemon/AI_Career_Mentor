@@ -15,6 +15,7 @@ import {
   type AdminUserSummaryDTO,
 } from '@/lib/api/client';
 import { mapApiError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -63,6 +64,7 @@ const inputBaseClass =
  * and mandatory-reason suspend/reactivate workflows.
  */
 export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
+  const { locale, t } = useI18n();
   const [filtersDraft, setFiltersDraft] =
     useState<UserFilterState>(DEFAULT_FILTERS);
   const [activeFilters, setActiveFilters] =
@@ -242,12 +244,12 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
       const contactLabel = formatAdminUserContact(updated);
       setToastMessage(
         updated.status === 'suspended'
-          ? `Account ${contactLabel} has been suspended.`
-          : `Account ${contactLabel} has been reactivated.`,
+          ? t('admin.users.toast.suspended', { contact: contactLabel })
+          : t('admin.users.toast.reactivated', { contact: contactLabel }),
       );
       void fetchUsers(activeFilters, currentCursor, true);
     },
-    [activeFilters, currentCursor, fetchUsers],
+    [activeFilters, currentCursor, fetchUsers, t],
   );
 
   const isAtDefaultFilters =
@@ -256,11 +258,20 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
     activeFilters.q === '' &&
     activeFilters.status === 'all';
 
+  const statusFilterOptions = useMemo(
+    () => [
+      { value: 'all', label: t('admin.users.filters.statusAll') },
+      { value: 'active', label: t('admin.status.active') },
+      { value: 'suspended', label: t('admin.status.suspended') },
+    ],
+    [t],
+  );
+
   const columns = useMemo<readonly AdminDataTableColumn<AdminUserSummaryDTO>[]>(
     () => [
       {
         key: 'contact',
-        header: 'Contact',
+        header: t('admin.users.table.colContact'),
         align: 'left',
         render: (row) => {
           const email = row.email?.trim() || null;
@@ -285,63 +296,65 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
       },
       {
         key: 'status',
-        header: 'Status',
+        header: t('admin.users.table.colStatus'),
         align: 'center',
         render: (row) => <UserStatusBadge status={row.status} />,
       },
       {
         key: 'roadmap_count',
-        header: 'Roadmaps',
+        header: t('admin.users.table.colRoadmaps'),
         align: 'center',
-        render: (row) => row.roadmap_count.toLocaleString('en-US'),
+        render: (row) => formatNumber(row.roadmap_count, locale),
       },
       {
         key: 'technology_update_enabled',
-        header: 'Tech Updates',
+        header: t('admin.users.table.colTechUpdates'),
         align: 'center',
         render: (row) =>
           row.technology_update_enabled ? (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-feedback-success-border bg-feedback-success-background px-2.5 py-0.5 text-caption font-medium text-feedback-success-text">
               <CheckCircleIcon className="h-3.5 w-3.5" />
-              <span>Enabled</span>
+              <span>{t('admin.common.enabled')}</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-border-default bg-surface-subtle px-2.5 py-0.5 text-caption font-medium text-text-secondary">
               <LockIcon className="h-3.5 w-3.5" />
-              <span>Disabled</span>
+              <span>{t('admin.common.disabled')}</span>
             </span>
           ),
       },
       {
         key: 'created_at',
-        header: 'Created (UTC)',
+        header: t('admin.users.table.colCreatedUtc'),
         align: 'center',
         render: (row) => (
           <span className="whitespace-nowrap font-mono text-caption text-text-secondary">
-            {formatAdminUtcTimestamp(row.created_at)}
+            {formatAdminUtcTimestamp(row.created_at, locale)}
           </span>
         ),
       },
       {
         key: 'last_active_at',
-        header: 'Last Active (UTC)',
+        header: t('admin.users.table.colLastActiveUtc'),
         align: 'center',
         render: (row) => (
           <span className="whitespace-nowrap font-mono text-caption text-text-secondary">
-            {formatAdminUtcTimestamp(row.last_active_at)}
+            {formatAdminUtcTimestamp(row.last_active_at, locale)}
           </span>
         ),
       },
       {
         key: 'actions',
-        header: 'Actions',
+        header: t('admin.users.table.colActions'),
         align: 'right',
         render: (row) => (
           <div className="flex justify-end">
             <button
               type="button"
-              aria-label={`Inspect ${formatAdminUserContact(row)}`}
-              title="Inspect user"
+              aria-label={t('admin.users.table.inspectAria', {
+                contact: formatAdminUserContact(row),
+              })}
+              title={t('admin.users.table.inspectTitle')}
               onClick={() => {
                 setUpdatedDetail(null);
                 setSelectedUserId(row.id);
@@ -354,7 +367,7 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
         ),
       },
     ],
-    [],
+    [locale, t],
   );
 
   return (
@@ -373,11 +386,10 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
           id="admin-users-heading"
           className="text-heading-lg font-semibold text-text-primary"
         >
-          Platform Users
+          {t('admin.users.title')}
         </h1>
         <p className="max-w-2xl text-body-sm text-text-secondary">
-          Search user accounts, inspect aggregate activity and effective feature
-          access, or suspend/reactivate accounts with a mandatory audit reason.
+          {t('admin.users.subtitle')}
         </p>
       </header>
 
@@ -392,7 +404,7 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
             htmlFor="admin-users-search"
             className="text-label-lg text-text-primary"
           >
-            Search by email, phone, or User UUID
+            {t('admin.users.filters.searchLabel')}
           </label>
           <div className="relative">
             <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-tertiary" />
@@ -403,7 +415,7 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
               onChange={(e) =>
                 setFiltersDraft((prev) => ({ ...prev, q: e.target.value }))
               }
-              placeholder="Search contact fragment or UUID…"
+              placeholder={t('admin.users.filters.searchPlaceholder')}
               className={`${inputBaseClass} pl-9`}
             />
           </div>
@@ -412,13 +424,9 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
         <div className="sm:col-span-3">
           <Select
             id="admin-users-status-filter"
-            label="Account Status"
+            label={t('admin.users.filters.statusLabel')}
             value={filtersDraft.status}
-            options={[
-              { value: 'all', label: 'All statuses' },
-              { value: 'active', label: 'Active' },
-              { value: 'suspended', label: 'Suspended' },
-            ]}
+            options={statusFilterOptions}
             onChange={(e) =>
               handleStatusFilterChange(
                 e.target.value as 'all' | AdminUserStatus,
@@ -435,7 +443,7 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
             className="h-11 shrink-0 whitespace-nowrap"
             loading={refreshing}
           >
-            Search
+            {t('admin.users.filters.searchButton')}
           </Button>
           <Button
             type="button"
@@ -445,7 +453,7 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
             disabled={isAtDefaultFilters}
             onClick={handleClearFilters}
           >
-            Clear filters
+            {t('admin.table.clearFilters')}
           </Button>
         </div>
       </form>
@@ -463,21 +471,21 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
               }
             >
               <RefreshCwIcon className="h-4 w-4" />
-              <span>Retry</span>
+              <span>{t('admin.common.retry')}</span>
             </Button>
           </div>
         </Alert>
       )}
 
       <AdminDataTable
-        regionLabel="Admin users table"
+        regionLabel={t('admin.users.table.regionLabel')}
         columns={columns}
         rows={users}
         rowKey={(row) => row.id}
         loading={loading}
         refreshing={refreshing}
-        emptyTitle="No users matched your filters"
-        emptyDescription="Try a different search fragment or clear active filters."
+        emptyTitle={t('admin.users.table.emptyTitle')}
+        emptyDescription={t('admin.users.table.emptyDescription')}
         onClearFilters={!isAtDefaultFilters ? handleClearFilters : undefined}
         pagination={{
           hasPrevious: cursorStack.length > 0,
@@ -485,7 +493,9 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
           onPrevious: handlePreviousPage,
           onNext: handleNextPage,
           loading: refreshing,
-          pageLabel: `Page ${cursorStack.length + 1}`,
+          pageLabel: t('admin.table.pageLabel', {
+            page: formatNumber(cursorStack.length + 1, locale),
+          }),
         }}
       />
 

@@ -4,7 +4,9 @@ import Link from 'next/link';
 import { getAppSessionStateResult } from '@/lib/auth/user';
 import { logoutAction } from '@/lib/auth/actions';
 import { resolveWorkspaceProfile } from '@/lib/auth/workspace-profile';
-import { EXPERIENCE_LEVEL_LABELS } from '@/lib/profile/metadata';
+import type { ExperienceLevel } from '@/lib/api/client';
+import type { TranslateFn } from '@/lib/i18n';
+import { getServerTranslations } from '@/lib/i18n/server';
 import { AddContactForm } from '@/components/settings/add-contact-form';
 import { VerifiedContactPrompt } from '@/components/settings/verified-contact-prompt';
 import { LearningSettingsForm } from '@/components/settings/learning-settings-form';
@@ -20,29 +22,46 @@ const primaryLinkClass =
 const secondaryLinkClass =
   'inline-flex h-10 min-h-11 items-center justify-center rounded-md border border-action-secondary-border bg-action-secondary-background px-5 text-label-lg font-medium text-action-secondary-foreground transition-colors duration-(--duration-fast) ease-standard hover:border-action-secondary-border-hover hover:bg-action-secondary-background-hover active:bg-action-secondary-background-active';
 
-const FEATURE_ACCESS_LABELS: Record<string, string> = {
-  roadmap_generator: 'Roadmap Generation',
-  roadmap_generation: 'Roadmap Generation',
-  daily_plan: 'Daily Plan',
-  quiz_practice: 'Quiz Practice',
-  ai_practice_review: 'AI Practice Review',
-  progress_tracking: 'Progress Tracking',
-  ai_mentor: 'AI Mentor',
-  technology_update: 'Technology Updates',
-};
+const KNOWN_FEATURE_KEYS = new Set([
+  'roadmap_generator',
+  'roadmap_generation',
+  'daily_plan',
+  'quiz_practice',
+  'ai_practice_review',
+  'progress_tracking',
+  'ai_mentor',
+  'technology_update',
+]);
+
+type KnownFeatureKey =
+  | 'roadmap_generator'
+  | 'roadmap_generation'
+  | 'daily_plan'
+  | 'quiz_practice'
+  | 'ai_practice_review'
+  | 'progress_tracking'
+  | 'ai_mentor'
+  | 'technology_update';
 
 /**
- * Formats a snake_case feature flag key into a readable pill label.
+ * Formats a snake_case feature flag key into a localized readable pill label.
  */
-function formatFeatureLabel(key: string): string {
-  if (FEATURE_ACCESS_LABELS[key]) {
-    return FEATURE_ACCESS_LABELS[key];
+function formatFeatureLabel(key: string, t: TranslateFn): string {
+  if (KNOWN_FEATURE_KEYS.has(key)) {
+    return t(`settings.overview.features.${key as KnownFeatureKey}`);
   }
   return key
     .split('_')
     .filter(Boolean)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(' ');
+}
+
+function formatExperienceLevel(
+  level: ExperienceLevel,
+  t: TranslateFn,
+): string {
+  return t(`settings.overview.experienceLevels.${level}`);
 }
 
 function StatusBadge({
@@ -81,6 +100,7 @@ export default async function SettingsPage({
 }: {
   searchParams?: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
+  const { t } = await getServerTranslations();
   const result = await getAppSessionStateResult();
 
   if (result.status === 'unauthenticated') {
@@ -107,18 +127,18 @@ export default async function SettingsPage({
           <main className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center">
             <div className="flex flex-col gap-5 rounded-xl border border-border-default bg-surface-raised p-6 shadow-md sm:p-8">
               <h1 className="text-heading-lg text-text-primary">
-                Service Temporarily Unavailable
+                {t('settings.transientError.title')}
               </h1>
               <Alert variant="error_retryable" role="alert">
-                We could not load your account and settings right now. Please try again in a moment.
+                {t('settings.transientError.body')}
               </Alert>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link href="/settings" className={primaryLinkClass}>
-                  Try Again
+                  {t('settings.transientError.tryAgain')}
                 </Link>
                 <form action={logoutAction}>
                   <Button type="submit" variant="secondary" size="md">
-                    Sign Out
+                    {t('settings.transientError.signOut')}
                   </Button>
                 </form>
               </div>
@@ -170,10 +190,10 @@ export default async function SettingsPage({
       <main className="mx-auto w-full max-w-3xl px-4 py-8 sm:py-12">
         <div className="flex flex-col gap-1">
           <h1 className="text-heading-xl text-text-primary">
-            Account &amp; Settings
+            {t('settings.heading')}
           </h1>
           <p className="text-body-sm text-text-secondary">
-            Manage your account overview, contact verification, learning preferences, and security settings.
+            {t('settings.description')}
           </p>
         </div>
 
@@ -181,16 +201,16 @@ export default async function SettingsPage({
           <Alert
             variant="warning"
             role="alert"
-            title="Your account is suspended"
+            title={t('settings.suspendedAlert.title')}
             className="mt-6"
           >
-            Learning features are currently disabled, but you can review your account details, sign out, or permanently delete your account.
+            {t('settings.suspendedAlert.body')}
           </Alert>
         )}
 
         {contactVerified && Boolean(user.verified_contact) && (
           <Alert variant="success" role="status" className="mt-6">
-            Your contact method has been verified successfully.
+            {t('settings.contactVerifiedAlert')}
           </Alert>
         )}
 
@@ -223,56 +243,74 @@ export default async function SettingsPage({
               id="account-overview-heading"
               className="text-heading-sm text-text-primary"
             >
-              Account Overview
+              {t('settings.overview.heading')}
             </h2>
 
             <dl className="mt-5 grid grid-cols-1 gap-x-6 gap-y-4 text-body-sm sm:grid-cols-2">
               <div>
-                <dt className="text-text-muted">Full Name</dt>
+                <dt className="text-text-muted">
+                  {t('settings.overview.fullNameLabel')}
+                </dt>
                 <dd className="mt-1 text-label-lg text-text-primary">
-                  {fullName ?? <span className="text-text-muted">Not set</span>}
+                  {fullName ?? (
+                    <span className="text-text-muted">
+                      {t('settings.overview.notSet')}
+                    </span>
+                  )}
                 </dd>
               </div>
 
               <div>
-                <dt className="text-text-muted">Profile Completeness</dt>
+                <dt className="text-text-muted">
+                  {t('settings.overview.profileCompletenessLabel')}
+                </dt>
                 <dd className="mt-1">
                   <StatusBadge
                     tone={isProfileComplete ? 'success' : 'warning'}
                     showCheck={isProfileComplete}
                   >
-                    {isProfileComplete ? 'Complete' : 'Incomplete'}
+                    {isProfileComplete
+                      ? t('settings.overview.complete')
+                      : t('settings.overview.incomplete')}
                   </StatusBadge>
                 </dd>
               </div>
 
               <div>
-                <dt className="text-text-muted">Email</dt>
+                <dt className="text-text-muted">
+                  {t('settings.overview.emailLabel')}
+                </dt>
                 <dd className="mt-1 flex flex-wrap items-center gap-2 text-label-lg text-text-primary">
                   <span className="break-all">
                     {displayedEmail ?? (
-                      <span className="text-text-muted">Not set</span>
+                      <span className="text-text-muted">
+                        {t('settings.overview.notSet')}
+                      </span>
                     )}
                   </span>
                   {showVerifiedEmailBadge && (
                     <StatusBadge tone="success" showCheck={true}>
-                      Verified
+                      {t('settings.overview.verified')}
                     </StatusBadge>
                   )}
                 </dd>
               </div>
 
               <div>
-                <dt className="text-text-muted">Phone</dt>
+                <dt className="text-text-muted">
+                  {t('settings.overview.phoneLabel')}
+                </dt>
                 <dd className="mt-1 flex flex-wrap items-center gap-2 text-label-lg text-text-primary">
                   <span className="tabular-nums">
                     {displayedPhone ?? (
-                      <span className="text-text-muted">Not set</span>
+                      <span className="text-text-muted">
+                        {t('settings.overview.notSet')}
+                      </span>
                     )}
                   </span>
                   {showVerifiedPhoneBadge && (
                     <StatusBadge tone="success" showCheck={true}>
-                      Verified
+                      {t('settings.overview.verified')}
                     </StatusBadge>
                   )}
                 </dd>
@@ -280,7 +318,9 @@ export default async function SettingsPage({
 
               {mergedCurrentRole && (
                 <div>
-                  <dt className="text-text-muted">Current Role</dt>
+                  <dt className="text-text-muted">
+                    {t('settings.overview.currentRoleLabel')}
+                  </dt>
                   <dd className="mt-1 text-label-lg text-text-primary">
                     {mergedCurrentRole}
                   </dd>
@@ -289,16 +329,20 @@ export default async function SettingsPage({
 
               {mergedExperienceLevel && (
                 <div>
-                  <dt className="text-text-muted">Experience Level</dt>
+                  <dt className="text-text-muted">
+                    {t('settings.overview.experienceLevelLabel')}
+                  </dt>
                   <dd className="mt-1 text-label-lg text-text-primary">
-                    {EXPERIENCE_LEVEL_LABELS[mergedExperienceLevel]}
+                    {formatExperienceLevel(mergedExperienceLevel, t)}
                   </dd>
                 </div>
               )}
 
               {mergedEducation && (
                 <div>
-                  <dt className="text-text-muted">Education</dt>
+                  <dt className="text-text-muted">
+                    {t('settings.overview.educationLabel')}
+                  </dt>
                   <dd className="mt-1 text-label-lg text-text-primary">
                     {mergedEducation}
                   </dd>
@@ -306,21 +350,29 @@ export default async function SettingsPage({
               )}
 
               <div>
-                <dt className="text-text-muted">Account Status</dt>
+                <dt className="text-text-muted">
+                  {t('settings.overview.accountStatusLabel')}
+                </dt>
                 <dd className="mt-1">
                   <StatusBadge
                     tone={isSuspended ? 'warning' : 'success'}
                     showCheck={!isSuspended}
                   >
-                    {isSuspended ? 'Suspended' : 'Active'}
+                    {isSuspended
+                      ? t('settings.overview.statusSuspended')
+                      : t('settings.overview.statusActive')}
                   </StatusBadge>
                 </dd>
               </div>
 
               <div>
-                <dt className="text-text-muted">Deletion Eligibility</dt>
+                <dt className="text-text-muted">
+                  {t('settings.overview.deletionEligibilityLabel')}
+                </dt>
                 <dd className="mt-1 text-label-lg text-text-primary">
-                  {can_delete_account ? 'Eligible' : 'Unavailable'}
+                  {can_delete_account
+                    ? t('settings.overview.eligible')
+                    : t('settings.overview.unavailable')}
                 </dd>
               </div>
             </dl>
@@ -328,15 +380,21 @@ export default async function SettingsPage({
             {Object.keys(effective_access).length > 0 && (
               <div className="mt-5 border-t border-border-subtle pt-4">
                 <p className="text-caption font-medium text-text-muted">
-                  Feature Access
+                  {t('settings.overview.featureAccessLabel')}
                 </p>
                 <ul className="mt-2.5 flex flex-wrap gap-2 text-caption">
                   {Object.entries(effective_access).map(([key, enabled]) => {
-                    const label = formatFeatureLabel(key);
+                    const label = formatFeatureLabel(key, t);
+                    const statusLabel = enabled
+                      ? t('settings.overview.featureEnabled')
+                      : t('settings.overview.featureDisabled');
                     return (
                       <li
                         key={key}
-                        aria-label={`${label}: ${enabled ? 'Enabled' : 'Disabled'}`}
+                        aria-label={t('settings.overview.featureStatusAria', {
+                          label,
+                          status: statusLabel,
+                        })}
                         className={
                           enabled
                             ? 'inline-flex items-center gap-1.5 rounded-full border border-feedback-success-border bg-feedback-success-background px-3 py-1 font-medium text-feedback-success-text'
@@ -359,7 +417,7 @@ export default async function SettingsPage({
             {!isSuspended && (
               <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-border-subtle pt-4">
                 <Link href="/profile" className={secondaryLinkClass}>
-                  Edit Profile
+                  {t('settings.overview.editProfile')}
                 </Link>
               </div>
             )}

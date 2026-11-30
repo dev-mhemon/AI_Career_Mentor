@@ -50,6 +50,8 @@ const MAX_PAGE_LIMIT = 100;
 
 const BANGLA_CHAR_PATTERN = /[\u0980-\u09ff]/;
 const LATIN_LETTER_PATTERN = /[a-zA-Z]/;
+const VALID_QVALUE_PATTERN = /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/;
+const BANGLA_LANG_TAG_PATTERN = /^bn(?:[-_]|$)/;
 
 interface CareerRoleRow {
   id: string;
@@ -124,6 +126,67 @@ export function detectUiLanguage(text: string): UiLanguage {
     return 'bn';
   }
   return 'en';
+}
+
+export function isBanglaAcceptLanguage(acceptLanguage?: string): boolean {
+  if (typeof acceptLanguage !== 'string' || !acceptLanguage.trim()) {
+    return false;
+  }
+
+  let bestTag: string | null = null;
+  let bestQuality = 0;
+
+  for (const rawPart of acceptLanguage.split(',')) {
+    const trimmedPart = rawPart.trim();
+    if (!trimmedPart) {
+      continue;
+    }
+    const [rawTag, ...params] = trimmedPart.split(';');
+    const tag = rawTag.trim().toLowerCase();
+    if (!tag) {
+      continue;
+    }
+
+    let quality = 1;
+    let valid = true;
+    for (const rawParam of params) {
+      const param = rawParam.trim();
+      if (!param) {
+        continue;
+      }
+      const qMatch = /^q\s*=\s*(.*)$/i.exec(param);
+      if (qMatch) {
+        const rawQ = qMatch[1].trim();
+        if (!VALID_QVALUE_PATTERN.test(rawQ)) {
+          valid = false;
+          break;
+        }
+        quality = Number(rawQ);
+      }
+    }
+
+    if (!valid || quality <= 0) {
+      continue;
+    }
+
+    if (quality > bestQuality) {
+      bestQuality = quality;
+      bestTag = tag;
+    }
+  }
+
+  return bestTag !== null && BANGLA_LANG_TAG_PATTERN.test(bestTag);
+}
+
+export function resolveGoalUiLanguage(
+  text: string,
+  acceptLanguage?: string,
+): UiLanguage {
+  const detected = detectUiLanguage(text);
+  if (detected === 'bn' || detected === 'mixed') {
+    return detected;
+  }
+  return isBanglaAcceptLanguage(acceptLanguage) ? 'bn' : 'en';
 }
 
 function encodeGoalCursor(createdAt: Date | string, id: string): string {
@@ -1681,6 +1744,7 @@ export class CareerGoalService {
   async createGoal(
     userId: string,
     dto: CareerGoalCreateDTO,
+    acceptLanguage?: string,
   ): Promise<CareerGoalResponseDTO> {
     const normalizedUserId = this.assertValidUserId(userId);
     const goalText = this.validateGoalText(dto?.goal_text);
@@ -1709,7 +1773,7 @@ export class CareerGoalService {
     );
 
     // Execute synchronous AI goal interpretation STRICTLY OUTSIDE any DB transaction
-    const language = detectUiLanguage(goalText);
+    const language = resolveGoalUiLanguage(goalText, acceptLanguage);
     const aiResponse = await this.executeGoalInterpretationWithDeadline({
       task: 'goal_interpretation',
       user_id: normalizedUserId,
@@ -2030,6 +2094,7 @@ export class CareerGoalService {
     userId: string,
     goalId: string,
     dto: GoalClarificationDTO,
+    acceptLanguage?: string,
   ): Promise<CareerGoalResponseDTO> {
     const normalizedUserId = this.assertValidUserId(userId);
     const normalizedGoalId = this.assertValidGoalId(goalId);
@@ -2088,7 +2153,10 @@ export class CareerGoalService {
       ...history.map((h) => h.answer).filter((a) => a.length > 0),
       answer,
     ];
-    const language = detectUiLanguage(`${preflight.goal.goal_text} ${answer}`);
+    const language = resolveGoalUiLanguage(
+      `${preflight.goal.goal_text} ${answer}`,
+      acceptLanguage,
+    );
 
     // Call AiGatewayService OUTSIDE any DB transaction
     const aiResponse = await this.executeGoalInterpretationWithDeadline({
@@ -2411,6 +2479,7 @@ export class CareerGoalService {
     userId: string,
     goalId: string,
     dto: CareerGoalCreateDTO,
+    acceptLanguage?: string,
   ): Promise<CareerGoalResponseDTO> {
     const normalizedUserId = this.assertValidUserId(userId);
     const normalizedGoalId = this.assertValidGoalId(goalId);
@@ -2447,7 +2516,7 @@ export class CareerGoalService {
       false,
     );
 
-    const language = detectUiLanguage(goalText);
+    const language = resolveGoalUiLanguage(goalText, acceptLanguage);
     // Execute AI interpretation STRICTLY OUTSIDE any DB transaction
     const aiResponse = await this.executeGoalInterpretationWithDeadline({
       task: 'goal_interpretation',
