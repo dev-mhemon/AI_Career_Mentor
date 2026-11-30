@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { cn } from './cn';
 import { CloseIcon } from './icons';
+import { useI18n } from '@/lib/i18n';
 
 export interface MultiSelectOption {
   id: string;
@@ -103,19 +104,29 @@ export function MultiSelectCombobox({
   onCreateCustom,
   onRemove,
   onQueryChange,
-  placeholder = 'Select or type...',
-  secondaryPlaceholder = 'Add another...',
+  placeholder,
+  secondaryPlaceholder,
   disabled = false,
   ariaLabel,
-  selectedListAriaLabel = 'Selected items',
-  listboxAriaLabel = 'Suggestions',
+  selectedListAriaLabel,
+  listboxAriaLabel,
   ariaDescribedBy,
   ariaInvalid = false,
   allowCustom = false,
   openOnFocus = true,
-  emptyMessage = 'No matching options',
+  emptyMessage,
   className,
 }: MultiSelectComboboxProps) {
+  const { t } = useI18n();
+  const resolvedPlaceholder = placeholder ?? t('ui.combobox.placeholder');
+  const resolvedSecondaryPlaceholder =
+    secondaryPlaceholder ?? t('ui.combobox.secondaryPlaceholder');
+  const resolvedSelectedListAriaLabel =
+    selectedListAriaLabel ?? t('ui.combobox.selectedListAria');
+  const resolvedListboxAriaLabel =
+    listboxAriaLabel ?? t('ui.combobox.listboxAria');
+  const resolvedEmptyMessage = emptyMessage ?? t('ui.combobox.emptyMessage');
+
   const generatedId = useId();
   const inputId = id ?? `${generatedId}-input`;
   const listboxId = `${generatedId}-listbox`;
@@ -349,7 +360,7 @@ export function MultiSelectCombobox({
         )}
       >
         {selected.length > 0 && (
-          <ul aria-label={selectedListAriaLabel} className="contents">
+          <ul aria-label={resolvedSelectedListAriaLabel} className="contents">
             {selected.map((item) => {
               const tone: MultiSelectPillTone = item.tone ?? 'default';
               return (
@@ -380,7 +391,9 @@ export function MultiSelectCombobox({
                   )}
                   <button
                     type="button"
-                    aria-label={`Remove ${item.label}`}
+                    aria-label={t('ui.combobox.removeItemAria', {
+                      label: item.label,
+                    })}
                     disabled={disabled}
                     onClick={(event) => {
                       event.stopPropagation();
@@ -414,7 +427,9 @@ export function MultiSelectCombobox({
           aria-invalid={ariaInvalid ? 'true' : undefined}
           aria-describedby={ariaDescribedBy}
           placeholder={
-            selected.length === 0 ? placeholder : secondaryPlaceholder
+            selected.length === 0
+              ? resolvedPlaceholder
+              : resolvedSecondaryPlaceholder
           }
           onFocus={() => {
             if (!disabled && (openOnFocus || trimmedQuery.length > 0)) {
@@ -439,7 +454,7 @@ export function MultiSelectCombobox({
             aria-hidden="true"
             className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-500 shadow-2xs transition-opacity duration-150"
           >
-            ↵ Enter
+            {t('ui.combobox.enterHint')}
           </kbd>
         )}
       </div>
@@ -448,7 +463,7 @@ export function MultiSelectCombobox({
         <ul
           id={listboxId}
           role="listbox"
-          aria-label={listboxAriaLabel}
+          aria-label={resolvedListboxAriaLabel}
           className="absolute left-0 right-0 z-30 mt-1.5 max-h-60 overflow-y-auto rounded-lg border border-border-default bg-surface-raised p-1 shadow-lg [scrollbar-width:thin] [scrollbar-color:var(--color-border-strong)_transparent]"
         >
           {filteredOptions.map((option, index) => {
@@ -492,7 +507,7 @@ export function MultiSelectCombobox({
           aria-live="polite"
           className="absolute left-0 right-0 z-30 mt-1.5 rounded-lg border border-border-default bg-surface-raised px-3 py-2 text-body-sm text-text-secondary shadow-lg"
         >
-          {emptyMessage}
+          {resolvedEmptyMessage}
         </div>
       )}
     </div>

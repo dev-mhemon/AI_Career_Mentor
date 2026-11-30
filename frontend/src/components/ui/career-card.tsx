@@ -3,13 +3,14 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { cn } from './cn';
 import type { CareerLevel, GoalStatus } from '@/lib/api/client';
+import { useI18n } from '@/lib/i18n';
 
-const STATUS_LABEL: Record<GoalStatus, string> = {
-  clarifying: 'Clarifying',
-  awaiting_confirmation: 'Awaiting confirmation',
-  confirmed: 'Confirmed',
-  discontinued: 'Discontinued',
-};
+const STATUS_KEY = {
+  clarifying: 'ui.careerCard.statusClarifying',
+  awaiting_confirmation: 'ui.careerCard.statusAwaitingConfirmation',
+  confirmed: 'ui.careerCard.statusConfirmed',
+  discontinued: 'ui.careerCard.statusDiscontinued',
+} as const satisfies Record<GoalStatus, string>;
 
 const STATUS_TONE: Record<GoalStatus, string> = {
   clarifying:
@@ -22,14 +23,15 @@ const STATUS_TONE: Record<GoalStatus, string> = {
     'border-border-default bg-surface-subtle text-text-muted',
 };
 
-const LEVEL_LABEL: Record<CareerLevel, string> = {
-  junior: 'Junior',
-  mid: 'Mid',
-  senior: 'Senior',
-};
+const LEVEL_KEY = {
+  junior: 'ui.careerCard.levelJunior',
+  mid: 'ui.careerCard.levelMid',
+  senior: 'ui.careerCard.levelSenior',
+} as const satisfies Record<CareerLevel, string>;
 
 /** Text-labelled (never color-only) goal status badge shared by Screen 11 and Screen 14. */
 export function GoalStatusBadge({ status }: { status: GoalStatus }) {
+  const { t } = useI18n();
   return (
     <span
       data-status={status}
@@ -38,7 +40,7 @@ export function GoalStatusBadge({ status }: { status: GoalStatus }) {
         STATUS_TONE[status],
       )}
     >
-      {STATUS_LABEL[status]}
+      {t(STATUS_KEY[status])}
     </span>
   );
 }
@@ -81,6 +83,7 @@ export function CareerCard({
   children,
   className,
 }: CareerCardProps) {
+  const { t } = useI18n();
   const selectable = typeof onSelect === 'function';
   const TitleTag = selectable ? 'span' : 'h3';
   const TextTag = selectable ? 'span' : 'p';
@@ -88,7 +91,11 @@ export function CareerCard({
 
   const resolvedBadgeLabel =
     badgeLabel ??
-    (recommended !== undefined ? (recommended ? 'Recommended' : 'Alternative') : null);
+    (recommended !== undefined
+      ? recommended
+        ? t('ui.careerCard.recommended')
+        : t('ui.careerCard.alternative')
+      : null);
   const hasBadges = Boolean(resolvedBadgeLabel) || Boolean(status);
   const hasTopRow = selectable || hasBadges;
 
@@ -146,7 +153,7 @@ export function CareerCard({
       </TitleTag>
       {(category || level) && (
         <TextTag className="mt-1.5 block text-caption text-text-secondary">
-          {[category, level ? `${LEVEL_LABEL[level]} level` : null]
+          {[category, level ? t(LEVEL_KEY[level]) : null]
             .filter(Boolean)
             .join(' · ')}
         </TextTag>

@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { LanguageSwitcher } from "@/components/ui/language-switcher";
+import { getServerTranslations } from "@/lib/i18n/server";
 
 const PRIVACY_CONTACT_EMAIL =
   process.env.NEXT_PUBLIC_PRIVACY_CONTACT_EMAIL?.trim() ||
   "privacy@aicareermentor.app";
-
-const LAST_UPDATED_DATE = "November 26, 2026";
 
 export const metadata: Metadata = {
   title: "Privacy Policy | AI Career Mentor",
@@ -35,16 +35,18 @@ function BrandMark() {
   );
 }
 
-const QUICK_LINKS = [
-  { href: "#information-we-collect", label: "Information We Collect" },
-  { href: "#how-we-use-information", label: "How We Use Information" },
-  { href: "#third-party-services", label: "Third-Party Services" },
-  { href: "#cookies-and-sessions", label: "Cookies & Sessions" },
-  { href: "#data-deletion", label: "Retention & Data Deletion" },
-  { href: "#rights-and-contact", label: "Your Rights & Contact" },
-] as const;
+export default async function PrivacyPolicyPage() {
+  const { t } = await getServerTranslations();
 
-export default function PrivacyPolicyPage() {
+  const quickLinks = [
+    { href: "#information-we-collect", label: t("privacy.link1") },
+    { href: "#how-we-use-information", label: t("privacy.link2") },
+    { href: "#third-party-services", label: t("privacy.link3") },
+    { href: "#cookies-and-sessions", label: t("privacy.link4") },
+    { href: "#data-deletion", label: t("privacy.link5") },
+    { href: "#rights-and-contact", label: t("privacy.link6") },
+  ] as const;
+
   return (
     <div className="flex flex-1 flex-col bg-surface-canvas text-text-primary">
       <header className="sticky top-0 z-(--z-header) border-b border-border-subtle bg-surface-canvas/90 backdrop-blur-md">
@@ -59,21 +61,25 @@ export default function PrivacyPolicyPage() {
             >
               <BrandMark />
             </span>
-            <span>AI Career Mentor</span>
+            <span>{t("common.brandName")}</span>
           </Link>
 
-          <nav aria-label="Privacy policy navigation" className="flex items-center gap-2">
+          <nav
+            aria-label={t("privacy.navAria")}
+            className="flex items-center gap-2"
+          >
+            <LanguageSwitcher />
             <Link
               href="/"
               className="inline-flex min-h-11 items-center justify-center rounded-md px-3 text-label font-medium text-text-secondary transition-colors duration-(--duration-fast) ease-standard hover:bg-action-ghost-background-hover hover:text-text-primary"
             >
-              Home
+              {t("nav.home")}
             </Link>
             <Link
               href="/login"
               className="inline-flex min-h-11 items-center justify-center rounded-md bg-action-primary-background px-4 text-label font-semibold text-action-primary-foreground transition-colors duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active"
             >
-              Sign In
+              {t("landing.nav.signIn")}
             </Link>
           </nav>
         </div>
@@ -87,31 +93,28 @@ export default function PrivacyPolicyPage() {
         <article className="flex flex-col gap-8">
           <div className="rounded-2xl border border-border-default bg-surface-raised p-6 shadow-sm sm:p-8">
             <span className="text-overline uppercase text-text-brand">
-              Legal &amp; Data Protection
+              {t("privacy.overline")}
             </span>
             <h1 className="mt-2 text-heading-xl text-text-primary sm:text-display">
-              Privacy Policy
+              {t("privacy.title")}
             </h1>
             <p className="mt-2 text-body-sm text-text-secondary">
-              Last updated: <time dateTime="2026-11-26">{LAST_UPDATED_DATE}</time>
+              {t("privacy.lastUpdatedPrefix")}{" "}
+              <time dateTime="2026-11-26">{t("privacy.lastUpdatedDate")}</time>
             </p>
             <p className="mt-4 text-body leading-relaxed text-text-secondary">
-              This Privacy Policy explains how{" "}
+              {t("privacy.introPrefix")}{" "}
               <strong className="font-semibold text-text-primary">
-                AI Career Mentor
+                {t("common.brandName")}
               </strong>{" "}
-              collects, uses, stores, protects, and deletes your personal
-              information when you visit our website, create an account, sign in
-              using Email, Phone OTP, Google Sign-In, or Facebook Login, or use
-              our personalized career roadmap, daily study plan, quiz, and AI
-              mentor features.
+              {t("privacy.introSuffix")}
             </p>
 
             <nav
-              aria-label="Policy sections"
+              aria-label={t("privacy.sectionsAria")}
               className="mt-6 flex flex-wrap gap-2 border-t border-border-subtle pt-5"
             >
-              {QUICK_LINKS.map((item) => (
+              {quickLinks.map((item) => (
                 <a
                   key={item.href}
                   href={item.href}
@@ -133,50 +136,37 @@ export default function PrivacyPolicyPage() {
                 id="heading-information-we-collect"
                 className="text-heading-md text-text-primary"
               >
-                1. Information We Collect
+                {t("privacy.s1Title")}
               </h2>
               <p className="text-body leading-relaxed text-text-secondary">
-                We collect only the information needed to authenticate your
-                account, personalize your structured learning path, and keep the
-                platform secure:
+                {t("privacy.s1Intro")}
               </p>
               <ul className="flex list-disc flex-col gap-2.5 pl-5 text-body leading-relaxed text-text-secondary">
                 <li>
                   <strong className="font-semibold text-text-primary">
-                    Account &amp; Authentication Data:
+                    {t("privacy.s1Item1Title")}
                   </strong>{" "}
-                  Your email address, mobile phone number (for SMS one-time
-                  passcode verification), account verification status, and basic
-                  profile information supplied when you choose to sign in with
-                  third-party OAuth providers—specifically{" "}
+                  {t("privacy.s1Item1BeforeFb")}{" "}
                   <strong className="font-semibold text-text-primary">
                     Facebook Login
                   </strong>{" "}
-                  and{" "}
+                  {t("privacy.s1Item1Between")}{" "}
                   <strong className="font-semibold text-text-primary">
                     Google Sign-In
                   </strong>{" "}
-                  (such as your name, email address if permitted, and
-                  provider-scoped account ID). Passwords are handled securely by
-                  our authentication service and are never stored in plaintext.
+                  {t("privacy.s1Item1AfterGoogle")}
                 </li>
                 <li>
                   <strong className="font-semibold text-text-primary">
-                    Learning &amp; Profile Data:
+                    {t("privacy.s1Item2Title")}
                   </strong>{" "}
-                  Your career goals, target role levels, self-reported skill
-                  levels (including explicit beginner selections), timezone and
-                  daily study-hour preferences, generated and locked career
-                  roadmaps, daily study plans, quiz attempts and responses,
-                  practice reviews, and AI mentor conversation history.
+                  {t("privacy.s1Item2Body")}
                 </li>
                 <li>
                   <strong className="font-semibold text-text-primary">
-                    Technical &amp; Security Data:
+                    {t("privacy.s1Item3Title")}
                   </strong>{" "}
-                  Essential session cookies, IP address, and basic HTTP request
-                  metadata used strictly for authentication, session integrity,
-                  rate limiting, and abuse prevention.
+                  {t("privacy.s1Item3Body")}
                 </li>
               </ul>
             </section>
@@ -192,32 +182,16 @@ export default function PrivacyPolicyPage() {
                 id="heading-how-we-use-information"
                 className="text-heading-md text-text-primary"
               >
-                2. How We Use Your Information
+                {t("privacy.s2Title")}
               </h2>
               <p className="text-body leading-relaxed text-text-secondary">
-                We use the information we collect exclusively to deliver and
-                protect AI Career Mentor:
+                {t("privacy.s2Intro")}
               </p>
               <ul className="flex list-disc flex-col gap-2 pl-5 text-body leading-relaxed text-text-secondary">
-                <li>
-                  Authenticating your account, linking chosen OAuth sign-in
-                  methods (Facebook Login or Google Sign-In), and verifying your
-                  email address or phone number.
-                </li>
-                <li>
-                  Generating personalized skill-gap diagnostics, phased career
-                  roadmaps, timezone-calibrated daily study plans, quizzes,
-                  practice feedback, and AI mentor responses in English or
-                  Bangla.
-                </li>
-                <li>
-                  Tracking your learning progress, skill state transitions, and
-                  roadmap history across your workspace.
-                </li>
-                <li>
-                  Protecting accounts and infrastructure against brute-force
-                  attempts, automated abuse, and unauthorized access.
-                </li>
+                <li>{t("privacy.s2Item1")}</li>
+                <li>{t("privacy.s2Item2")}</li>
+                <li>{t("privacy.s2Item3")}</li>
+                <li>{t("privacy.s2Item4")}</li>
               </ul>
             </section>
 
@@ -232,59 +206,47 @@ export default function PrivacyPolicyPage() {
                 id="heading-third-party-services"
                 className="text-heading-md text-text-primary"
               >
-                3. Third-Party Services &amp; Data Sharing
+                {t("privacy.s3Title")}
               </h2>
               <div className="rounded-xl border border-feedback-info-border bg-feedback-info-background px-4 py-3 text-body-sm text-feedback-info-text">
                 <strong className="font-semibold">
-                  We do not sell your personal data.
+                  {t("privacy.s3BannerBold")}
                 </strong>{" "}
-                Your private learning records, quiz responses, and AI mentor
-                conversations are isolated to your account and are never sold to
-                data brokers or advertisers.
+                {t("privacy.s3BannerBody")}
               </div>
               <p className="text-body leading-relaxed text-text-secondary">
-                To operate AI Career Mentor reliably, we rely on a limited set
-                of infrastructure and service providers that process data only
-                on our behalf:
+                {t("privacy.s3Intro")}
               </p>
               <ul className="flex list-disc flex-col gap-2 pl-5 text-body leading-relaxed text-text-secondary">
                 <li>
                   <strong className="font-semibold text-text-primary">
-                    Authentication &amp; Database Hosting:
+                    {t("privacy.s3Item1Title")}
                   </strong>{" "}
-                  Managed authentication and PostgreSQL database infrastructure
-                  (Supabase) to store accounts and tenant-isolated learning
-                  records securely.
+                  {t("privacy.s3Item1Body")}
                 </li>
                 <li>
                   <strong className="font-semibold text-text-primary">
-                    OAuth Identity Providers:
+                    {t("privacy.s3Item2Title")}
                   </strong>{" "}
-                  Meta (Facebook Login) and Google (Google Sign-In), solely when
-                  you initiate sign-in or account linking through those
-                  providers.
+                  {t("privacy.s3Item2Body")}
                 </li>
                 <li>
                   <strong className="font-semibold text-text-primary">
-                    AI Content Processing:
+                    {t("privacy.s3Item3Title")}
                   </strong>{" "}
-                  Configured AI model services used to generate personalized
-                  roadmaps, study guidance, quiz evaluations, and mentor
-                  answers.
+                  {t("privacy.s3Item3Body")}
                 </li>
                 <li>
                   <strong className="font-semibold text-text-primary">
-                    SMS &amp; Email Verification Delivery:
+                    {t("privacy.s3Item4Title")}
                   </strong>{" "}
-                  Transactional SMS and email providers used solely to deliver
-                  one-time verification and password-recovery codes.
+                  {t("privacy.s3Item4Body")}
                 </li>
                 <li>
                   <strong className="font-semibold text-text-primary">
-                    Security &amp; Rate-Limiting Cache:
+                    {t("privacy.s3Item5Title")}
                   </strong>{" "}
-                  Short-lived abuse-control and idempotency storage using
-                  hashed identifiers (never storing raw OTP codes or passwords).
+                  {t("privacy.s3Item5Body")}
                 </li>
               </ul>
             </section>
@@ -300,22 +262,18 @@ export default function PrivacyPolicyPage() {
                 id="heading-cookies-and-sessions"
                 className="text-heading-md text-text-primary"
               >
-                4. Cookies &amp; Session Management
+                {t("privacy.s4Title")}
               </h2>
               <p className="text-body leading-relaxed text-text-secondary">
-                AI Career Mentor uses essential authentication, OAuth PKCE
-                callback, and session-preference cookies to keep you signed in
-                securely, validate third-party sign-in callbacks (Facebook Login
-                or Google Sign-In), and respect your &ldquo;Keep Signed
-                In&rdquo; preference. Cookies are protected with{" "}
+                {t("privacy.s4BodyPrefix")}{" "}
                 <code className="font-mono text-code text-text-primary">
                   SameSite
                 </code>{" "}
-                restrictions (
+                {t("privacy.s4BodyRestrictions")}
                 <code className="font-mono text-code text-text-primary">
                   Lax
                 </code>{" "}
-                or{" "}
+                {t("privacy.s4BodyOr")}{" "}
                 <code className="font-mono text-code text-text-primary">
                   Strict
                 </code>
@@ -323,15 +281,11 @@ export default function PrivacyPolicyPage() {
                 <code className="font-mono text-code text-text-primary">
                   Secure
                 </code>{" "}
-                attributes over HTTPS in production, and{" "}
+                {t("privacy.s4BodyAttributes")}{" "}
                 <code className="font-mono text-code text-text-primary">
                   HttpOnly
                 </code>{" "}
-                on server-only verification cookies where browser script access
-                is not required (standard Supabase authentication session and
-                remember-me preference cookies remain readable by our browser
-                client to maintain your session). We do not set third-party
-                advertising or cross-site behavioral tracking cookies.
+                {t("privacy.s4BodySuffix")}
               </p>
             </section>
 
@@ -346,120 +300,98 @@ export default function PrivacyPolicyPage() {
                 id="heading-data-deletion"
                 className="text-heading-md text-text-primary"
               >
-                5. Data Retention &amp; User Data Deletion
+                {t("privacy.s5Title")}
               </h2>
               <p className="text-body leading-relaxed text-text-secondary">
-                We retain your account profile, career roadmaps, and learning
-                progress while your account remains active and until you delete
-                your account. Raw free-response quiz text and AI mentor messages
-                are subject to a 90-day retention window (expired items are no
-                longer surfaced in the product and are eligible for periodic
-                database cleanup where scheduled), and operational AI request
-                logs are subject to a 30-day retention window and periodic
-                cleanup, or removed when your account is deleted.
+                {t("privacy.s5Intro")}
               </p>
 
               <div className="rounded-xl border border-border-default bg-surface-subtle p-5">
                 <h3 className="text-heading-sm text-text-primary">
-                  Option A: Delete Your Account Directly In-App
+                  {t("privacy.s5OptionATitle")}
                 </h3>
                 <p className="mt-1.5 text-body-sm leading-relaxed text-text-secondary">
-                  Active users—as well as suspended users who have a verified
-                  contact and can sign in—can permanently delete their AI Career
-                  Mentor account and associated personal data directly inside
-                  the application:
+                  {t("privacy.s5OptionAIntro")}
                 </p>
                 <ol className="mt-3 flex list-decimal flex-col gap-2 pl-5 text-body-sm leading-relaxed text-text-secondary">
                   <li>
-                    Sign in to{" "}
+                    {t("privacy.s5OptionAStep1Before")}{" "}
                     <Link
                       href="/login"
                       className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
                     >
-                      AI Career Mentor
+                      {t("common.brandName")}
                     </Link>{" "}
-                    and navigate to{" "}
+                    {t("privacy.s5OptionAStep1Middle")}{" "}
                     <strong className="font-semibold text-text-primary">
-                      Settings &rarr; Account Deletion
+                      {t("privacy.s5OptionAStep1Path")}
                     </strong>
-                    .
+                    {t("privacy.s5OptionAStep1After") === "." ? "." : ` ${t("privacy.s5OptionAStep1After")}`}
                   </li>
                   <li>
-                    Select{" "}
+                    {t("privacy.s5OptionAStep2Before")}{" "}
                     <strong className="font-semibold text-text-primary">
-                      Delete Account
+                      {t("privacy.s5OptionAStep2Button")}
                     </strong>{" "}
-                    and complete the re-authentication confirmation step.
+                    {t("privacy.s5OptionAStep2After")}
                   </li>
-                  <li>
-                    Our account deletion workflow revokes active sessions and
-                    permanently removes your account profile, linked OAuth
-                    identities, career roadmaps, study plans, quiz records, and
-                    AI mentor conversations.
-                  </li>
+                  <li>{t("privacy.s5OptionAStep3")}</li>
                 </ol>
                 <p className="mt-3 text-body-sm leading-relaxed text-text-secondary">
-                  If your account is suspended without a verified contact or you
-                  are otherwise unable to sign in to reach{" "}
+                  {t("privacy.s5OptionAFallbackBefore")}{" "}
                   <strong className="font-semibold text-text-primary">
-                    Settings
+                    {t("privacy.s5OptionAFallbackSettings")}
                   </strong>
-                  , email{" "}
+                  {t("privacy.s5OptionAFallbackMiddle")}{" "}
                   <a
                     href={`mailto:${PRIVACY_CONTACT_EMAIL}?subject=Account%20Deletion%20Request%20-%20AI%20Career%20Mentor`}
                     className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
                   >
                     {PRIVACY_CONTACT_EMAIL}
                   </a>{" "}
-                  and we will process your permanent deletion request.
+                  {t("privacy.s5OptionAFallbackAfter")}
                 </p>
               </div>
 
               <div className="rounded-xl border border-border-default bg-surface-subtle p-5">
                 <h3 className="text-heading-sm text-text-primary">
-                  Option B: Facebook Login Users (Revoking Access &amp; Deletion
-                  Requests)
+                  {t("privacy.s5OptionBTitle")}
                 </h3>
                 <p className="mt-1.5 text-body-sm leading-relaxed text-text-secondary">
-                  If you signed in with Facebook, you can disconnect AI Career
-                  Mentor from your Facebook account at any time:
+                  {t("privacy.s5OptionBIntro")}
                 </p>
                 <ol className="mt-3 flex list-decimal flex-col gap-2 pl-5 text-body-sm leading-relaxed text-text-secondary">
                   <li>
-                    Open your Facebook account and go to{" "}
+                    {t("privacy.s5OptionBStep1Before")}{" "}
                     <strong className="font-semibold text-text-primary">
-                      Settings &amp; Privacy &rarr; Settings &rarr; Apps and
-                      Websites
+                      {t("privacy.s5OptionBStep1Path")}
                     </strong>
-                    .
+                    {t("privacy.s5OptionBStep1After")}
                   </li>
                   <li>
-                    Locate{" "}
+                    {t("privacy.s5OptionBStep2Before")}{" "}
                     <strong className="font-semibold text-text-primary">
-                      AI Career Mentor
+                      {t("common.brandName")}
                     </strong>{" "}
-                    and choose{" "}
+                    {t("privacy.s5OptionBStep2Middle")}{" "}
                     <strong className="font-semibold text-text-primary">
-                      Remove
+                      {t("privacy.s5OptionBStep2Remove")}
                     </strong>{" "}
-                    to revoke app permissions.
+                    {t("privacy.s5OptionBStep2After")}
                   </li>
                   <li>
-                    To permanently delete all data stored inside AI Career
-                    Mentor, either use{" "}
+                    {t("privacy.s5OptionBStep3Before")}{" "}
                     <strong className="font-semibold text-text-primary">
-                      Settings &rarr; Account Deletion
+                      {t("privacy.s5OptionBStep3Path")}
                     </strong>{" "}
-                    in the app or email{" "}
+                    {t("privacy.s5OptionBStep3Middle")}{" "}
                     <a
                       href={`mailto:${PRIVACY_CONTACT_EMAIL}?subject=Data%20Deletion%20Request%20-%20AI%20Career%20Mentor`}
                       className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
                     >
                       {PRIVACY_CONTACT_EMAIL}
                     </a>{" "}
-                    with the email address associated with your account (or your
-                    Facebook App-Scoped User ID) so we can verify and complete
-                    deletion promptly.
+                    {t("privacy.s5OptionBStep3After")}
                   </li>
                 </ol>
               </div>
@@ -476,30 +408,23 @@ export default function PrivacyPolicyPage() {
                 id="heading-rights-and-contact"
                 className="text-heading-md text-text-primary"
               >
-                6. Your Rights &amp; Contact Information
+                {t("privacy.s6Title")}
               </h2>
               <p className="text-body leading-relaxed text-text-secondary">
-                Depending on your jurisdiction, you have the right to access the
-                personal data we hold about you, update or correct inaccurate
-                profile and learning details in your Settings, revoke
-                third-party OAuth permissions, and request permanent deletion of
-                your account and personal data.
+                {t("privacy.s6Para1")}
               </p>
               <p className="text-body leading-relaxed text-text-secondary">
-                We may update this Privacy Policy from time to time to reflect
-                product or legal changes. Any updates will be posted on this
-                page with a revised &ldquo;Last updated&rdquo; date.
+                {t("privacy.s6Para2")}
               </p>
               <p className="text-body leading-relaxed text-text-secondary">
-                If you have questions about this Privacy Policy or wish to
-                submit a privacy or data deletion request, please contact us at{" "}
+                {t("privacy.s6Para3Before")}{" "}
                 <a
                   href={`mailto:${PRIVACY_CONTACT_EMAIL}`}
                   className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
                 >
                   {PRIVACY_CONTACT_EMAIL}
                 </a>
-                .
+                {t("privacy.s6Para3After")}
               </p>
             </section>
           </div>
@@ -508,19 +433,19 @@ export default function PrivacyPolicyPage() {
 
       <footer className="border-t border-border-default bg-surface-default">
         <div className="mx-auto flex w-full max-w-4xl flex-col items-start justify-between gap-3 px-4 py-6 text-caption text-text-secondary sm:flex-row sm:items-center sm:px-6 lg:px-8">
-          <p>&copy; 2026 AI Career Mentor. All rights reserved.</p>
+          <p>{t("landing.footer.copyrightAllRights")}</p>
           <div className="flex items-center gap-4">
             <Link
               href="/"
               className="inline-flex min-h-11 items-center hover:text-text-primary"
             >
-              Back to Home
+              {t("privacy.backToHome")}
             </Link>
             <Link
               href="/login"
               className="inline-flex min-h-11 items-center hover:text-text-primary"
             >
-              Sign In
+              {t("landing.nav.signIn")}
             </Link>
           </div>
         </div>

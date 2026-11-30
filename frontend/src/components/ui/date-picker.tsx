@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { getMessages, readClientLocale, useI18n, type Locale } from '@/lib/i18n';
 import { cn } from './cn';
 import {
   CalendarDaysIcon,
@@ -10,37 +11,37 @@ import {
 
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
-const MONTH_NAMES = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
+const MONTH_KEYS = [
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
 ] as const;
 
-const SHORT_MONTH_NAMES = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
+const SHORT_MONTH_KEYS = [
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'may',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'oct',
+  'nov',
+  'dec',
 ] as const;
 
-const WEEKDAY_LABELS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as const;
+const WEEKDAY_KEYS = ['su', 'mo', 'tu', 'we', 'th', 'fr', 'sa'] as const;
 
 type CalendarDayCell = {
   iso: string;
@@ -106,10 +107,14 @@ function getTodayUtcParts(): {
   return { year, month, day, iso: toIsoUtcDate(year, month, day) };
 }
 
-export function formatDatePickerDisplay(iso: string): string | null {
+export function formatDatePickerDisplay(
+  iso: string,
+  locale: Locale = readClientLocale(),
+): string | null {
   const parts = parseIsoUtcParts(iso);
   if (!parts) return null;
-  return `${SHORT_MONTH_NAMES[parts.month - 1]} ${parts.day}, ${parts.year}`;
+  const shortMonths = getMessages(locale).ui.datePicker.shortMonths;
+  return `${shortMonths[SHORT_MONTH_KEYS[parts.month - 1]]} ${parts.day}, ${parts.year}`;
 }
 
 function isOutOfBounds(iso: string, min?: string, max?: string): boolean {
@@ -162,7 +167,7 @@ export function DatePicker({
   label,
   value,
   onChange,
-  placeholder = 'Select date',
+  placeholder,
   min,
   max,
   disabled = false,
@@ -171,6 +176,7 @@ export function DatePicker({
   className,
   'aria-label': ariaLabel,
 }: DatePickerProps) {
+  const { locale, t, messages } = useI18n();
   const popoverId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -181,7 +187,12 @@ export function DatePicker({
   const [viewMonth, setViewMonth] = useState(initialParts.month);
 
   const today = useMemo(() => getTodayUtcParts(), []);
-  const formattedValue = useMemo(() => formatDatePickerDisplay(value), [value]);
+  const formattedValue = useMemo(
+    () => formatDatePickerDisplay(value, locale),
+    [value, locale],
+  );
+  const resolvedPlaceholder =
+    placeholder ?? t('ui.datePicker.selectDatePlaceholder');
   const todayDisabled = isOutOfBounds(today.iso, min, max);
 
   const cells = useMemo(
@@ -318,7 +329,7 @@ export function DatePicker({
               : 'font-light text-slate-500 dark:text-slate-400',
           )}
         >
-          {formattedValue ?? placeholder}
+          {formattedValue ?? resolvedPlaceholder}
         </span>
         <CalendarDaysIcon className="h-4 w-4 text-text-muted" />
       </button>
@@ -338,14 +349,18 @@ export function DatePicker({
           id={popoverId}
           role="dialog"
           aria-modal="false"
-          aria-label={label ? `${label} calendar` : 'Choose date'}
+          aria-label={
+            label
+              ? t('ui.datePicker.calendarWithLabelAria', { label })
+              : t('ui.datePicker.chooseDateAria')
+          }
           className="absolute left-0 top-full z-50 mt-2 w-72 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl dark:border-slate-800 dark:bg-slate-900"
         >
           {/* Month / Year Header */}
           <div className="mb-3 flex items-center justify-between gap-2">
             <button
               type="button"
-              aria-label="Previous month"
+              aria-label={t('ui.datePicker.previousMonthAria')}
               onClick={handlePrevMonth}
               className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
             >
@@ -353,12 +368,12 @@ export function DatePicker({
             </button>
 
             <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {MONTH_NAMES[viewMonth - 1]} {viewYear}
+              {messages.ui.datePicker.months[MONTH_KEYS[viewMonth - 1]]} {viewYear}
             </span>
 
             <button
               type="button"
-              aria-label="Next month"
+              aria-label={t('ui.datePicker.nextMonthAria')}
               onClick={handleNextMonth}
               className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
             >
@@ -371,9 +386,9 @@ export function DatePicker({
             aria-hidden="true"
             className="mb-1.5 grid grid-cols-7 text-center text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500"
           >
-            {WEEKDAY_LABELS.map((wd) => (
+            {WEEKDAY_KEYS.map((wd) => (
               <span key={wd} className="py-1">
-                {wd}
+                {messages.ui.datePicker.weekdays[wd]}
               </span>
             ))}
           </div>
@@ -414,7 +429,7 @@ export function DatePicker({
               onClick={handleSelectToday}
               className="inline-flex min-h-9 cursor-pointer items-center rounded-lg px-2.5 text-xs font-medium text-teal-700 transition-colors hover:bg-teal-50 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 disabled:cursor-not-allowed disabled:opacity-40 dark:text-teal-300 dark:hover:bg-teal-500/10"
             >
-              Today (UTC)
+              {t('ui.datePicker.todayUtc')}
             </button>
             {clearable && (
               <button
@@ -423,7 +438,7 @@ export function DatePicker({
                 onClick={handleClear}
                 className="inline-flex min-h-9 cursor-pointer items-center rounded-lg px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
               >
-                Clear
+                {t('ui.datePicker.clear')}
               </button>
             )}
           </div>

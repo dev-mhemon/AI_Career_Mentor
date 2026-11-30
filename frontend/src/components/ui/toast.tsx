@@ -5,6 +5,7 @@ import { Alert, type AlertProps, type AlertVariant } from './alert';
 import { cn } from './cn';
 import { IconButton } from './icon-button';
 import { CloseIcon } from './icons';
+import { useI18n } from '@/lib/i18n';
 
 export type ToastPosition = 'bottom-right' | 'top-right' | 'top-center';
 
@@ -52,6 +53,7 @@ export const Toast = memo(function Toast({
   ariaLive,
   ...alert
 }: ToastProps) {
+  const { t } = useI18n();
   const variant: AlertVariant = alert.variant ?? 'info';
   const sticky = variant === 'error_retryable';
   const hasDismiss = Boolean(onDismiss);
@@ -120,7 +122,7 @@ export const Toast = memo(function Toast({
         />
         {onDismiss && (
           <IconButton
-            aria-label="Dismiss notification"
+            aria-label={t('ui.toast.dismissAria')}
             size="compact"
             onClick={onDismiss}
             className="absolute top-2 right-2 rounded-md p-1"

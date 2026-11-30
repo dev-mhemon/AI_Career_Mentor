@@ -1,6 +1,7 @@
 'use client';
 
 import { cn } from './cn';
+import { useI18n } from '@/lib/i18n';
 
 export type StepperStepStatus = 'completed' | 'current' | 'upcoming';
 
@@ -44,7 +45,7 @@ export function Stepper({
   percentComplete,
   onStepClick,
   disabled = false,
-  ariaLabel = 'Steps',
+  ariaLabel,
   progressAriaLabel,
   progressValueNow,
   progressValueMin = 0,
@@ -52,6 +53,8 @@ export function Stepper({
   progressValueText,
   className,
 }: StepperProps) {
+  const { t } = useI18n();
+  const resolvedAriaLabel = ariaLabel ?? t('ui.stepper.stepsAria');
   const isInteractive = typeof onStepClick === 'function';
   const boundedPercent = Math.max(0, Math.min(100, percentComplete));
   const clampedPercent = Math.round(boundedPercent);
@@ -65,7 +68,7 @@ export function Stepper({
   const stepList = (
     <ol
       role="list"
-      aria-label={!isInteractive ? ariaLabel : undefined}
+      aria-label={!isInteractive ? resolvedAriaLabel : undefined}
       className="relative flex items-start justify-between"
     >
       {steps.map((step, index) => {
@@ -104,9 +107,9 @@ export function Stepper({
           const isButtonDisabled = isLocked || (disabled && !isCurrent);
           const canNavigate = isUnlocked && !isCurrent && !disabled;
           const buttonAriaLabel = isCompleted
-            ? `${step.label} (completed)`
+            ? t('ui.stepper.completedSuffix', { label: step.label })
             : isCurrent
-              ? `${step.label} (current step)`
+              ? t('ui.stepper.currentStepSuffix', { label: step.label })
               : step.label;
 
           return (
@@ -152,7 +155,9 @@ export function Stepper({
                 >
                   {step.label}
                 </span>
-                {isCompleted && <span className="sr-only">(completed)</span>}
+                {isCompleted && (
+                  <span className="sr-only">{t('ui.stepper.completedSr')}</span>
+                )}
               </button>
             </li>
           );
@@ -176,7 +181,9 @@ export function Stepper({
             >
               {step.label}
             </span>
-            {isCompleted && <span className="sr-only">(completed)</span>}
+            {isCompleted && (
+              <span className="sr-only">{t('ui.stepper.completedSr')}</span>
+            )}
           </li>
         );
       })}
@@ -208,12 +215,12 @@ export function Stepper({
           </span>
         </div>
         <span className="inline-flex items-center rounded-full border border-teal-500/30 bg-teal-500/10 px-2.5 py-0.5 font-mono text-caption font-semibold tabular-nums text-teal-700 dark:text-teal-300">
-          {clampedPercent}% Complete
+          {t('ui.stepper.percentComplete', { percent: clampedPercent })}
         </span>
       </div>
 
       {isInteractive ? (
-        <nav aria-label={ariaLabel}>{stepList}</nav>
+        <nav aria-label={resolvedAriaLabel}>{stepList}</nav>
       ) : (
         stepList
       )}

@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { screen } from "@testing-library/react";
+import { renderWithLocale, withLocale } from "@/lib/i18n/test-utils";
 import PrivacyPolicyPage, { metadata } from "./page";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    refresh: vi.fn(),
+  }),
+}));
 
 describe("PrivacyPolicyPage", () => {
   it("exports clear page metadata for search engines and OAuth crawlers", () => {
@@ -9,8 +16,11 @@ describe("PrivacyPolicyPage", () => {
     expect(metadata.description).toMatch(/AI Career Mentor/i);
   });
 
-  it("renders all required Meta/Facebook OAuth compliance and data deletion sections", () => {
-    render(<PrivacyPolicyPage />);
+  it("renders all required Meta/Facebook OAuth compliance and data deletion sections in English", async () => {
+    await withLocale("en", async () => {
+      const element = await PrivacyPolicyPage();
+      renderWithLocale(element, { locale: "en" });
+    });
 
     expect(
       screen.getByRole("heading", { level: 1, name: "Privacy Policy" }),
@@ -41,5 +51,24 @@ describe("PrivacyPolicyPage", () => {
       .getAllByRole("link")
       .filter((el) => el.getAttribute("href") === "/");
     expect(homeLinks.length).toBeGreaterThan(0);
+  });
+
+  it("renders natural Bangla compliance copy, #data-deletion anchor, and LanguageSwitcher in bn locale", async () => {
+    await withLocale("bn", async () => {
+      const element = await PrivacyPolicyPage();
+      renderWithLocale(element, { locale: "bn" });
+    });
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: "গোপনীয়তা নীতি" }),
+    ).toBeInTheDocument();
+
+    const deletionSection = document.getElementById("data-deletion");
+    expect(deletionSection).toBeInTheDocument();
+    expect(deletionSection?.textContent).toContain("তথ্য সংরক্ষণ ও ব্যবহারকারীর তথ্য মুছে ফেলা");
+
+    expect(
+      screen.getByRole("group", { name: "ভাষা নির্বাচন" }),
+    ).toBeInTheDocument();
   });
 });

@@ -1,7 +1,9 @@
 import Link from "next/link";
 import type { SVGProps } from "react";
 import { CheckCircleIcon, CheckIcon } from "@/components/ui/icons";
+import { LanguageSwitcher } from "@/components/ui/language-switcher";
 import { hasAuthenticatedAppSession } from "@/lib/auth/user";
+import { getServerTranslations } from "@/lib/i18n/server";
 
 type IconProps = SVGProps<SVGSVGElement>;
 
@@ -96,215 +98,228 @@ function FlameStreakIcon(props: IconProps) {
   );
 }
 
-const navLinks = [
-  { href: "#features", label: "Features" },
-  { href: "#preview", label: "Interactive Preview" },
-  { href: "#how-it-works", label: "How It Works" },
-  { href: "#tracks", label: "Career Tracks" },
-];
-
-const heroMetrics = [
-  { label: "5-Tier Gap Analysis", detail: "Existing to Missing" },
-  { label: "Sequential Day 1..N", detail: "Zero Missed-Day Skips" },
-  { label: "4 Verified States", detail: "Not Started to Proficient" },
-];
-
-const roadmapMilestones = [
-  {
-    status: "COMPLETED",
-    title: "Testing Fundamentals & HTTP APIs",
-    percent: 100,
-    badgeClass:
-      "border-learning-proficient-border bg-learning-proficient-background text-learning-proficient-text",
-    dotClass: "bg-learning-proficient-dot",
-    barClass: "bg-learning-proficient-dot",
-    stateLabel: "Proficient",
-    tasks: [
-      { label: "REST contract & status code assertions", done: true },
-      { label: "Quiz: 20 MCQs + 6 Free-Response (Good)", done: true },
-    ],
-  },
-  {
-    status: "IN PROGRESS",
-    title: "Playwright & CI Pipeline Automation — 65%",
-    percent: 65,
-    badgeClass:
-      "border-learning-practicing-border bg-learning-practicing-background text-learning-practicing-text",
-    dotClass: "bg-learning-practicing-dot",
-    barClass: "bg-primary-500",
-    stateLabel: "Practicing",
-    tasks: [
-      { label: "Page Object isolation & deterministic fixtures", done: true },
-      { label: "GitHub Actions headless matrix & retry triage", done: false },
-    ],
-  },
-  {
-    status: "UPCOMING",
-    title: "Multi-Tenant System Test Strategy",
-    percent: 0,
-    badgeClass:
-      "border-learning-not-started-border bg-learning-not-started-background text-learning-not-started-text",
-    dotClass: "bg-learning-not-started-dot",
-    barClass: "bg-learning-not-started-dot",
-    stateLabel: "Not Started",
-    tasks: [
-      { label: "Tenant isolation & RLS boundary checks", done: false },
-      { label: "Auth lockout & rate-limit regression suite", done: false },
-    ],
-  },
-];
-
-const skillComparisonRows = [
-  {
-    skill: "System Design",
-    baseline: 32,
-    target: 78,
-    gap: "Missing",
-    gapClass:
-      "border-gap-missing-border bg-gap-missing-background text-gap-missing-text",
-  },
-  {
-    skill: "Testing & QA",
-    baseline: 68,
-    target: 86,
-    gap: "Strengthen",
-    gapClass:
-      "border-gap-strengthen-border bg-gap-strengthen-background text-gap-strengthen-text",
-  },
-  {
-    skill: "TypeScript",
-    baseline: 82,
-    target: 80,
-    gap: "Existing",
-    gapClass:
-      "border-gap-existing-border bg-gap-existing-background text-gap-existing-text",
-  },
-];
-
-const scheduleSlots = [
-  {
-    slot: "45m",
-    title: "Concept Study & Official Docs",
-    meta: "Day 18 · Focus Topic",
-  },
-  {
-    slot: "45m",
-    title: "20 MCQs + Short Free-Response",
-    meta: "Basic / Application / Analysis",
-  },
-  {
-    slot: "30m",
-    title: "AI Practice Review & Mentor Q&A",
-    meta: "Rubric Feedback & Retry",
-  },
-];
-
-const masteryLadder = [
-  {
-    state: "Not Started",
-    note: "Beginner None or unstarted topic",
-    pillClass:
-      "border-learning-not-started-border bg-learning-not-started-background text-learning-not-started-text",
-    dotClass: "bg-learning-not-started-dot",
-  },
-  {
-    state: "Learning",
-    note: "Self-reported context or active study",
-    pillClass:
-      "border-learning-learning-border bg-learning-learning-background text-learning-learning-text",
-    dotClass: "bg-learning-learning-dot",
-  },
-  {
-    state: "Practicing",
-    note: "Quiz submissions & rubric attempts",
-    pillClass:
-      "border-learning-practicing-border bg-learning-practicing-background text-learning-practicing-text",
-    dotClass: "bg-learning-practicing-dot",
-  },
-  {
-    state: "Proficient",
-    note: "Repeated strong evidence at target level",
-    pillClass:
-      "border-learning-proficient-border bg-learning-proficient-background text-learning-proficient-text",
-    dotClass: "bg-learning-proficient-dot",
-  },
-];
-
-const pipelineStages = [
-  {
-    step: "01",
-    title: "Baseline Calibration",
-    description:
-      'Set your current role, experience level, IANA timezone, daily study hours, and existing skills—or select explicit "None" if starting from zero.',
-    deliverable: "Timezone + Hours + Skill Profile",
-  },
-  {
-    step: "02",
-    title: "Gap Analysis & Architecture",
-    description:
-      "Describe any tech goal in English or বাংলা. Resolve ambiguity in ≤2 AI clarification rounds, confirm Junior/Mid/Senior level, and Lock your phased roadmap.",
-    deliverable: "Locked DAG Roadmap (Core / Supporting)",
-  },
-  {
-    step: "03",
-    title: "Daily Paced Execution",
-    description:
-      "Follow sequential Day 1..N units on Today. Missed calendar days never skip content—complete study notes, sources, 20 MCQs, and short free-response prompts.",
-    deliverable: "Sequential Daily Study & Quiz Log",
-  },
-  {
-    step: "04",
-    title: "Progress Verification",
-    description:
-      "Inspect rubric-based AI Practice Review feedback, track explainable skill-state shifts, reuse shared skills across ≤3 roadmaps, or evolve via diff-reviewed Merge + Undo.",
-    deliverable: "Explainable Evidence & Merge History",
-  },
-];
-
-const careerTracks = [
-  "Software QA & SDET",
-  "Frontend Development",
-  "Backend Development",
-  "Full-Stack Engineering",
-  "DevOps & SRE",
-  "Cloud Engineering",
-  "Cybersecurity",
-  "Mobile Development",
-  "Data Engineering",
-  "AI / LLM Engineering",
-];
-
-const personaHighlights = [
-  {
-    title: "Complete Beginners & Students",
-    detail: 'Explicit "None" skill toggle, Core-first ordering, zero fake prerequisites.',
-  },
-  {
-    title: "Career Switchers & Self-Taught",
-    detail: "Transferable & Refresh gap tags turn scattered learning into one sequence.",
-  },
-  {
-    title: "Advancing Mid & Senior Engineers",
-    detail: "Up to 3 active roadmaps with Shared Skill carryover and Merge level upgrades.",
-  },
-];
-
-const ctaHighlights = [
-  "Instant Email & +880 Phone OTP",
-  "Personalized Daily Study Slots",
-  "Honest Readiness Scoring",
-];
-
-const ctaAuthChannels = ["Email", "🇧🇩 +880 Phone", "Google", "Facebook"];
-
 /**
  * Landing page — public flagship SaaS showcase for AI Career Mentor.
  * Grounded in PRD v1.4.1 & UI/UX Specification v2.0.2 (Screen 01).
  */
 export default async function LandingPage() {
-  const isAuthenticated = await hasAuthenticatedAppSession();
+  const [isAuthenticated, { t }] = await Promise.all([
+    hasAuthenticatedAppSession(),
+    getServerTranslations(),
+  ]);
   const signInHref = isAuthenticated ? "/dashboard" : "/login";
   const getStartedHref = isAuthenticated ? "/dashboard" : "/register";
+
+  const navLinks = [
+    { href: "#features", label: t("landing.nav.features") },
+    { href: "#preview", label: t("landing.nav.preview") },
+    { href: "#how-it-works", label: t("landing.nav.howItWorks") },
+    { href: "#tracks", label: t("landing.nav.tracks") },
+  ];
+
+  const heroMetrics = [
+    {
+      label: t("landing.hero.metric1Label"),
+      detail: t("landing.hero.metric1Detail"),
+    },
+    {
+      label: t("landing.hero.metric2Label"),
+      detail: t("landing.hero.metric2Detail"),
+    },
+    {
+      label: t("landing.hero.metric3Label"),
+      detail: t("landing.hero.metric3Detail"),
+    },
+  ];
+
+  const roadmapMilestones = [
+    {
+      status: t("landing.preview.milestone1Status"),
+      title: t("landing.preview.milestone1Title"),
+      percent: 100,
+      badgeClass:
+        "border-learning-proficient-border bg-learning-proficient-background text-learning-proficient-text",
+      dotClass: "bg-learning-proficient-dot",
+      barClass: "bg-learning-proficient-dot",
+      stateLabel: t("landing.preview.milestone1State"),
+      tasks: [
+        { label: t("landing.preview.milestone1Task1"), done: true },
+        { label: t("landing.preview.milestone1Task2"), done: true },
+      ],
+    },
+    {
+      status: t("landing.preview.milestone2Status"),
+      title: t("landing.preview.milestone2Title"),
+      percent: 65,
+      badgeClass:
+        "border-learning-practicing-border bg-learning-practicing-background text-learning-practicing-text",
+      dotClass: "bg-learning-practicing-dot",
+      barClass: "bg-primary-500",
+      stateLabel: t("landing.preview.milestone2State"),
+      tasks: [
+        { label: t("landing.preview.milestone2Task1"), done: true },
+        { label: t("landing.preview.milestone2Task2"), done: false },
+      ],
+    },
+    {
+      status: t("landing.preview.milestone3Status"),
+      title: t("landing.preview.milestone3Title"),
+      percent: 0,
+      badgeClass:
+        "border-learning-not-started-border bg-learning-not-started-background text-learning-not-started-text",
+      dotClass: "bg-learning-not-started-dot",
+      barClass: "bg-learning-not-started-dot",
+      stateLabel: t("landing.preview.milestone3State"),
+      tasks: [
+        { label: t("landing.preview.milestone3Task1"), done: false },
+        { label: t("landing.preview.milestone3Task2"), done: false },
+      ],
+    },
+  ];
+
+  const skillComparisonRows = [
+    {
+      skill: "System Design",
+      baseline: 32,
+      target: 78,
+      gap: t("landing.preview.gapMissing"),
+      gapClass:
+        "border-gap-missing-border bg-gap-missing-background text-gap-missing-text",
+    },
+    {
+      skill: "Testing & QA",
+      baseline: 68,
+      target: 86,
+      gap: t("landing.preview.gapStrengthen"),
+      gapClass:
+        "border-gap-strengthen-border bg-gap-strengthen-background text-gap-strengthen-text",
+    },
+    {
+      skill: "TypeScript",
+      baseline: 82,
+      target: 80,
+      gap: t("landing.preview.gapExisting"),
+      gapClass:
+        "border-gap-existing-border bg-gap-existing-background text-gap-existing-text",
+    },
+  ];
+
+  const scheduleSlots = [
+    {
+      slot: t("landing.features.slot1Time"),
+      title: t("landing.features.slot1Title"),
+      meta: t("landing.features.slot1Meta"),
+    },
+    {
+      slot: t("landing.features.slot2Time"),
+      title: t("landing.features.slot2Title"),
+      meta: t("landing.features.slot2Meta"),
+    },
+    {
+      slot: t("landing.features.slot3Time"),
+      title: t("landing.features.slot3Title"),
+      meta: t("landing.features.slot3Meta"),
+    },
+  ];
+
+  const masteryLadder = [
+    {
+      state: t("landing.features.ladder1State"),
+      note: t("landing.features.ladder1Note"),
+      pillClass:
+        "border-learning-not-started-border bg-learning-not-started-background text-learning-not-started-text",
+      dotClass: "bg-learning-not-started-dot",
+    },
+    {
+      state: t("landing.features.ladder2State"),
+      note: t("landing.features.ladder2Note"),
+      pillClass:
+        "border-learning-learning-border bg-learning-learning-background text-learning-learning-text",
+      dotClass: "bg-learning-learning-dot",
+    },
+    {
+      state: t("landing.features.ladder3State"),
+      note: t("landing.features.ladder3Note"),
+      pillClass:
+        "border-learning-practicing-border bg-learning-practicing-background text-learning-practicing-text",
+      dotClass: "bg-learning-practicing-dot",
+    },
+    {
+      state: t("landing.features.ladder4State"),
+      note: t("landing.features.ladder4Note"),
+      pillClass:
+        "border-learning-proficient-border bg-learning-proficient-background text-learning-proficient-text",
+      dotClass: "bg-learning-proficient-dot",
+    },
+  ];
+
+  const pipelineStages = [
+    {
+      step: "01",
+      title: t("landing.pipeline.stage1Title"),
+      description: t("landing.pipeline.stage1Desc"),
+      deliverable: t("landing.pipeline.stage1Deliverable"),
+    },
+    {
+      step: "02",
+      title: t("landing.pipeline.stage2Title"),
+      description: t("landing.pipeline.stage2Desc"),
+      deliverable: t("landing.pipeline.stage2Deliverable"),
+    },
+    {
+      step: "03",
+      title: t("landing.pipeline.stage3Title"),
+      description: t("landing.pipeline.stage3Desc"),
+      deliverable: t("landing.pipeline.stage3Deliverable"),
+    },
+    {
+      step: "04",
+      title: t("landing.pipeline.stage4Title"),
+      description: t("landing.pipeline.stage4Desc"),
+      deliverable: t("landing.pipeline.stage4Deliverable"),
+    },
+  ];
+
+  const careerTracks = [
+    t("landing.tracks.trackList.sqa"),
+    t("landing.tracks.trackList.frontend"),
+    t("landing.tracks.trackList.backend"),
+    t("landing.tracks.trackList.fullstack"),
+    t("landing.tracks.trackList.devops"),
+    t("landing.tracks.trackList.cloud"),
+    t("landing.tracks.trackList.cybersecurity"),
+    t("landing.tracks.trackList.mobile"),
+    t("landing.tracks.trackList.data"),
+    t("landing.tracks.trackList.ai"),
+  ];
+
+  const personaHighlights = [
+    {
+      title: t("landing.tracks.persona1Title"),
+      detail: t("landing.tracks.persona1Detail"),
+    },
+    {
+      title: t("landing.tracks.persona2Title"),
+      detail: t("landing.tracks.persona2Detail"),
+    },
+    {
+      title: t("landing.tracks.persona3Title"),
+      detail: t("landing.tracks.persona3Detail"),
+    },
+  ];
+
+  const ctaHighlights = [
+    t("landing.cta.highlight1"),
+    t("landing.cta.highlight2"),
+    t("landing.cta.highlight3"),
+  ];
+
+  const ctaAuthChannels = [
+    t("landing.cta.channelEmail"),
+    t("landing.cta.channelPhone"),
+    "Google",
+    "Facebook",
+  ];
 
   return (
     <div className="flex flex-1 flex-col bg-surface-canvas text-text-primary">
@@ -321,11 +336,11 @@ export default async function LandingPage() {
             >
               <BrandGeometricMark width={19} height={19} />
             </span>
-            <span>AI Career Mentor</span>
+            <span>{t("common.brandName")}</span>
           </Link>
 
           <nav
-            aria-label="Primary navigation"
+            aria-label={t("landing.nav.primaryAria")}
             className="hidden items-center gap-1 rounded-full border border-border-default/80 bg-surface-default/85 p-1 shadow-xs backdrop-blur-sm md:inline-flex"
           >
             {navLinks.map((item) => (
@@ -340,17 +355,18 @@ export default async function LandingPage() {
           </nav>
 
           <div className="flex items-center gap-2">
+            <LanguageSwitcher />
             <Link
               href={signInHref}
               className="inline-flex min-h-11 items-center justify-center rounded-md px-3.5 text-label font-medium text-text-secondary transition-colors duration-(--duration-fast) ease-standard hover:bg-action-ghost-background-hover hover:text-text-primary"
             >
-              Sign In
+              {t("landing.nav.signIn")}
             </Link>
             <Link
               href={getStartedHref}
               className="inline-flex min-h-11 items-center justify-center rounded-md bg-action-primary-background px-4 text-label font-semibold text-action-primary-foreground shadow-[0_0_24px_-4px_color-mix(in_oklab,var(--color-primary-500)_55%,transparent)] transition-all duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active"
             >
-              Get Started Free
+              {t("landing.nav.getStartedFree")}
             </Link>
           </div>
         </div>
@@ -363,40 +379,34 @@ export default async function LandingPage() {
       >
         {/* 2. Atmospheric Hero Section + Live 3-Panel Product Showcase */}
         <section className="relative overflow-hidden border-b border-border-subtle">
-          {/* Fine Architectural Grid with Bottom Fade Mask */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,var(--border-subtle)_1px,transparent_1px),linear-gradient(to_bottom,var(--border-subtle)_1px,transparent_1px)] bg-[size:44px_44px] [mask-image:radial-gradient(ellipse_90%_72%_at_50%_0%,#000_52%,transparent_100%)]"
           />
-          {/* Teal-Indigo Atmospheric Radial Glow */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_70%_50%_at_50%_-8%,color-mix(in_oklab,var(--color-primary-500)_18%,transparent),transparent_70%),radial-gradient(ellipse_48%_42%_at_82%_14%,color-mix(in_oklab,var(--color-accent-500)_15%,transparent),transparent_70%)]"
           />
 
           <div className="relative mx-auto w-full max-w-6xl px-4 pb-16 pt-12 sm:px-6 sm:pb-24 sm:pt-16 lg:px-8">
-            {/* Hero Editorial Header */}
             <div className="mx-auto flex max-w-3xl flex-col items-center text-center">
               <div className="inline-flex items-center gap-2.5 rounded-full border border-ai-border bg-ai-surface/90 px-4 py-1.5 text-caption font-medium text-ai-text shadow-xs backdrop-blur-sm">
                 <span className="relative flex h-2 w-2" aria-hidden="true">
                   <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary-500 opacity-75 motion-reduce:animate-none" />
                   <span className="relative inline-flex h-2 w-2 rounded-full bg-primary-500" />
                 </span>
-                <span>AI-Powered Career Intelligence &amp; Adaptive Roadmaps</span>
+                <span>{t("landing.hero.badge")}</span>
               </div>
 
               <h1 className="mt-6 text-display text-text-primary sm:text-display-lg">
-                Architect Your Tech Career on{" "}
+                {t("landing.hero.titlePrefix")}{" "}
                 <span className="bg-gradient-to-r from-text-brand to-ai-text bg-clip-text text-transparent">
-                  Verified Skill Evidence
+                  {t("landing.hero.titleHighlight")}
                 </span>
               </h1>
 
               <p className="mt-5 max-w-2xl text-body-lg text-text-secondary">
-                Diagnose existing, transferable, and missing skills across any
-                technology goal. Lock a phased Junior, Mid, or Senior roadmap,
-                execute timezone-calibrated daily plans, and track honest
-                learning states from beginner to proficient.
+                {t("landing.hero.description")}
               </p>
 
               <div className="mt-8 flex w-full flex-col items-stretch justify-center gap-3 sm:w-auto sm:flex-row sm:items-center">
@@ -404,19 +414,19 @@ export default async function LandingPage() {
                   href={getStartedHref}
                   className="inline-flex min-h-12 items-center justify-center gap-2 rounded-md bg-action-primary-background px-6 text-label-lg font-semibold text-action-primary-foreground shadow-[0_8px_28px_-6px_color-mix(in_oklab,var(--color-primary-500)_55%,transparent)] transition-all duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active"
                 >
-                  <span>Start Your Career Roadmap</span>
+                  <span>{t("landing.hero.primaryCta")}</span>
                   <ArrowRightIcon />
                 </Link>
                 <Link
                   href={signInHref}
                   className="inline-flex min-h-12 items-center justify-center rounded-md border border-action-secondary-border bg-action-secondary-background/90 px-6 text-label-lg font-medium text-action-secondary-foreground backdrop-blur-sm transition-colors duration-(--duration-fast) ease-standard hover:border-action-secondary-border-hover hover:bg-action-secondary-background-hover active:bg-action-secondary-background-active"
                 >
-                  Sign In to Workspace
+                  {t("landing.hero.secondaryCta")}
                 </Link>
               </div>
 
               <ul
-                aria-label="Platform highlights"
+                aria-label={t("landing.hero.highlightsAria")}
                 className="mt-7 flex flex-wrap items-center justify-center gap-2.5"
               >
                 {heroMetrics.map((chip) => (
@@ -441,7 +451,6 @@ export default async function LandingPage() {
             {/* Live Multi-Panel App Window Mockup (#preview) */}
             <div id="preview" className="scroll-mt-24 mt-12 sm:mt-14">
               <div className="rounded-2xl border border-border-subtle bg-surface-raised/90 shadow-2xl overflow-hidden backdrop-blur-md">
-                {/* Window Chrome */}
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle bg-surface-subtle/90 px-4 py-3">
                   <div className="flex items-center gap-2" aria-hidden="true">
                     <span className="h-3 w-3 rounded-full bg-danger-400/80" />
@@ -456,11 +465,11 @@ export default async function LandingPage() {
 
                   <div className="flex items-center gap-2">
                     <span className="inline-flex items-center rounded-full border border-priority-core-border bg-priority-core-background px-2.5 py-0.5 text-caption font-medium text-priority-core-text">
-                      Mid Level
+                      {t("landing.preview.midLevelBadge")}
                     </span>
                     <span className="inline-flex items-center gap-1 rounded-full border border-feedback-success-border bg-feedback-success-background px-2.5 py-0.5 text-caption font-medium text-feedback-success-text">
                       <CheckIcon width={12} height={12} />
-                      Locked v2
+                      {t("landing.preview.lockedBadge")}
                     </span>
                   </div>
                 </div>
@@ -469,18 +478,18 @@ export default async function LandingPage() {
                 <div className="grid grid-cols-1 divide-y divide-border-subtle lg:grid-cols-12 lg:divide-x lg:divide-y-0">
                   {/* Left Sidebar */}
                   <aside
-                    aria-label="Active career goal summary"
+                    aria-label={t("landing.preview.goalSummaryAria")}
                     className="flex flex-col justify-between gap-5 bg-surface-subtle/55 p-5 lg:col-span-3"
                   >
                     <div>
                       <span className="text-overline uppercase text-text-brand">
-                        Focus Roadmap
+                        {t("landing.preview.focusRoadmapOverline")}
                       </span>
                       <h2 className="mt-1.5 text-heading-sm text-text-primary">
-                        Software QA &amp; Automation Engineer
+                        {t("landing.preview.focusRoadmapTitle")}
                       </h2>
                       <p className="mt-1 text-caption text-text-secondary">
-                        1 of 3 active roadmaps · Shared skills synced
+                        {t("landing.preview.focusRoadmapMeta")}
                       </p>
 
                       {/* Progress Ring & Bar (74% Core Progress — PRD §36 compliant, zero Job Ready claims) */}
@@ -518,16 +527,16 @@ export default async function LandingPage() {
                           </div>
                           <div>
                             <p className="text-label font-semibold text-text-primary">
-                              Core Progress
+                              {t("landing.preview.coreProgressTitle")}
                             </p>
                             <p className="text-caption text-text-secondary">
-                              74% Practicing+ across Mid-level competencies
+                              {t("landing.preview.coreProgressDetail")}
                             </p>
                           </div>
                         </div>
                         <div
                           role="progressbar"
-                          aria-label="Core skill progress"
+                          aria-label={t("landing.preview.coreProgressAria")}
                           aria-valuenow={74}
                           aria-valuemin={0}
                           aria-valuemax={100}
@@ -542,18 +551,18 @@ export default async function LandingPage() {
                       <div className="flex items-center justify-between rounded-lg border border-border-subtle bg-surface-raised px-3 py-2">
                         <span className="inline-flex items-center gap-1.5 font-medium text-text-primary">
                           <FlameStreakIcon className="text-warning-500" />
-                          Weekly Streak
+                          {t("landing.preview.weeklyStreakLabel")}
                         </span>
                         <span className="font-mono font-semibold text-text-brand">
-                          5/5 days
+                          {t("landing.preview.weeklyStreakValue")}
                         </span>
                       </div>
                       <div className="flex items-center justify-between rounded-lg border border-border-subtle bg-surface-raised px-3 py-2">
                         <span className="font-medium text-text-primary">
-                          Schedule
+                          {t("landing.preview.scheduleLabel")}
                         </span>
                         <span className="font-mono text-text-secondary">
-                          Asia/Dhaka • 2h/day
+                          {t("landing.preview.scheduleValue")}
                         </span>
                       </div>
                     </div>
@@ -564,14 +573,14 @@ export default async function LandingPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <span className="text-overline uppercase text-text-secondary">
-                          Roadmap Canvas · Sequential Day 18
+                          {t("landing.preview.canvasOverline")}
                         </span>
                         <h3 className="text-heading-sm text-text-primary">
-                          Milestone Execution Path
+                          {t("landing.preview.canvasTitle")}
                         </h3>
                       </div>
                       <span className="rounded-md border border-border-subtle bg-surface-subtle px-2.5 py-1 font-mono text-caption text-text-secondary">
-                        Core &amp; Supporting DAG
+                        {t("landing.preview.canvasDagBadge")}
                       </span>
                     </div>
 
@@ -591,7 +600,9 @@ export default async function LandingPage() {
                               {milestone.status}
                             </span>
                             <span className="text-caption font-medium text-text-secondary">
-                              State: {milestone.stateLabel}
+                              {t("landing.preview.statePrefix", {
+                                state: milestone.stateLabel,
+                              })}
                             </span>
                           </div>
 
@@ -601,7 +612,9 @@ export default async function LandingPage() {
 
                           <div
                             role="progressbar"
-                            aria-label={`${milestone.title} completion`}
+                            aria-label={t("landing.preview.completionAria", {
+                              title: milestone.title,
+                            })}
                             aria-valuenow={milestone.percent}
                             aria-valuemin={0}
                             aria-valuemax={100}
@@ -632,7 +645,9 @@ export default async function LandingPage() {
                                   )}
                                 </span>
                                 <span className="sr-only">
-                                  {task.done ? "Completed: " : "Not completed: "}
+                                  {task.done
+                                    ? t("landing.preview.taskCompletedSr")
+                                    : t("landing.preview.taskNotCompletedSr")}
                                 </span>
                                 <span>{task.label}</span>
                               </li>
@@ -645,7 +660,7 @@ export default async function LandingPage() {
 
                   {/* Right AI Mentor Insight Panel */}
                   <aside
-                    aria-label="AI Mentor diagnostic panel"
+                    aria-label={t("landing.preview.mentorPanelAria")}
                     className="flex flex-col justify-between gap-4 bg-ai-surface/55 p-5 lg:col-span-3"
                   >
                     <div>
@@ -656,16 +671,16 @@ export default async function LandingPage() {
                             height={14}
                             className="text-ai-icon"
                           />
-                          AI Mentor Insight
+                          {t("landing.preview.mentorInsightOverline")}
                         </span>
                         <span className="rounded border border-ai-border bg-surface-raised px-2 py-0.5 text-caption font-medium text-ai-text">
-                          EN / বাংলা
+                          {t("landing.preview.mentorLangBadge")}
                         </span>
                       </div>
 
                       <div className="mt-3.5 rounded-xl border border-ai-border bg-surface-raised p-3.5 shadow-xs">
                         <p className="text-caption font-semibold text-text-primary">
-                          Skill-Gap Diagnostic
+                          {t("landing.preview.diagnosticTitle")}
                         </p>
                         <ul className="mt-2 flex flex-col gap-2 text-caption">
                           <li className="flex items-center justify-between gap-2">
@@ -673,7 +688,7 @@ export default async function LandingPage() {
                               HTTP Assertions
                             </span>
                             <span className="rounded-full border border-gap-existing-border bg-gap-existing-background px-2 py-0.5 font-medium text-gap-existing-text">
-                              Existing
+                              {t("landing.preview.gapExisting")}
                             </span>
                           </li>
                           <li className="flex items-center justify-between gap-2">
@@ -681,7 +696,7 @@ export default async function LandingPage() {
                               CI Matrix Retries
                             </span>
                             <span className="rounded-full border border-gap-strengthen-border bg-gap-strengthen-background px-2 py-0.5 font-medium text-gap-strengthen-text">
-                              Strengthen
+                              {t("landing.preview.gapStrengthen")}
                             </span>
                           </li>
                           <li className="flex items-center justify-between gap-2">
@@ -689,7 +704,7 @@ export default async function LandingPage() {
                               RLS Test Design
                             </span>
                             <span className="rounded-full border border-gap-missing-border bg-gap-missing-background px-2 py-0.5 font-medium text-gap-missing-text">
-                              Missing
+                              {t("landing.preview.gapMissing")}
                             </span>
                           </li>
                         </ul>
@@ -698,32 +713,30 @@ export default async function LandingPage() {
                       <div className="mt-3 rounded-xl border border-ai-border bg-surface-raised p-3.5 shadow-xs">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-caption font-semibold text-ai-text">
-                            Recommended Today
+                            {t("landing.preview.recommendedTodayLabel")}
                           </span>
                           <span className="font-mono text-caption font-semibold text-text-brand">
-                            45 min
+                            {t("landing.preview.recommendedTodayDuration")}
                           </span>
                         </div>
                         <p className="mt-1.5 text-label font-medium text-text-primary">
-                          Flaky CI Retry Isolation Lab
+                          {t("landing.preview.recommendedTodayTitle")}
                         </p>
                         <p className="mt-1 text-caption text-text-secondary">
-                          Review trace-artifact patterns, then complete 20 MCQs
-                          + 5 debugging free-response prompts.
+                          {t("landing.preview.recommendedTodayDesc")}
                         </p>
                       </div>
                     </div>
 
                     <div className="rounded-xl border border-ai-border bg-ai-surface p-3.5">
                       <p className="text-caption font-semibold text-ai-text">
-                        Mentor Note
+                        {t("landing.preview.mentorNoteLabel")}
                       </p>
                       <p
                         className="mt-1 text-caption leading-relaxed text-text-primary"
                         dir="auto"
                       >
-                        তোমার API contract testing ভিত্তি শক্ত—আজ CI retry
-                        isolation অনুশীলন করে উত্তরগুলো জমা দাও।
+                        {t("landing.preview.mentorNoteBody")}
                       </p>
                     </div>
                   </aside>
@@ -741,14 +754,13 @@ export default async function LandingPage() {
           <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8">
             <div className="max-w-2xl">
               <span className="text-overline uppercase text-text-brand">
-                Core Capabilities
+                {t("landing.features.overline")}
               </span>
               <h2 className="mt-2 text-heading-xl text-text-primary sm:text-display">
-                Precision Architecture for Real Technical Growth
+                {t("landing.features.heading")}
               </h2>
               <p className="mt-3 text-body-lg text-text-secondary">
-                Every workflow connects diagnostic skill gaps, timezone-aware
-                study slots, rubric-checked practice, and bilingual mentoring.
+                {t("landing.features.subheading")}
               </p>
             </div>
 
@@ -761,20 +773,18 @@ export default async function LandingPage() {
                       <ChartBarIcon />
                     </span>
                     <span className="rounded-full border border-border-subtle bg-surface-subtle px-3 py-1 text-caption font-medium text-text-secondary">
-                      Diagnostic Engine
+                      {t("landing.features.card1Badge")}
                     </span>
                   </div>
                   <h3 className="mt-4 text-heading-md text-text-primary">
-                    Honest Skill-Gap Diagnostics
+                    {t("landing.features.card1Title")}
                   </h3>
                   <p className="mt-2 text-body-sm leading-relaxed text-text-secondary">
-                    Maps your background against target role depth (Junior, Mid,
-                    Senior) across Existing, Transferable, Refresh, Strengthen,
-                    and Missing skills—supporting explicit{" "}
+                    {t("landing.features.card1DescPrefix")}{" "}
                     <span className="font-mono text-code text-text-primary">
                       None
                     </span>{" "}
-                    for complete beginners without creating fake baselines.
+                    {t("landing.features.card1DescSuffix")}
                   </p>
                 </div>
 
@@ -782,16 +792,16 @@ export default async function LandingPage() {
                 <div className="rounded-xl border border-border-subtle bg-surface-subtle p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
                     <span className="font-semibold text-text-primary">
-                      Current Baseline vs Target Role Requirement
+                      {t("landing.features.card1ChartTitle")}
                     </span>
                     <div className="flex items-center gap-3">
                       <span className="inline-flex items-center gap-1.5 text-text-secondary">
                         <span className="h-2 w-2 rounded-full bg-primary-500" />
-                        Baseline
+                        {t("landing.features.card1BaselineLegend")}
                       </span>
                       <span className="inline-flex items-center gap-1.5 text-text-secondary">
                         <span className="h-2 w-2 rounded-full bg-accent-500/70" />
-                        Target
+                        {t("landing.features.card1TargetLegend")}
                       </span>
                     </div>
                   </div>
@@ -838,19 +848,18 @@ export default async function LandingPage() {
                       <ClockIcon />
                     </span>
                     <span className="rounded-full border border-border-subtle bg-surface-subtle px-3 py-1 text-caption font-medium text-text-secondary">
-                      Daily Pacing
+                      {t("landing.features.card2Badge")}
                     </span>
                   </div>
                   <h3 className="mt-4 text-heading-md text-text-primary">
-                    Timezone &amp; Schedule Calibration
+                    {t("landing.features.card2Title")}
                   </h3>
                   <p className="mt-2 text-body-sm leading-relaxed text-text-secondary">
-                    Converts your locked roadmap into sequential{" "}
+                    {t("landing.features.card2DescPrefix")}{" "}
                     <span className="font-mono text-code text-text-primary">
                       Day 1..N
                     </span>{" "}
-                    units calibrated to your local timezone and daily hours.
-                    Missed calendar days never skip lessons or alter history.
+                    {t("landing.features.card2DescSuffix")}
                   </p>
                 </div>
 
@@ -861,7 +870,7 @@ export default async function LandingPage() {
                       Asia/Dhaka (UTC+6)
                     </span>
                     <span className="rounded-md border border-priority-core-border bg-priority-core-background px-2 py-0.5 font-mono font-semibold text-priority-core-text">
-                      120 mins/day
+                      {t("landing.features.card2DailyBadge")}
                     </span>
                   </div>
                   <ul className="mt-3 flex flex-col gap-2">
@@ -895,20 +904,18 @@ export default async function LandingPage() {
                       <CheckCircleIcon />
                     </span>
                     <span className="rounded-full border border-border-subtle bg-surface-subtle px-3 py-1 text-caption font-medium text-text-secondary">
-                      Zero Fake Inflation
+                      {t("landing.features.card3Badge")}
                     </span>
                   </div>
                   <h3 className="mt-4 text-heading-md text-text-primary">
-                    Evidence-Based Skill Progress
+                    {t("landing.features.card3Title")}
                   </h3>
                   <p className="mt-2 text-body-sm leading-relaxed text-text-secondary">
-                    Progression from beginner through{" "}
+                    {t("landing.features.card3DescPrefix")}{" "}
                     <span className="font-medium text-text-primary">
-                      Proficient
+                      {t("landing.features.card3DescHighlight")}
                     </span>{" "}
-                    is earned from 20-MCQ + free-response quizzes and rubric AI
-                    Practice Review—never single-threshold tricks or job
-                    guarantees.
+                    {t("landing.features.card3DescSuffix")}
                   </p>
                 </div>
 
@@ -945,21 +952,18 @@ export default async function LandingPage() {
                       <GlobeMessageIcon />
                     </span>
                     <span className="rounded-full border border-border-subtle bg-surface-subtle px-3 py-1 text-caption font-medium text-text-secondary">
-                      Global + Bangladesh Context
+                      {t("landing.features.card4Badge")}
                     </span>
                   </div>
                   <h3 className="mt-4 text-heading-md text-text-primary">
-                    Bilingual &amp; Regional Career Context
+                    {t("landing.features.card4Title")}
                   </h3>
                   <p className="mt-2 text-body-sm leading-relaxed text-text-secondary">
-                    Tailored guidance for both global remote engineering roles
-                    and Bangladesh technology teams. Enter goals, quiz answers,
-                    and AI Mentor questions naturally in English, বাংলা, or
-                    mixed language—with source-cited Daily Tech Updates and{" "}
+                    {t("landing.features.card4DescPrefix")}{" "}
                     <span className="font-mono text-code text-text-primary">
                       +880
                     </span>{" "}
-                    SMS OTP support.
+                    {t("landing.features.card4DescSuffix")}
                   </p>
                 </div>
 
@@ -974,7 +978,7 @@ export default async function LandingPage() {
                         বাংলা
                       </span>
                       <span className="rounded-full border border-ai-border bg-ai-surface px-2.5 py-0.5 text-caption font-semibold text-ai-text">
-                        Bangla-English Mixed
+                        {t("landing.features.card4LangMixed")}
                       </span>
                     </div>
                     <p
@@ -988,7 +992,7 @@ export default async function LandingPage() {
 
                   <div className="flex flex-col justify-between gap-2 rounded-lg border border-border-subtle bg-surface-raised p-3.5 text-caption">
                     <p className="font-semibold text-text-primary">
-                      Regional &amp; Ecosystem Grounding
+                      {t("landing.features.card4RegionalTitle")}
                     </p>
                     <ul className="flex flex-col gap-1.5 text-text-secondary">
                       <li className="flex items-center gap-1.5">
@@ -997,7 +1001,7 @@ export default async function LandingPage() {
                           height={13}
                           className="shrink-0 text-text-brand"
                         />
-                        <span>Global remote &amp; Bangladesh market notes</span>
+                        <span>{t("landing.features.card4RegionalItem1")}</span>
                       </li>
                       <li className="flex items-center gap-1.5">
                         <CheckIcon
@@ -1005,7 +1009,7 @@ export default async function LandingPage() {
                           height={13}
                           className="shrink-0 text-text-brand"
                         />
-                        <span>Email, +880 Phone, Google &amp; Facebook auth</span>
+                        <span>{t("landing.features.card4RegionalItem2")}</span>
                       </li>
                       <li className="flex items-center gap-1.5">
                         <CheckIcon
@@ -1013,7 +1017,7 @@ export default async function LandingPage() {
                           height={13}
                           className="shrink-0 text-text-brand"
                         />
-                        <span>Official docs &amp; release-note tech updates</span>
+                        <span>{t("landing.features.card4RegionalItem3")}</span>
                       </li>
                     </ul>
                   </div>
@@ -1031,14 +1035,13 @@ export default async function LandingPage() {
           <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8">
             <div className="max-w-2xl">
               <span className="text-overline uppercase text-text-brand">
-                4-Stage Pipeline
+                {t("landing.pipeline.overline")}
               </span>
               <h2 className="mt-2 text-heading-xl text-text-primary sm:text-display">
-                How Career Intelligence Turns Goals into Daily Mastery
+                {t("landing.pipeline.heading")}
               </h2>
               <p className="mt-3 text-body-lg text-text-secondary">
-                A deterministic flow where you confirm every career goal, lock
-                every roadmap change, and earn verified progress step by step.
+                {t("landing.pipeline.subheading")}
               </p>
             </div>
 
@@ -1060,7 +1063,9 @@ export default async function LandingPage() {
                           {stage.step}
                         </span>
                         <span className="font-mono text-caption text-text-muted">
-                          Stage {stage.step}
+                          {t("landing.pipeline.stagePrefix", {
+                            step: stage.step,
+                          })}
                         </span>
                       </div>
                       <h3 className="mt-5 text-heading-sm text-text-primary">
@@ -1073,7 +1078,9 @@ export default async function LandingPage() {
 
                     <div className="border-t border-border-subtle pt-3.5">
                       <span className="text-caption font-medium text-text-brand">
-                        Output: {stage.deliverable}
+                        {t("landing.pipeline.outputPrefix", {
+                          deliverable: stage.deliverable,
+                        })}
                       </span>
                     </div>
                   </li>
@@ -1092,15 +1099,13 @@ export default async function LandingPage() {
             <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
               <div className="lg:col-span-5">
                 <span className="text-overline uppercase text-text-brand">
-                  Career Tracks &amp; Personas
+                  {t("landing.tracks.overline")}
                 </span>
                 <h2 className="mt-2 text-heading-xl text-text-primary">
-                  Built for Every Technical Starting Point
+                  {t("landing.tracks.heading")}
                 </h2>
                 <p className="mt-3 text-body-sm leading-relaxed text-text-secondary">
-                  Whether you are starting from zero or maintaining up to three
-                  active roadmaps across specializations, dynamic goal resolution
-                  maps your exact role without hardcoded list limits.
+                  {t("landing.tracks.description")}
                 </p>
 
                 <ul className="mt-6 flex flex-col gap-3">
@@ -1123,23 +1128,22 @@ export default async function LandingPage() {
               <div className="rounded-2xl border border-border-default bg-surface-raised p-6 shadow-xs sm:p-8 lg:col-span-7">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h3 className="text-heading-md text-text-primary">
-                    Technology Tracks Inside MVP Scope
+                    {t("landing.tracks.scopeHeading")}
                   </h3>
                   <Link
                     href="/register"
                     className="inline-flex min-h-11 items-center gap-1.5 text-label font-semibold text-text-link underline underline-offset-4 hover:text-text-link-hover"
                   >
-                    <span>Define custom goal</span>
+                    <span>{t("landing.tracks.defineCustomGoal")}</span>
                     <ArrowRightIcon width={15} height={15} />
                   </Link>
                 </div>
                 <p className="mt-2 text-body-sm text-text-secondary">
-                  Covers roles across software, testing, systems, cloud,
-                  security, mobile, data, and applied AI engineering.
+                  {t("landing.tracks.scopeDescription")}
                 </p>
 
                 <ul
-                  aria-label="Supported technology career tracks"
+                  aria-label={t("landing.tracks.tracksAria")}
                   className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2"
                 >
                   {careerTracks.map((track) => (
@@ -1165,17 +1169,14 @@ export default async function LandingPage() {
           <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8">
             <div className="rounded-3xl bg-gradient-to-b from-teal-400/30 via-slate-700/40 to-slate-900/80 p-px shadow-2xl">
               <div className="relative overflow-hidden rounded-[23px] bg-slate-950 px-8 py-12 text-white sm:px-14 sm:py-16">
-                {/* Specular Top Edge Highlight */}
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-teal-400/40 to-transparent"
                 />
-                {/* Masked Geometric Grid Overlay */}
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,rgba(255,255,255,0.04)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.04)_1px,transparent_1px)] bg-[size:32px_32px] [mask-image:radial-gradient(ellipse_85%_80%_at_50%_50%,#000_55%,transparent_100%)]"
                 />
-                {/* Radial Ambient Glow Behind Right Action Cluster */}
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute -right-10 top-1/2 h-80 w-80 -translate-y-1/2 rounded-full bg-teal-500/15 blur-3xl"
@@ -1189,21 +1190,19 @@ export default async function LandingPage() {
                         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75 motion-reduce:animate-none" />
                         <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]" />
                       </span>
-                      <span>OPEN SELF-REGISTRATION • NO INVITE CODE REQUIRED</span>
+                      <span>{t("landing.cta.badge")}</span>
                     </div>
 
                     <h2 className="mt-5 text-heading-xl text-white sm:text-display">
-                      Build Your Career Roadmap With Verified Direction
+                      {t("landing.cta.heading")}
                     </h2>
 
                     <p className="mt-4 max-w-xl text-body-lg leading-relaxed text-slate-300">
-                      Create an account with Email, Bangladesh +880 Phone,
-                      Google, or Facebook. Lock your first roadmap, calibrate your
-                      daily hours, and let practice evidence guide your growth.
+                      {t("landing.cta.description")}
                     </p>
 
                     <ul
-                      aria-label="Core workspace guarantees"
+                      aria-label={t("landing.cta.guaranteesAria")}
                       className="mt-7 flex flex-wrap items-center gap-2.5"
                     >
                       {ctaHighlights.map((highlight) => (
@@ -1227,10 +1226,10 @@ export default async function LandingPage() {
                     <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-6 shadow-inner backdrop-blur-md sm:p-7">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-label font-semibold text-white">
-                          Get started in under 2 minutes
+                          {t("landing.cta.quickStartTitle")}
                         </p>
                         <span className="rounded-full border border-teal-400/25 bg-teal-400/10 px-2.5 py-0.5 text-[11px] font-medium text-teal-300">
-                          Free baseline access
+                          {t("landing.cta.freeAccessBadge")}
                         </span>
                       </div>
 
@@ -1239,7 +1238,7 @@ export default async function LandingPage() {
                           href={getStartedHref}
                           className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-teal-400 px-5 text-label-lg font-semibold text-slate-950 shadow-lg shadow-teal-500/20 transition hover:bg-teal-300 active:bg-teal-200"
                         >
-                          <span>Start Your Career Roadmap</span>
+                          <span>{t("landing.hero.primaryCta")}</span>
                           <ArrowRightIcon width={17} height={17} />
                         </Link>
 
@@ -1247,7 +1246,7 @@ export default async function LandingPage() {
                           href={signInHref}
                           className="inline-flex h-11 w-full items-center justify-center rounded-xl border border-white/15 bg-white/5 px-5 text-label-lg font-medium text-white transition hover:bg-white/10 active:bg-white/15"
                         >
-                          Sign In to Existing Account
+                          {t("landing.cta.signInExisting")}
                         </Link>
                       </div>
 
@@ -1297,18 +1296,16 @@ export default async function LandingPage() {
                 >
                   <BrandGeometricMark width={17} height={17} />
                 </span>
-                <span>AI Career Mentor</span>
+                <span>{t("common.brandName")}</span>
               </Link>
               <p className="mt-3 max-w-sm text-body-sm text-text-secondary">
-                Personal AI-powered technology career mentor combining
-                skill-gap diagnostics, locked roadmaps, timezone-calibrated daily
-                study, and evidence-backed practice review.
+                {t("landing.footer.tagline")}
               </p>
             </div>
 
             <div className="md:col-span-2">
               <h2 className="text-label font-semibold text-text-primary">
-                Platform
+                {t("landing.footer.platformHeading")}
               </h2>
               <ul className="mt-2 flex flex-col gap-0.5 text-body-sm text-text-secondary">
                 {navLinks.map((item) => (
@@ -1326,7 +1323,7 @@ export default async function LandingPage() {
 
             <div className="md:col-span-2">
               <h2 className="text-label font-semibold text-text-primary">
-                Workspace
+                {t("landing.footer.workspaceHeading")}
               </h2>
               <ul className="mt-2 flex flex-col gap-0.5 text-body-sm text-text-secondary">
                 <li>
@@ -1334,7 +1331,7 @@ export default async function LandingPage() {
                     href={getStartedHref}
                     className="inline-flex min-h-11 items-center hover:text-text-primary"
                   >
-                    Get Started
+                    {t("landing.footer.getStarted")}
                   </Link>
                 </li>
                 <li>
@@ -1342,7 +1339,7 @@ export default async function LandingPage() {
                     href={signInHref}
                     className="inline-flex min-h-11 items-center hover:text-text-primary"
                   >
-                    Sign In
+                    {t("landing.footer.signIn")}
                   </Link>
                 </li>
                 <li>
@@ -1350,7 +1347,7 @@ export default async function LandingPage() {
                     href="/forgot-password"
                     className="inline-flex min-h-11 items-center hover:text-text-primary"
                   >
-                    Reset Password
+                    {t("landing.footer.resetPassword")}
                   </Link>
                 </li>
               </ul>
@@ -1358,27 +1355,27 @@ export default async function LandingPage() {
 
             <div className="md:col-span-3">
               <h2 className="text-label font-semibold text-text-primary">
-                Trust &amp; Guardrails
+                {t("landing.footer.trustHeading")}
               </h2>
               <ul className="mt-3 flex flex-col gap-2 text-caption text-text-secondary">
-                <li>Open registration, zero invite codes</li>
-                <li>Private mentor &amp; practice isolation</li>
-                <li>Zero empty employment guarantees</li>
-                <li>Full user-initiated account deletion</li>
+                <li>{t("landing.footer.trust1")}</li>
+                <li>{t("landing.footer.trust2")}</li>
+                <li>{t("landing.footer.trust3")}</li>
+                <li>{t("landing.footer.trust4")}</li>
               </ul>
             </div>
           </div>
 
           <div className="mt-10 flex flex-col items-start justify-between gap-3 border-t border-border-subtle pt-6 text-caption text-text-secondary sm:flex-row sm:items-center">
-            <p>&copy; 2026 AI Career Mentor. All rights reserved.</p>
+            <p>{t("landing.footer.copyrightAllRights")}</p>
             <div className="flex flex-wrap items-center gap-4">
               <Link
                 href="/privacy-policy"
                 className="inline-flex min-h-11 items-center text-text-link underline underline-offset-4 hover:text-text-link-hover"
               >
-                Privacy Policy
+                {t("footer.privacyPolicy")}
               </Link>
-              <p>English · বাংলা · Mixed Language · Mobile-Responsive PWA</p>
+              <p>{t("landing.footer.languageNote")}</p>
             </div>
           </div>
         </div>

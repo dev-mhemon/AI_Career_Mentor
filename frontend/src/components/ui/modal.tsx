@@ -20,6 +20,7 @@ import { Button } from './button';
 import { cn } from './cn';
 import { CloseIcon } from './icons';
 import { Input } from './input';
+import { useI18n } from '@/lib/i18n';
 
 /**
  * Returns backdrop mouse/click handlers that close a modal only when a click begins
@@ -262,18 +263,19 @@ export interface ModalCloseProps
 
 export function ModalClose({
   className,
-  'aria-label': ariaLabel = 'Close dialog',
+  'aria-label': ariaLabel,
   disabled,
   onClick,
   ...rest
 }: ModalCloseProps) {
+  const { t } = useI18n();
   const { onClose, disableClose } = useModalContext();
   const isDisabled = Boolean(disableClose || disabled);
 
   return (
     <button
       type="button"
-      aria-label={ariaLabel}
+      aria-label={ariaLabel ?? t('ui.modal.closeDialogAria')}
       disabled={isDisabled}
       onClick={(e) => {
         onClick?.(e);
@@ -349,11 +351,13 @@ function ModalInner({
   title,
   description,
   confirmLabel,
-  cancelLabel = 'Cancel',
+  cancelLabel,
   onConfirm,
   requireLiteral,
   loading = false,
 }: ModalProps) {
+  const { t } = useI18n();
+  const resolvedCancelLabel = cancelLabel ?? t('ui.modal.cancel');
   const uid = useId();
   const titleId = `${uid}-title`;
   const descriptionId = `${uid}-desc`;
@@ -500,10 +504,10 @@ function ModalInner({
   }, disableClose);
 
   const defaultLabel = {
-    confirm: 'Confirm',
-    hours_prompt: 'Save',
-    destructive_delete: 'Delete',
-    report_dialog: 'Send report',
+    confirm: t('ui.modal.confirm'),
+    hours_prompt: t('ui.modal.save'),
+    destructive_delete: t('ui.modal.delete'),
+    report_dialog: t('ui.modal.sendReport'),
   }[variant];
 
   const contextValue = useMemo<ModalContextValue>(
@@ -526,7 +530,7 @@ function ModalInner({
     : (registeredDescriptionId ?? (description ? descriptionId : null));
   const trimmedAriaLabel = ariaLabel?.trim() || undefined;
   const resolvedAriaLabel = !activeTitleId
-    ? (trimmedAriaLabel ?? 'Dialog')
+    ? (trimmedAriaLabel ?? t('ui.modal.defaultDialogAria'))
     : undefined;
 
   useEffect(() => {
@@ -586,16 +590,16 @@ function ModalInner({
                 <ModalBody className="flex flex-col gap-4">
                   {variant === 'hours_prompt' && (
                     <Input
-                      label="Hours per week"
+                      label={t('ui.modal.hoursPerWeekLabel')}
                       variant="text"
                       value={text}
                       onChange={(e) => setText(e.target.value)}
-                      hint="Between 1 and 168."
+                      hint={t('ui.modal.hoursPerWeekHint')}
                     />
                   )}
                   {variant === 'report_dialog' && (
                     <Input
-                      label="What went wrong?"
+                      label={t('ui.modal.reportWhatWentWrongLabel')}
                       variant="textarea"
                       value={text}
                       maxLength={500}
@@ -604,7 +608,7 @@ function ModalInner({
                   )}
                   {literal !== undefined && (
                     <Input
-                      label={`Type ${literal} to confirm`}
+                      label={t('ui.modal.typeLiteralToConfirmLabel', { literal })}
                       value={text}
                       onChange={(e) => setText(e.target.value)}
                     />
@@ -618,7 +622,7 @@ function ModalInner({
                   onClick={onClose}
                   disabled={disableClose}
                 >
-                  {cancelLabel}
+                  {resolvedCancelLabel}
                 </Button>
                 {typeof onConfirm === 'function' && (
                   <Button

@@ -4,6 +4,7 @@ import type { KeyboardEvent } from 'react';
 import { cn } from './cn';
 import { CloseIcon } from './icons';
 import type { ProfileSkillDTO } from '@/lib/api/client';
+import { useI18n } from '@/lib/i18n';
 
 export const PROFICIENCY_LEVELS = [
   'beginner',
@@ -13,12 +14,19 @@ export const PROFICIENCY_LEVELS = [
 ] as const;
 export type Proficiency = (typeof PROFICIENCY_LEVELS)[number];
 
-const LEARNING_STATE_LABEL: Record<ProfileSkillDTO['learning_state'], string> = {
-  not_started: 'Not started',
-  learning: 'Learning',
-  practicing: 'Practicing',
-  proficient: 'Proficient',
-};
+const LEARNING_STATE_KEY = {
+  not_started: 'ui.skillCard.learningStateNotStarted',
+  learning: 'ui.skillCard.learningStateLearning',
+  practicing: 'ui.skillCard.learningStatePracticing',
+  proficient: 'ui.skillCard.learningStateProficient',
+} as const satisfies Record<ProfileSkillDTO['learning_state'], string>;
+
+const PROFICIENCY_KEY = {
+  beginner: 'ui.skillCard.proficiencyBeginner',
+  intermediate: 'ui.skillCard.proficiencyIntermediate',
+  advanced: 'ui.skillCard.proficiencyAdvanced',
+  expert: 'ui.skillCard.proficiencyExpert',
+} as const satisfies Record<Proficiency, string>;
 
 export type SkillCardVariant = 'card' | 'pill';
 
@@ -66,6 +74,7 @@ export function SkillCard({
   disabled = false,
   className,
 }: SkillCardProps) {
+  const { t } = useI18n();
   const showAlias =
     typeof aliasInput === 'string' &&
     aliasInput.trim() !== '' &&
@@ -100,13 +109,13 @@ export function SkillCard({
         )}
         {!aliasResolved && (
           <span className="text-caption font-normal text-feedback-warning-text">
-            · Needs clarification
+            · {t('ui.skillCard.needsClarification')}
           </span>
         )}
         {onRemove && (
           <button
             type="button"
-            aria-label={`Remove ${name}`}
+            aria-label={t('ui.skillCard.removePillAria', { name })}
             disabled={disabled}
             onClick={onRemove}
             onKeyDown={onRemoveKey}
@@ -131,35 +140,35 @@ export function SkillCard({
       </span>
       {showAlias && (
         <span className="inline-flex items-center rounded-full border border-border-default bg-surface-sunken px-2 py-1 text-caption leading-none text-text-secondary">
-          Alias: {aliasInput}
+          {t('ui.skillCard.aliasPrefix', { alias: aliasInput ?? '' })}
         </span>
       )}
       {!aliasResolved && (
         <span className="inline-flex items-center rounded-full border border-feedback-warning-border bg-feedback-warning-background px-2 py-1 text-caption leading-none text-feedback-warning-text">
-          Needs clarification
+          {t('ui.skillCard.needsClarification')}
         </span>
       )}
       {learningState && (
         <span className="inline-flex items-center rounded-full border border-border-default px-2 py-1 text-caption leading-none text-text-secondary">
-          {LEARNING_STATE_LABEL[learningState]}
+          {t(LEARNING_STATE_KEY[learningState])}
         </span>
       )}
 
       <div className="ml-auto flex items-center gap-2">
         {onProficiencyChange && (
           <select
-            aria-label={`Proficiency for ${name}`}
+            aria-label={t('ui.skillCard.proficiencyAria', { name })}
             value={proficiency ?? ''}
             disabled={disabled}
             onChange={(e) => onProficiencyChange(e.target.value as Proficiency)}
             className="min-h-11 rounded-md border border-border-default bg-surface-default px-2 text-body-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-focus-ring disabled:cursor-not-allowed disabled:bg-surface-disabled"
           >
             <option value="" disabled>
-              Select proficiency
+              {t('ui.skillCard.selectProficiency')}
             </option>
             {PROFICIENCY_LEVELS.map((level) => (
               <option key={level} value={level}>
-                {level.charAt(0).toUpperCase() + level.slice(1)}
+                {t(PROFICIENCY_KEY[level])}
               </option>
             ))}
           </select>
@@ -167,7 +176,7 @@ export function SkillCard({
         {onRemove && (
           <button
             type="button"
-            aria-label={`Remove skill ${name}`}
+            aria-label={t('ui.skillCard.removeSkillAria', { name })}
             disabled={disabled}
             onClick={onRemove}
             onKeyDown={onRemoveKey}

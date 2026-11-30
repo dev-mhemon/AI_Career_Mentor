@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { cn } from './cn';
 import { Button } from './button';
 import { AlertCircleIcon, CheckCircleIcon, InfoIcon, WarningIcon } from './icons';
+import { useI18n } from '@/lib/i18n';
 
 export type AlertVariant = 'info' | 'success' | 'warning' | 'error_retryable';
 
@@ -137,13 +138,15 @@ export function Alert({
   retryAfterSeconds = null,
   resetKey,
   onRetry,
-  retryLabel = 'Retry',
+  retryLabel,
   action,
   role,
   ariaLive,
   dense = false,
   className,
 }: AlertProps) {
+  const { t } = useI18n();
+  const resolvedRetryLabel = retryLabel ?? t('ui.alert.retry');
   const [elapsed, setElapsed] = useState(false);
   const [runId, setRunId] = useState(0);
   const [prevTrigger, setPrevTrigger] = useState<{
@@ -198,7 +201,7 @@ export function Alert({
         </div>
         {counting && (
           <p className="text-body-sm" aria-live="off">
-            Try again in{' '}
+            {t('ui.alert.tryAgainInPrefix')}{' '}
             <Countdown
               key={`${runId}-${retryAfterSeconds}`}
               seconds={retryAfterSeconds}
@@ -209,14 +212,14 @@ export function Alert({
         )}
         {hasRetryWait && elapsed && (
           <span className="sr-only" role="status">
-            Cooldown complete. You can try again now.
+            {t('ui.alert.cooldownCompleteSr')}
           </span>
         )}
         {(onRetry || action) && (
           <div className="flex gap-2">
             {onRetry && (
               <Button size="sm" variant="secondary" onClick={onRetry} disabled={counting}>
-                {retryLabel}
+                {resolvedRetryLabel}
               </Button>
             )}
             {action &&

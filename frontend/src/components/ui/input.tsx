@@ -15,6 +15,7 @@ import { cn } from './cn';
 import { AlertCircleIcon, EyeIcon, EyeOffIcon } from './icons';
 import { IconButton } from './icon-button';
 import { normalizeBdPhone, sanitizeBdPhoneDisplay } from '@/lib/validation/auth-schemas';
+import { useI18n } from '@/lib/i18n';
 
 export type InputVariant = 'text' | 'number' | 'textarea' | 'email' | 'password' | 'phone_bd' | 'otp_6';
 
@@ -164,6 +165,7 @@ function OtpInput({
   className,
   ref,
 }: InputProps & { id: string }) {
+  const { t } = useI18n();
   const initialDefault = sanitizeOtp(String(defaultValue ?? ''));
   const [internalCode, setInternalCode] = useState(initialDefault);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
@@ -422,7 +424,7 @@ function OtpInput({
                 value={digit}
                 disabled={disabled}
                 readOnly={readOnly}
-                aria-label={`Digit ${index + 1} of 6`}
+                aria-label={t('ui.input.otpDigitAria', { index: index + 1 })}
                 aria-describedby={otpDescribedBy}
                 aria-invalid={error ? 'true' : undefined}
                 data-otp-cell={index}
@@ -488,6 +490,7 @@ function FieldInput({
   className,
   ref,
 }: InputProps & { id: string; variant: Exclude<InputVariant, 'otp_6'> }) {
+  const { t } = useI18n();
   const [showPw, setShowPw] = useState(false);
   const [length, setLength] = useState((value ?? defaultValue ?? '').length);
   const initialPhoneDisplay =
@@ -616,12 +619,16 @@ function FieldInput({
             else if (ref) ref.current = el;
           }}
           type={showPw ? 'text' : 'password'}
-          placeholder={placeholder ?? 'Password'}
+          placeholder={placeholder ?? t('ui.input.passwordPlaceholder')}
           autoComplete={autoComplete ?? 'current-password'}
           className={cn(cls, 'pr-12')}
         />
         <IconButton
-          aria-label={showPw ? 'Hide password' : 'Show password'}
+          aria-label={
+            showPw
+              ? t('ui.input.hidePasswordAria')
+              : t('ui.input.showPasswordAria')
+          }
           aria-pressed={showPw}
           data-password-toggle="true"
           size="compact"

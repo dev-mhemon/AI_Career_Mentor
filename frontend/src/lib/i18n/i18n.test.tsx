@@ -1,9 +1,16 @@
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import LandingPage from '@/app/page';
+import PrivacyPolicyPage from '@/app/privacy-policy/page';
+import GlobalError from '@/app/global-error';
+import { Alert } from '@/components/ui/alert';
 import { AppShell } from '@/components/ui/app-shell';
 import { BottomNavigation } from '@/components/ui/bottom-navigation';
+import { DatePicker } from '@/components/ui/date-picker';
 import { Header } from '@/components/ui/header';
 import { LanguageSwitcher } from '@/components/ui/language-switcher';
+import { Modal } from '@/components/ui/modal';
+import { SkillBadge } from '@/components/ui/skill-badge';
 import { ApiError, NetworkError } from '@/lib/api/client';
 import { mapActionResult, mapApiError } from '@/lib/api/error-mapper';
 import { resolveShellUserDisplay } from '@/lib/auth/user-display';
@@ -75,6 +82,8 @@ const PROHIBITED_GUARANTEE_RE =
 const NEUTRAL_BN_LEAF_KEYS = new Set<string>([
   'common.brandName',
   'common.languageSwitcher.enLabel',
+  'auth.common.phonePlaceholder',
+  'onboarding.profile.phonePlaceholder',
 ]);
 
 function collectLeafEntries(
@@ -122,19 +131,26 @@ describe('Phase 1 Bilingual i18n Architecture (bn primary/default, en secondary)
     });
 
     it('resolves getServerLocale() to "bn" when acm_locale cookie is absent and "en" when acm_locale=en', async () => {
-      mockCookieValue = undefined;
-      await expect(getServerLocale()).resolves.toBe('bn');
+      const g = globalThis as { __ACM_DEFAULT_LOCALE__?: unknown };
+      const previousDefault = g.__ACM_DEFAULT_LOCALE__;
+      g.__ACM_DEFAULT_LOCALE__ = undefined;
+      try {
+        mockCookieValue = undefined;
+        await expect(getServerLocale()).resolves.toBe('bn');
 
-      const bnTranslations = await getServerTranslations();
-      expect(bnTranslations.locale).toBe('bn');
-      expect(bnTranslations.messages.nav.dashboard).toBe('ড্যাশবোর্ড');
+        const bnTranslations = await getServerTranslations();
+        expect(bnTranslations.locale).toBe('bn');
+        expect(bnTranslations.messages.nav.dashboard).toBe('ড্যাশবোর্ড');
 
-      mockCookieValue = 'en';
-      await expect(getServerLocale()).resolves.toBe('en');
+        mockCookieValue = 'en';
+        await expect(getServerLocale()).resolves.toBe('en');
 
-      const enTranslations = await getServerTranslations();
-      expect(enTranslations.locale).toBe('en');
-      expect(enTranslations.messages.nav.dashboard).toBe('Dashboard');
+        const enTranslations = await getServerTranslations();
+        expect(enTranslations.locale).toBe('en');
+        expect(enTranslations.messages.nav.dashboard).toBe('Dashboard');
+      } finally {
+        g.__ACM_DEFAULT_LOCALE__ = previousDefault;
+      }
     });
 
     it('parses acm_locale from Cookie header strings and formats numbers/dates by locale', () => {
@@ -508,6 +524,133 @@ describe('Phase 1 Bilingual i18n Architecture (bn primary/default, en secondary)
           error: bn.validation.dailyHoursInvalid,
         });
       });
+    });
+  });
+
+  describe('5. Phase 2A Bilingual Surfaces & Shared UI Primitives', () => {
+    it('renders LandingPage and PrivacyPolicyPage in Bangla and English using per-request server locale', async () => {
+      mockCookieValue = 'bn';
+      const landingBn = await LandingPage();
+      const { unmount } = renderWithLocale(landingBn, { locale: 'bn' });
+      expect(
+        screen.getByText(bn.landing.hero.badge),
+      ).toBeInTheDocument();
+      const primaryCtas = screen.getAllByRole('link', {
+        name: bn.landing.hero.primaryCta,
+      });
+      expect(primaryCtas.length).toBeGreaterThan(0);
+      expect(primaryCtas[0]).toHaveAttribute('href', '/register');
+      expect(
+        screen.getByRole('group', { name: bn.common.languageSwitcher.groupAria }),
+      ).toBeInTheDocument();
+      unmount();
+
+      mockCookieValue = 'en';
+      const landingEn = await LandingPage();
+      const { unmount: unmountEn } = renderWithLocale(landingEn, { locale: 'en' });
+      expect(screen.getByText(en.landing.hero.badge)).toBeInTheDocument();
+      unmountEn();
+
+      mockCookieValue = 'bn';
+      const privacyBn = await PrivacyPolicyPage();
+      renderWithLocale(privacyBn, { locale: 'bn' });
+      expect(
+        screen.getByRole('heading', { level: 1, name: bn.privacy.title }),
+      ).toBeInTheDocument();
+      expect(document.getElementById('data-deletion')).toBeInTheDocument();
+    });
+
+    it('renders GlobalError standalone without I18nProvider using client locale cookie', () => {
+      const reset = vi.fn();
+      withLocale('bn', () => {
+        render(
+          <GlobalError
+            error={Object.assign(new Error('Boom'), { digest: 'err-99' })}
+            reset={reset}
+          />,
+        );
+        expect(
+          screen.getByRole('heading', { name: bn.ui.errorPages.title }),
+        ).toBeInTheDocument();
+        expect(screen.getByText('রেফারেন্স: err-99')).toBeInTheDocument();
+        fireEvent.click(
+          screen.getByRole('button', { name: bn.ui.errorPages.tryAgain }),
+        );
+        expect(reset).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('localizes DatePicker display and calendar labels in Bangla while emitting ISO YYYY-MM-DD values', () => {
+      const onChange = vi.fn();
+      renderWithLocale(
+        <DatePicker
+          id="target-date"
+          label="লক্ষ্যের তারিখ"
+          value="2026-03-15"
+          onChange={onChange}
+        />,
+        { locale: 'bn' },
+      );
+
+      const trigger = screen.getByRole('button', { name: 'লক্ষ্যের তারিখ' });
+      expect(trigger).toHaveTextContent('মার্চ 15, 2026');
+      fireEvent.click(trigger);
+
+      expect(screen.getByText('মার্চ 2026')).toBeInTheDocument();
+      expect(screen.getByText('রবি')).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: bn.ui.datePicker.todayUtc }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: bn.ui.datePicker.clear }),
+      ).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: '2026-03-20' }));
+      expect(onChange).toHaveBeenCalledWith('2026-03-20');
+    });
+
+    it('localizes Modal, Alert, and SkillBadge in Bangla and English', () => {
+      const onRetry = vi.fn();
+      const onConfirm = vi.fn();
+      const onClose = vi.fn();
+
+      const { unmount } = renderWithLocale(
+        <div>
+          <Alert variant="error_retryable" onRetry={onRetry}>
+            ত্রুটি হয়েছে
+          </Alert>
+          <SkillBadge label="TypeScript" status="mastered" />
+          <SkillBadge label="jQuery" status="core" retired={true} />
+          <Modal
+            open={true}
+            onClose={onClose}
+            variant="confirm"
+            title="নিশ্চিত করুন"
+            description="বিস্তারিত"
+            onConfirm={onConfirm}
+          />
+        </div>,
+        { locale: 'bn' },
+      );
+
+      expect(
+        screen.getByRole('button', { name: bn.ui.alert.retry }),
+      ).toBeInTheDocument();
+      expect(screen.getByText(`· ${bn.ui.skillBadge.mastered}`)).toBeInTheDocument();
+      expect(screen.getByText(`· ${bn.ui.skillBadge.retired}`)).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: bn.ui.modal.cancel }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: bn.ui.modal.confirm }),
+      ).toBeInTheDocument();
+      unmount();
+
+      renderWithLocale(
+        <SkillBadge label="TypeScript" status="mastered" />,
+        { locale: 'en' },
+      );
+      expect(screen.getByText(`· ${en.ui.skillBadge.mastered}`)).toBeInTheDocument();
     });
   });
 });
