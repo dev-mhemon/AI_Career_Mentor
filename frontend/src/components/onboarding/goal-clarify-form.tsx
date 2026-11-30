@@ -28,6 +28,7 @@ import { CareerCard, CareerCardGroup } from '@/components/ui/career-card';
 import { Input } from '@/components/ui/input';
 import { toneToAlertVariant } from '@/components/ui/multi-step-form-wrapper';
 import { RoadmapGenerateHandoff } from '@/components/roadmap/roadmap-generate-handoff';
+import { useI18n } from '@/lib/i18n';
 import {
   clearGoalDraft,
   clearPendingGoalTargetLevel,
@@ -167,6 +168,7 @@ export function GoalClarifyForm({
   onBack,
   embedded = false,
 }: GoalClarifyFormProps) {
+  const { locale, t } = useI18n();
   const router = useRouter();
   const [syncedPropGoal, setSyncedPropGoal] =
     useState<CareerGoalResponse | null>(initialGoal);
@@ -232,7 +234,13 @@ export function GoalClarifyForm({
     goal?.target_level ??
     goal?.suggested_level ??
     'junior';
-  const answerError = validateBoundedText(answer, 1, CLARIFICATION_ANSWER_MAX, 'Answer');
+  const answerError = validateBoundedText(
+    answer,
+    1,
+    CLARIFICATION_ANSWER_MAX,
+    'Answer',
+    locale,
+  );
 
   /** Re-syncs with the server after a state conflict (`409`) so the screen shows the real step. */
   async function resync(goalId: string) {
@@ -266,7 +274,7 @@ export function GoalClarifyForm({
       });
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err));
+      setApiError(mapApiError(err, { locale }));
       return;
     }
     if (!result.ok) {
@@ -305,7 +313,7 @@ export function GoalClarifyForm({
       });
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err));
+      setApiError(mapApiError(err, { locale }));
       return;
     }
     if (!result.ok) {
@@ -355,14 +363,14 @@ export function GoalClarifyForm({
       disabled={pending}
       className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)"
     >
-      Back to goal
+      {t('onboarding.clarify.backToGoal')}
     </button>
   ) : (
     <Link
       href="/onboarding"
       className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle"
     >
-      Back to goal
+      {t('onboarding.clarify.backToGoal')}
     </Link>
   );
 
@@ -371,8 +379,8 @@ export function GoalClarifyForm({
       <StepFrame
         currentStep={5}
         embedded={embedded}
-        heading="Clarify & Confirm"
-        errorMessage={loadError ?? 'We could not load this goal.'}
+        heading={t('onboarding.clarify.missingHeading')}
+        errorMessage={loadError ?? t('onboarding.clarify.missingError')}
         actions={
           <>
             {backLink}
@@ -380,13 +388,13 @@ export function GoalClarifyForm({
               href="/career-profile"
               className="inline-flex min-h-11 items-center justify-center rounded-lg bg-action-primary-background px-5 text-label-lg text-action-primary-foreground hover:bg-action-primary-background-hover"
             >
-              Open Career Profile
+              {t('onboarding.clarify.openCareerProfile')}
             </Link>
           </>
         }
       >
         <p className="text-body-sm text-text-secondary">
-          Go back and submit your goal again, or open your Career Profile to see saved goals.
+          {t('onboarding.clarify.missingBody')}
         </p>
       </StepFrame>
     );
@@ -399,11 +407,13 @@ export function GoalClarifyForm({
         <StepFrame
           currentStep={5}
           embedded={embedded}
-          heading="One quick question"
+          heading={t('onboarding.clarify.clarifyingHeading')}
           description={
             <span className="mt-1.5 inline-flex items-center gap-2 rounded-full border border-teal-200/80 bg-teal-50/80 px-3.5 py-1 text-sm">
               <TargetIcon className="h-3.5 w-3.5 shrink-0 text-teal-600" />
-              <span className="font-normal text-slate-600">Goal:</span>
+              <span className="font-normal text-slate-600">
+                {t('onboarding.clarify.goalBadgePrefix')}
+              </span>
               <span dir="auto" className="font-semibold text-teal-900">
                 {goal.goal_text}
               </span>
@@ -418,25 +428,28 @@ export function GoalClarifyForm({
                 size="lg"
                 isLoading={pending}
                 disabled={answer.trim().length === 0 || pending}
-                loadingText="Analyzing your answer..."
+                loadingText={t('onboarding.clarify.submittingAnswer')}
                 className="min-w-[220px]"
               >
-                Submit Answer
+                {t('onboarding.clarify.submitAnswer')}
               </Button>
             </>
           }
         >
           <div className="flex flex-col gap-3 rounded-lg border border-border-default bg-surface-default p-4">
             <span className="inline-flex w-fit items-center rounded-full border border-feedback-info-border bg-feedback-info-background px-2.5 py-0.5 text-caption font-medium text-feedback-info-text">
-              Round {round} of {CLARIFICATION_ROUNDS_MAX}
+              {t('onboarding.clarify.roundBadge', {
+                round,
+                max: CLARIFICATION_ROUNDS_MAX,
+              })}
             </span>
             <p dir="auto" className="text-body text-text-primary">
-              {goal.clarification_question ?? 'Tell us a little more about the role you want.'}
+              {goal.clarification_question ?? t('onboarding.clarify.defaultQuestion')}
             </p>
           </div>
           <Input
             variant="textarea"
-            label="Your answer"
+            label={t('onboarding.clarify.yourAnswerLabel')}
             rows={3}
             value={answer}
             required
@@ -446,7 +459,10 @@ export function GoalClarifyForm({
             onBlur={() => setAnswerTouched(true)}
           />
           <p aria-live="polite" className="text-caption tabular-nums text-text-secondary">
-            {Array.from(answer.trim()).length} / {CLARIFICATION_ANSWER_MAX} characters
+            {t('onboarding.clarify.characterCount', {
+              count: Array.from(answer.trim()).length,
+              max: CLARIFICATION_ANSWER_MAX,
+            })}
           </p>
           {errorAlert}
         </StepFrame>
@@ -466,10 +482,12 @@ export function GoalClarifyForm({
             proposed.canonical_role_id,
           )
         : false;
-    const primaryBadgeLabel = isPrimaryMatched ? 'Your choice' : 'Suggested';
+    const primaryBadgeLabel = isPrimaryMatched
+      ? t('onboarding.clarify.yourChoiceBadge')
+      : t('onboarding.clarify.suggestedBadge');
     const fallbackNote =
       proposed !== null && !isPrimaryMatched
-        ? `Closest technology tracks for “${goal.goal_text}”:`
+        ? t('onboarding.clarify.confirmFallbackNote', { goal: goal.goal_text })
         : undefined;
 
     return (
@@ -477,10 +495,10 @@ export function GoalClarifyForm({
         <StepFrame
           currentStep={5}
           embedded={embedded}
-          heading="Confirm your role"
+          heading={t('onboarding.clarify.confirmHeading')}
           description={
             capped
-              ? 'This is the best interpretation of your goal. Please confirm it or choose an alternative.'
+              ? t('onboarding.clarify.confirmCappedDescription')
               : fallbackNote
           }
           status="editing"
@@ -492,17 +510,17 @@ export function GoalClarifyForm({
                 size="lg"
                 isLoading={pending}
                 disabled={!roleId || !resolvedLevel || pending}
-                loadingText="Confirming..."
+                loadingText={t('onboarding.clarify.confirmingButton')}
                 className="min-w-[176px]"
               >
-                Confirm Role
+                {t('onboarding.clarify.confirmRoleButton')}
               </Button>
             </>
           }
         >
           {hasOptions ? (
             <CareerCardGroup
-              label="Career role options"
+              label={t('onboarding.clarify.roleOptionsAria')}
               className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-3"
             >
               {proposed && (
@@ -530,7 +548,7 @@ export function GoalClarifyForm({
             </CareerCardGroup>
           ) : (
             <Alert variant="warning" role="alert">
-              We could not find a matching role for this goal. Go back and reword it.
+              {t('onboarding.clarify.noMatchingRoleAlert')}
             </Alert>
           )}
           {errorAlert}
@@ -581,28 +599,35 @@ export function GoalClarifyForm({
       <StepFrame
         currentStep={5}
         embedded={embedded}
-        heading="Goal confirmed"
+        heading={t('onboarding.clarify.confirmedHeading')}
         actions={
           <div className="flex flex-wrap items-center gap-3">
             <Link
               href="/career-profile"
               className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle"
             >
-              Go to Career Profile
+              {t('onboarding.clarify.goToCareerProfile')}
             </Link>
             {embedded && (
               <Link
                 href="/dashboard"
                 className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle"
               >
-                Go to Dashboard
+                {t('onboarding.common.goToDashboard')}
               </Link>
             )}
           </div>
         }
       >
         <p dir="auto" className="text-body text-text-secondary">
-          {`“${goal.goal_text}” is confirmed${goal.proposed_role ? ` as ${goal.proposed_role.name}` : ''}. Generate your personalized roadmap draft now, or manage your goals in Career Profile.`}
+          {goal.proposed_role
+            ? t('onboarding.clarify.confirmedBodyWithRole', {
+                goal: goal.goal_text,
+                role: goal.proposed_role.name,
+              })
+            : t('onboarding.clarify.confirmedBodyWithoutRole', {
+                goal: goal.goal_text,
+              })}
         </p>
         <RoadmapGenerateHandoff
           accessToken={accessToken}
@@ -623,18 +648,20 @@ export function GoalClarifyForm({
     <StepFrame
       currentStep={5}
       embedded={embedded}
-      heading="Goal discontinued"
+      heading={t('onboarding.clarify.discontinuedHeading')}
       actions={
         <Link
           href={embedded ? '/dashboard' : '/career-profile'}
           className="inline-flex min-h-11 items-center justify-center rounded-lg bg-action-primary-background px-5 text-label-lg text-action-primary-foreground hover:bg-action-primary-background-hover"
         >
-          {embedded ? 'Go to Dashboard' : 'Go to Career Profile'}
+          {embedded
+            ? t('onboarding.common.goToDashboard')
+            : t('onboarding.clarify.goToCareerProfile')}
         </Link>
       }
     >
       <p dir="auto" className="text-body text-text-secondary">
-        {`“${goal.goal_text}” was discontinued and can no longer be changed.`}
+        {t('onboarding.clarify.discontinuedBody', { goal: goal.goal_text })}
       </p>
     </StepFrame>
   );

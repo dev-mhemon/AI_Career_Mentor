@@ -16,27 +16,43 @@ import {
   OnboardingWizardProvider,
   useOnboardingWizard,
 } from './onboarding-wizard-context';
+import { useI18n, type MessageKey } from '@/lib/i18n';
 
 const WIZARD_STEPS: ReadonlyArray<{
   key: OnboardingStepKey;
   number: 1 | 2 | 3 | 4 | 5;
-  label: string;
-  title: string;
+  labelKey: MessageKey;
+  titleKey: MessageKey;
 }> = [
-  { key: 'profile', number: 1, label: '1. Profile', title: 'Profile Setup' },
-  { key: 'skills', number: 2, label: '2. Skills', title: 'Skills' },
+  {
+    key: 'profile',
+    number: 1,
+    labelKey: 'onboarding.steps.step1Label',
+    titleKey: 'onboarding.steps.step1Title',
+  },
+  {
+    key: 'skills',
+    number: 2,
+    labelKey: 'onboarding.steps.step2Label',
+    titleKey: 'onboarding.steps.step2Title',
+  },
   {
     key: 'preferences',
     number: 3,
-    label: '3. Preferences',
-    title: 'Learning Preferences',
+    labelKey: 'onboarding.steps.step3Label',
+    titleKey: 'onboarding.steps.step3Title',
   },
-  { key: 'goal', number: 4, label: '4. Career Goal', title: 'Career Goal' },
+  {
+    key: 'goal',
+    number: 4,
+    labelKey: 'onboarding.steps.step4Label',
+    titleKey: 'onboarding.steps.step4Title',
+  },
   {
     key: 'confirm',
     number: 5,
-    label: '5. Confirm Role',
-    title: 'Clarify & Confirm',
+    labelKey: 'onboarding.steps.step5Label',
+    titleKey: 'onboarding.steps.step5Title',
   },
 ] as const;
 
@@ -45,6 +61,7 @@ const WIZARD_STEPS: ReadonlyArray<{
  * directly from `OnboardingWizardProvider`.
  */
 const OnboardingWizardStepper = memo(function OnboardingWizardStepper() {
+  const { t } = useI18n();
   const {
     state,
     completion,
@@ -55,18 +72,30 @@ const OnboardingWizardStepper = memo(function OnboardingWizardStepper() {
   } = useOnboardingWizard();
   const total = WIZARD_STEPS.length;
   const active = WIZARD_STEPS[currentStepNumber - 1];
+  const activeTitle = t(active.titleKey);
 
   return (
     <Stepper
-      title={active.title}
-      stepCounterText={`Step ${currentStepNumber} of ${total}`}
+      title={activeTitle}
+      stepCounterText={t('ui.stepper.stepCounter', {
+        current: currentStepNumber,
+        total,
+      })}
       percentComplete={completion.percentage}
-      ariaLabel="Onboarding steps"
-      progressAriaLabel={`Onboarding progress: Step ${currentStepNumber} of ${total}`}
+      ariaLabel={t('ui.stepper.onboardingStepsAria')}
+      progressAriaLabel={t('ui.stepper.onboardingProgressAria', {
+        current: currentStepNumber,
+        total,
+      })}
       progressValueNow={completion.percentage}
       progressValueMin={0}
       progressValueMax={100}
-      progressValueText={`Step ${currentStepNumber} of ${total}: ${active.title} (${completion.percentage}% complete)`}
+      progressValueText={t('ui.stepper.onboardingProgressValueTextWithPercent', {
+        current: currentStepNumber,
+        total,
+        title: activeTitle,
+        percent: completion.percentage,
+      })}
       disabled={isStepSubmitting}
       onStepClick={(stepId) => goToStep(stepId as OnboardingStepKey)}
       steps={WIZARD_STEPS.map((step, idx) => {
@@ -74,7 +103,7 @@ const OnboardingWizardStepper = memo(function OnboardingWizardStepper() {
         const isDone = completion.steps[step.key];
         return {
           id: step.key,
-          label: step.label,
+          label: t(step.labelKey),
           status: isActive ? 'current' : isDone ? 'completed' : 'upcoming',
           completed: isDone,
           interactive: idx <= maxUnlockedIndex,

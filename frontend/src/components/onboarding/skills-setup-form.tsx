@@ -40,6 +40,12 @@ import {
 import { toneToAlertVariant } from '@/components/ui/multi-step-form-wrapper';
 import { Toast } from '@/components/ui/toast';
 import { ToggleSwitch } from '@/components/ui/toggle-switch';
+import {
+  createTranslator,
+  readClientLocale,
+  useI18n,
+  type Locale,
+} from '@/lib/i18n';
 import { StepFrame } from './step-shell';
 
 export const MAX_SKILLS = 100;
@@ -123,17 +129,24 @@ export interface SkillsSetupFormProps {
 }
 
 /** Returns an inline validation message for a candidate skill name, or `null` when it can be added. */
-export function validateNewSkill(raw: string, existing: string[]): string | null {
+export function validateNewSkill(
+  raw: string,
+  existing: string[],
+  locale: Locale = readClientLocale(),
+): string | null {
+  const t = createTranslator(locale);
   const name = raw.trim();
-  if (!name) return 'Enter a skill name.';
+  if (!name) return t('onboarding.skills.enterSkillNameError');
   if (Array.from(name).length > MAX_SKILL_NAME_CODE_POINTS) {
-    return `Skill names can be at most ${MAX_SKILL_NAME_CODE_POINTS} characters.`;
+    return t('onboarding.skills.skillNameMaxError', {
+      max: MAX_SKILL_NAME_CODE_POINTS,
+    });
   }
   if (existing.length >= MAX_SKILLS) {
-    return `You can add up to ${MAX_SKILLS} skills. Remove a skill before adding another.`;
+    return t('onboarding.skills.maxSkillsError', { max: MAX_SKILLS });
   }
   if (existing.some((s) => s.trim().toLowerCase() === name.toLowerCase())) {
-    return 'That skill is already in your list.';
+    return t('onboarding.skills.duplicateSkillError');
   }
   return null;
 }
@@ -196,6 +209,7 @@ export function SkillsSetupForm({
   embedded = false,
   inModal = false,
 }: SkillsSetupFormProps) {
+  const { locale, t } = useI18n();
   const isStandalone = mode === 'standalone';
   const isEmbedded = embedded || isStandalone || inModal;
   const router = useRouter();
@@ -252,7 +266,7 @@ export function SkillsSetupForm({
     if (entriesRef.current.some((e) => e.key === key)) return true;
     if (entriesRef.current.length >= MAX_SKILLS) {
       setDraftError(
-        `You can add up to ${MAX_SKILLS} skills. Remove a skill before adding another.`,
+        t('onboarding.skills.maxSkillsError', { max: MAX_SKILLS }),
       );
       return false;
     }
@@ -308,7 +322,7 @@ export function SkillsSetupForm({
   function addCatalogSkill(option: MultiSelectOption): boolean {
     const trimmedLabel = option.label.trim();
     const existingLabels = entriesRef.current.map((e) => e.label);
-    const error = validateNewSkill(trimmedLabel, existingLabels);
+    const error = validateNewSkill(trimmedLabel, existingLabels, locale);
     if (error) {
       setDraftError(error);
       return false;
@@ -337,7 +351,7 @@ export function SkillsSetupForm({
     }
 
     const existingLabels = entriesRef.current.map((e) => e.label);
-    const error = validateNewSkill(trimmed, existingLabels);
+    const error = validateNewSkill(trimmed, existingLabels, locale);
     if (error) {
       setDraftError(error);
       return false;
@@ -371,7 +385,11 @@ export function SkillsSetupForm({
     commitEntries(entriesRef.current.filter((e) => e.key !== target));
     setDraftError(null);
     setApiError(null);
-    setNotice(removed ? `Removed ${removed.label}.` : null);
+    setNotice(
+      removed
+        ? t('onboarding.skills.removedNotice', { label: removed.label })
+        : null,
+    );
   }
 
   function changeNone(next: boolean) {
@@ -399,7 +417,7 @@ export function SkillsSetupForm({
       entriesRef.current.length >= MAX_SKILLS
     ) {
       setDraftError(
-        `You can add up to ${MAX_SKILLS} skills. Remove a skill before adding another.`,
+        t('onboarding.skills.maxSkillsError', { max: MAX_SKILLS }),
       );
       return;
     }
@@ -415,7 +433,7 @@ export function SkillsSetupForm({
       setUnresolvedQueue((prev) =>
         prev.filter((item) => item.input.trim().toLowerCase() !== resolvedKey),
       );
-      setNotice(`Added ${candidateName}.`);
+      setNotice(t('onboarding.skills.addedNotice', { label: candidateName }));
       return;
     }
 
@@ -428,7 +446,7 @@ export function SkillsSetupForm({
       });
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err));
+      setApiError(mapApiError(err, { locale }));
       return;
     }
     setPending(false);
@@ -443,7 +461,9 @@ export function SkillsSetupForm({
     setUnresolvedQueue((prev) =>
       prev.filter((item) => item.input.trim().toLowerCase() !== resolvedKey),
     );
-    setNotice(`Saved your meaning for “${inputLabel}”.`);
+    setNotice(
+      t('onboarding.skills.savedAliasNotice', { input: inputLabel }),
+    );
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -463,7 +483,7 @@ export function SkillsSetupForm({
     } catch (err) {
       if (saveRequestTokenRef.current !== requestToken) return;
       setPending(false);
-      setApiError(mapApiError(err));
+      setApiError(mapApiError(err, { locale }));
       return;
     }
     if (saveRequestTokenRef.current !== requestToken) return;
@@ -497,7 +517,7 @@ export function SkillsSetupForm({
       noneRef.current = nextNone;
       setNone(nextNone);
       setPending(false);
-      setSuccessToast('Skills updated.');
+      setSuccessToast(t('onboarding.skills.skillsUpdatedToast'));
       return;
     }
     if (
@@ -518,7 +538,7 @@ export function SkillsSetupForm({
         disabled={pending}
         onClick={onCancel}
       >
-        Cancel
+        {t('onboarding.common.cancel')}
       </Button>
     ) : (
       <span aria-hidden="true" className="hidden sm:block" />
@@ -530,14 +550,14 @@ export function SkillsSetupForm({
       disabled={pending}
       className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)"
     >
-      Back
+      {t('onboarding.common.back')}
     </button>
   ) : (
     <Link
       href="/onboarding"
       className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle"
     >
-      Back
+      {t('onboarding.common.back')}
     </Link>
   );
 
@@ -547,11 +567,11 @@ export function SkillsSetupForm({
         currentStep={2}
         embedded={isEmbedded}
         inModal={isStandalone || inModal}
-        heading={isStandalone || inModal ? undefined : 'Your Skills'}
+        heading={isStandalone || inModal ? undefined : t('onboarding.skills.heading')}
         description={
           isStandalone || inModal
             ? undefined
-            : 'Add the technology skills you already have, or confirm that you are starting from zero. You are never blocked for being a beginner.'
+            : t('onboarding.skills.description')
         }
         status="editing"
         errorMessage={loadError ?? null}
@@ -563,10 +583,12 @@ export function SkillsSetupForm({
               size={isStandalone ? 'md' : 'lg'}
               disabled={!canSubmit}
               isLoading={pending}
-              loadingText="Saving skills..."
+              loadingText={t('onboarding.skills.savingSkills')}
               className={isStandalone ? 'min-w-[140px]' : 'min-w-[176px]'}
             >
-              {isStandalone ? 'Save Skills' : 'Save & Next'}
+              {isStandalone
+                ? t('onboarding.skills.saveSkills')
+                : t('onboarding.common.saveAndNext')}
             </Button>
           </>
         }
@@ -574,8 +596,8 @@ export function SkillsSetupForm({
         <ToggleSwitch
           checked={none}
           onCheckedChange={changeNone}
-          label="No prior technical skills"
-          description="Choose this if you are a complete beginner. No skills are created for you."
+          label={t('onboarding.skills.noneToggleLabel')}
+          description={t('onboarding.skills.noneToggleDescription')}
           disabled={pending}
         />
 
@@ -585,14 +607,14 @@ export function SkillsSetupForm({
               <div className="flex flex-wrap items-baseline gap-1.5">
                 <div className="flex items-baseline">
                   <label htmlFor={inputId} className="text-label-lg text-text-primary">
-                    Add a skill
+                    {t('onboarding.skills.addSkillLabel')}
                   </label>
                   <span aria-hidden="true" className="ml-0.5 font-medium text-text-danger">
                     *
                   </span>
                 </div>
                 <span className="text-caption text-text-secondary">
-                  (Add at least one skill)
+                  {t('onboarding.skills.addAtLeastOneHint')}
                 </span>
               </div>
 
@@ -609,12 +631,12 @@ export function SkillsSetupForm({
                     clearInlineUnrecognizedWarning();
                   }
                 }}
-                placeholder="Search or type a skill (e.g., React, SQL, Python)"
-                secondaryPlaceholder="Add another skill..."
+                placeholder={t('onboarding.skills.comboboxPlaceholder')}
+                secondaryPlaceholder={t('onboarding.skills.comboboxSecondaryPlaceholder')}
                 disabled={pending}
-                selectedListAriaLabel="Your skills"
-                listboxAriaLabel="Skill suggestions"
-                emptyMessage="No matching skill"
+                selectedListAriaLabel={t('onboarding.skills.selectedListAria')}
+                listboxAriaLabel={t('onboarding.skills.listboxAria')}
+                emptyMessage={t('onboarding.skills.emptyMessage')}
                 openOnFocus={false}
                 ariaDescribedBy={draftError ? errorId : undefined}
                 ariaInvalid={Boolean(draftError)}
@@ -641,7 +663,9 @@ export function SkillsSetupForm({
                   <span className="flex items-center gap-2">
                     <WarningIcon className="h-4 w-4 shrink-0 text-amber-600" />
                     <span dir="auto">
-                      “{unrecognizedSkill}” is not a recognized skill.
+                      {t('onboarding.skills.unrecognizedSkill', {
+                        skill: unrecognizedSkill,
+                      })}
                     </span>
                   </span>
                   {unresolvedQueue.length > 1 && (
@@ -651,7 +675,7 @@ export function SkillsSetupForm({
                       onClick={shiftUnresolvedHead}
                       className="cursor-pointer rounded-md px-2 py-0.5 text-caption font-medium text-text-secondary transition-colors hover:bg-black/5 hover:text-text-primary"
                     >
-                      Dismiss
+                      {t('onboarding.skills.dismiss')}
                     </button>
                   )}
                 </div>
@@ -659,12 +683,14 @@ export function SkillsSetupForm({
 
               {ambiguousPrompt && (
                 <section
-                  aria-label="Skill clarification"
+                  aria-label={t('onboarding.skills.clarificationAria')}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-feedback-warning-border bg-feedback-warning-background px-3.5 py-2.5"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-caption font-medium text-feedback-warning-text">
-                      For “{ambiguousPrompt.input}”:
+                      {t('onboarding.skills.forInputPrefix', {
+                        input: ambiguousPrompt.input,
+                      })}
                     </span>
                     {ambiguousPrompt.candidates.map((candidate) => (
                       <button
@@ -692,7 +718,7 @@ export function SkillsSetupForm({
                     onClick={shiftUnresolvedHead}
                     className="cursor-pointer rounded-md px-2 py-1 text-caption font-medium text-text-secondary transition-colors hover:bg-black/5 hover:text-text-primary"
                   >
-                    Dismiss
+                    {t('onboarding.skills.dismiss')}
                   </button>
                 </section>
               )}
@@ -700,8 +726,13 @@ export function SkillsSetupForm({
 
             {availableSuggestions.length > 0 && (
               <div className="flex flex-col gap-2">
-                <p className="text-caption text-text-muted">Suggested skills</p>
-                <ul aria-label="Suggested skills" className="flex flex-wrap gap-2">
+                <p className="text-caption text-text-muted">
+                  {t('onboarding.skills.suggestedSkillsHeading')}
+                </p>
+                <ul
+                  aria-label={t('onboarding.skills.suggestedSkillsHeading')}
+                  className="flex flex-wrap gap-2"
+                >
                   {availableSuggestions.map((suggestion) => (
                     <li key={suggestion}>
                       <button

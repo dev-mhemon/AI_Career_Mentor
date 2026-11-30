@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { LanguageSwitcher } from '@/components/ui/language-switcher';
 import { requireFastSessionShell } from '@/lib/auth/shell-user';
+import { getServerTranslations } from '@/lib/i18n/server';
 
 function BrandBadgeIcon() {
   return (
@@ -27,14 +29,17 @@ function BrandBadgeIcon() {
 /**
  * Distraction-free layout for the sibling `(onboarding)` route group.
  * Guards access with the shared fast cookie session check, rendering only a
- * minimal brand bar and a clean "Go to Dashboard" escape link (no AppShell or Sidebar).
+ * minimal brand bar, the interactive LanguageSwitcher, and a clean "Go to Dashboard" escape link (no AppShell or Sidebar).
  */
 export default async function OnboardingLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  const fastSession = await requireFastSessionShell();
+  const [fastSession, { t }] = await Promise.all([
+    requireFastSessionShell(),
+    getServerTranslations(),
+  ]);
   if (fastSession.isAdmin) {
     redirect('/admin');
   }
@@ -42,7 +47,7 @@ export default async function OnboardingLayout({
   return (
     <div className="flex min-h-screen flex-col bg-surface-canvas text-text-primary">
       <header className="sticky top-0 z-20 border-b border-border-subtle bg-surface-default/90 backdrop-blur-sm">
-        <div className="mx-auto flex h-16 w-full max-w-4xl items-center justify-between px-4 sm:px-6">
+        <div className="mx-auto flex h-16 w-full max-w-4xl items-center justify-between gap-3 px-4 sm:px-6">
           <Link
             href="/dashboard"
             className="flex items-center gap-2.5 rounded-lg py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
@@ -51,16 +56,19 @@ export default async function OnboardingLayout({
               <BrandBadgeIcon />
             </span>
             <span className="text-sm font-semibold tracking-tight text-text-primary">
-              AI Career Mentor
+              {t('common.brandName')}
             </span>
           </Link>
 
-          <Link
-            href="/dashboard"
-            className="inline-flex min-h-10 items-center justify-center rounded-lg border border-border-default bg-surface-default px-3.5 py-2 text-label-md font-medium text-text-primary transition-colors duration-(--duration-fast) ease-standard hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-          >
-            Go to Dashboard
-          </Link>
+          <div className="flex items-center gap-2.5">
+            <LanguageSwitcher />
+            <Link
+              href="/dashboard"
+              className="inline-flex min-h-10 items-center justify-center rounded-lg border border-border-default bg-surface-default px-3.5 py-2 text-label-md font-medium text-text-primary transition-colors duration-(--duration-fast) ease-standard hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            >
+              {t('onboarding.layout.goToDashboard')}
+            </Link>
+          </div>
         </div>
       </header>
 

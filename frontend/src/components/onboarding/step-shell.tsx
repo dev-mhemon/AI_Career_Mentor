@@ -1,3 +1,5 @@
+'use client';
+
 import type { ReactNode } from 'react';
 import { Alert } from '@/components/ui/alert';
 import {
@@ -5,6 +7,7 @@ import {
   type MultiStepFormStatus,
   type OnboardingStepNumber,
 } from '@/components/ui/multi-step-form-wrapper';
+import { useI18n } from '@/lib/i18n';
 
 export interface StepFrameProps {
   currentStep: OnboardingStepNumber;
@@ -38,6 +41,7 @@ export function StepFrame({
   children,
   actions,
 }: StepFrameProps) {
+  const { t } = useI18n();
   if (!embedded && !inModal) {
     return (
       <MultiStepFormWrapper
@@ -56,7 +60,7 @@ export function StepFrame({
   const submitting = status === 'submitting';
   return (
     <section
-      aria-label={heading ?? `Step ${currentStep}`}
+      aria-label={heading ?? t('ui.stepper.stepFallbackAria', { step: currentStep })}
       aria-busy={submitting ? 'true' : undefined}
       className="flex flex-col gap-6"
     >
@@ -77,7 +81,7 @@ export function StepFrame({
 
       {(errorMessage || status === 'network_error') && (
         <Alert variant="warning" role="alert">
-          {errorMessage || 'Network problem. Your input is kept; try again.'}
+          {errorMessage || t('ui.stepper.networkProblemKeepInput')}
         </Alert>
       )}
 

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import {
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -28,6 +29,12 @@ import { cn } from '@/components/ui/cn';
 import { CheckIcon, ChevronDownIcon } from '@/components/ui/icons';
 import { FieldShell, Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import {
+  createTranslator,
+  readClientLocale,
+  useI18n,
+  type Locale,
+} from '@/lib/i18n';
 import { trackEvent } from '@/lib/telemetry/telemetry';
 import { toneToAlertVariant } from '@/components/ui/multi-step-form-wrapper';
 import { validateDailyHours } from '@/lib/validation/profile-schemas';
@@ -52,18 +59,30 @@ export function validateBoundedText(
   min: number,
   max: number,
   noun: string,
+  locale: Locale = readClientLocale(),
 ): string | null {
+  const t = createTranslator(locale);
+  const localizedNoun =
+    noun === 'Goal'
+      ? t('onboarding.goal.goalNoun')
+      : noun === 'Answer'
+        ? t('onboarding.goal.answerNoun')
+        : noun;
   const text = raw.trim();
   if (MALFORMED_UNICODE.test(text)) {
-    return `${noun} contains characters that are not supported.`;
+    return t('onboarding.goal.unsupportedCharsError', { noun: localizedNoun });
   }
   const length = codePointLength(text);
   if (length < min) {
     return min === 1
-      ? `Enter your ${noun.toLowerCase()}.`
-      : `${noun} must be at least ${min} characters.`;
+      ? t('onboarding.goal.enterNounError', {
+          nounLower: localizedNoun.toLowerCase(),
+        })
+      : t('onboarding.goal.minCharsError', { noun: localizedNoun, min });
   }
-  if (length > max) return `${noun} must be at most ${max} characters.`;
+  if (length > max) {
+    return t('onboarding.goal.maxCharsError', { noun: localizedNoun, max });
+  }
   return null;
 }
 
@@ -393,12 +412,22 @@ export function GoalSetupForm({
   embedded = false,
   inModal = false,
 }: GoalSetupFormProps) {
+  const { locale, t } = useI18n();
   const router = useRouter();
   const fieldId = useId();
   const goalInputId = `${fieldId}-goal`;
   const listboxId = `${fieldId}-goal-listbox`;
   const comboboxRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const targetLevelOptions = useMemo(
+    () => [
+      { value: 'junior' as const, label: t('onboarding.goal.levelJunior') },
+      { value: 'mid' as const, label: t('onboarding.goal.levelMid') },
+      { value: 'senior' as const, label: t('onboarding.goal.levelSenior') },
+    ],
+    [t],
+  );
 
   const rawDraft = useSyncExternalStore(
     subscribeGoalDraft,
@@ -450,10 +479,10 @@ export function GoalSetupForm({
   const trimmedText = text.trim();
   const validation =
     trimmedText.length === 0
-      ? 'Select a role'
-      : validateBoundedText(text, GOAL_TEXT_MIN, GOAL_TEXT_MAX, 'Goal');
+      ? t('onboarding.goal.selectRoleError')
+      : validateBoundedText(text, GOAL_TEXT_MIN, GOAL_TEXT_MAX, 'Goal', locale);
   const showValidation = touched && validation !== null;
-  const hoursCheck = validateDailyHours(dailyHours);
+  const hoursCheck = validateDailyHours(dailyHours, locale);
   const showHoursValidation = hoursTouched && !hoursCheck.ok;
   const showLevelValidation = levelTouched && targetLevel === '';
   const canSubmit =
@@ -646,7 +675,7 @@ export function GoalSetupForm({
       router.push('/onboarding');
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err));
+      setApiError(mapApiError(err, { locale }));
     }
   }
 
@@ -662,14 +691,15 @@ export function GoalSetupForm({
       disabled={pending}
       className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)"
     >
-      {backLabel ?? (inModal ? 'Cancel' : 'Back')}
+      {backLabel ??
+        (inModal ? t('onboarding.common.cancel') : t('onboarding.common.back'))}
     </button>
   ) : (
     <Link
       href="/onboarding"
       className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle"
     >
-      Back
+      {t('onboarding.common.back')}
     </Link>
   );
 
@@ -679,11 +709,11 @@ export function GoalSetupForm({
         currentStep={4}
         embedded={embedded || inModal}
         inModal={inModal}
-        heading={inModal ? undefined : 'What is your career goal?'}
+        heading={inModal ? undefined : t('onboarding.goal.heading')}
         description={
           inModal
             ? undefined
-            : 'Choose or describe the technology role you want to work toward.'
+            : t('onboarding.goal.description')
         }
         status="editing"
         errorMessage={loadError}
@@ -695,10 +725,10 @@ export function GoalSetupForm({
               size={inModal ? 'md' : 'lg'}
               isLoading={pending}
               disabled={!canSubmit}
-              loadingText="Analyzing your goal..."
+              loadingText={t('onboarding.goal.analyzingButton')}
               className={inModal ? 'min-w-[160px]' : 'min-w-[210px]'}
             >
-              Analyze Goal
+              {t('onboarding.goal.analyzeButton')}
             </Button>
           </>
         }
@@ -707,7 +737,7 @@ export function GoalSetupForm({
           <div className="w-full">
             <FieldShell
               id={goalInputId}
-              label="Career goal"
+              label={t('onboarding.goal.fieldLabel')}
               required
               error={showValidation ? (validation ?? undefined) : undefined}
             >
@@ -733,7 +763,7 @@ export function GoalSetupForm({
                   required
                   readOnly={pending}
                   value={text}
-                  placeholder="Select or type a role"
+                  placeholder={t('onboarding.goal.placeholder')}
                   onFocus={() => {
                     if (!pending) setOpen(true);
                   }}
@@ -780,7 +810,7 @@ export function GoalSetupForm({
                   type="button"
                   tabIndex={-1}
                   disabled={pending}
-                  aria-label="Toggle role suggestions"
+                  aria-label={t('onboarding.goal.toggleSuggestionsAria')}
                   aria-expanded={showListbox}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
@@ -803,7 +833,7 @@ export function GoalSetupForm({
                   <ul
                     id={listboxId}
                     role="listbox"
-                    aria-label="Suggested technology roles"
+                    aria-label={t('onboarding.goal.suggestionsListboxAria')}
                     className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-y-auto rounded-md border border-border-default bg-surface-default py-1 shadow-md [scrollbar-width:thin] [scrollbar-color:rgba(148,163,184,0.6)_transparent] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400/50 hover:[&::-webkit-scrollbar-thumb]:bg-slate-400/80 dark:[&::-webkit-scrollbar-thumb]:bg-slate-600/70"
                   >
                     {filteredRoles.map((role, index) => {
@@ -843,7 +873,7 @@ export function GoalSetupForm({
               id="preferred_daily_hours"
               name="preferred_daily_hours"
               variant="number"
-              label="Preferred Daily Hours"
+              label={t('onboarding.goal.dailyHoursLabel')}
               required
               min={0.5}
               max={12}
@@ -851,7 +881,7 @@ export function GoalSetupForm({
               readOnly={pending}
               value={dailyHours}
               error={showHoursValidation && !hoursCheck.ok ? hoursCheck.error : undefined}
-              placeholder="e.g. 2"
+              placeholder={t('onboarding.goal.dailyHoursPlaceholder')}
               className="placeholder:text-slate-400 dark:placeholder:text-slate-500"
               onChange={(e) => {
                 const nextHours = e.target.value;
@@ -876,13 +906,17 @@ export function GoalSetupForm({
             <Select
               id="target_career_level"
               name="target_career_level"
-              label="Target career level"
+              label={t('onboarding.goal.targetLevelLabel')}
               required
               disabled={pending}
               value={targetLevel}
-              placeholder="Select level"
-              options={TARGET_LEVEL_OPTIONS}
-              error={showLevelValidation ? 'Select your target career level.' : undefined}
+              placeholder={t('onboarding.goal.targetLevelPlaceholder')}
+              options={targetLevelOptions}
+              error={
+                showLevelValidation
+                  ? t('onboarding.goal.targetLevelError')
+                  : undefined
+              }
               className={
                 targetLevel === ''
                   ? 'font-light text-slate-400 dark:text-slate-500'
@@ -912,7 +946,7 @@ export function GoalSetupForm({
         </div>
 
         <span role="status" aria-live="polite" className="sr-only">
-          {pending ? 'Analyzing your goal. This usually takes a few seconds.' : ''}
+          {pending ? t('onboarding.goal.analyzingSr') : ''}
         </span>
 
         {apiError && (
@@ -921,19 +955,22 @@ export function GoalSetupForm({
             role="alert"
             title={
               outOfScope
-                ? 'Technology goals only'
+                ? t('onboarding.goal.outOfScopeTitle')
                 : limitReached
-                  ? 'Goal limit reached'
+                  ? t('onboarding.goal.limitReachedTitle')
                   : undefined
             }
             action={
               limitReached
-                ? { label: 'Manage your goals', href: '/career-profile' }
+                ? {
+                    label: t('onboarding.goal.manageGoalsAction'),
+                    href: '/career-profile',
+                  }
                 : undefined
             }
           >
             {apiError.message}
-            {outOfScope && ' Pick one of the example roles above or describe a technology role in your own words.'}
+            {outOfScope && t('onboarding.goal.outOfScopeSuffix')}
           </Alert>
         )}
       </StepFrame>

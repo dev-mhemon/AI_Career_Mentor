@@ -48,6 +48,7 @@ import {
   validateOptionalBdPhone,
   validateOptionalEmail,
 } from '@/lib/validation/profile-schemas';
+import { useI18n } from '@/lib/i18n';
 
 const DRAFT_STORAGE_KEY = 'mentor_onboarding_profile_draft';
 
@@ -69,31 +70,6 @@ const EMPTY_CONTACT: ProfileContactInfo = {
 
 const MemoizedInput = memo(Input);
 
-const EXPERIENCE_LEVEL_OPTIONS = (
-  <>
-    <option value="">Select your experience level</option>
-    <option value="beginner">
-      Beginner — Complete newcomer or student
-    </option>
-    <option value="junior">
-      Junior — Early-career developer (0–2 years)
-    </option>
-    <option value="mid">
-      Mid-Level — Solid hands-on experience (2–5 years)
-    </option>
-    <option value="senior">
-      Senior — Experienced engineer or lead (5+ years)
-    </option>
-  </>
-);
-
-const VERIFIED_BADGE = (
-  <span className="inline-flex items-center gap-1 rounded-full border border-feedback-success-border bg-feedback-success-background px-2 py-0.5 text-caption font-medium text-feedback-success-text">
-    <CheckCircleIcon className="h-3 w-3 shrink-0 text-feedback-success-icon" />
-    <span>Verified</span>
-  </span>
-);
-
 const ExperienceLevelField = memo(function ExperienceLevelField({
   selectRef,
   value,
@@ -107,12 +83,13 @@ const ExperienceLevelField = memo(function ExperienceLevelField({
   isPending: boolean;
   onChange: (e: ChangeEvent<HTMLSelectElement>) => void;
 }) {
+  const { t } = useI18n();
   return (
     <Select
       ref={selectRef}
       id="experience_level"
       name="experience_level"
-      label="Experience Level"
+      label={t('onboarding.profile.experienceLevelLabel')}
       required
       aria-disabled={isPending || undefined}
       tabIndex={isPending ? -1 : undefined}
@@ -124,7 +101,19 @@ const ExperienceLevelField = memo(function ExperienceLevelField({
           'pointer-events-none bg-surface-subtle opacity-(--opacity-disabled)',
       )}
     >
-      {EXPERIENCE_LEVEL_OPTIONS}
+      <option value="">{t('onboarding.profile.experienceSelectPlaceholder')}</option>
+      <option value="beginner">
+        {t('onboarding.profile.experienceBeginner')}
+      </option>
+      <option value="junior">
+        {t('onboarding.profile.experienceJunior')}
+      </option>
+      <option value="mid">
+        {t('onboarding.profile.experienceMid')}
+      </option>
+      <option value="senior">
+        {t('onboarding.profile.experienceSenior')}
+      </option>
     </Select>
   );
 });
@@ -142,6 +131,7 @@ const ProfileFormFooter = memo(function ProfileFormFooter({
   standalone?: boolean;
   onBack?: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <div className="mt-8 flex flex-col-reverse gap-3 border-t border-border-subtle pt-6 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800/80">
       {onBack ? (
@@ -151,7 +141,7 @@ const ProfileFormFooter = memo(function ProfileFormFooter({
           disabled={isPending}
           className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)"
         >
-          Back
+          {t('onboarding.common.back')}
         </button>
       ) : embedded || standalone ? (
         <span aria-hidden="true" className="hidden sm:block" />
@@ -160,7 +150,7 @@ const ProfileFormFooter = memo(function ProfileFormFooter({
           href="/dashboard"
           className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-transparent px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800/70"
         >
-          Go to Dashboard
+          {t('onboarding.common.goToDashboard')}
         </Link>
       )}
 
@@ -170,10 +160,16 @@ const ProfileFormFooter = memo(function ProfileFormFooter({
         size="lg"
         isLoading={isPending}
         disabled={!canSubmit || isPending}
-        loadingText={standalone ? 'Saving changes...' : 'Saving profile...'}
+        loadingText={
+          standalone
+            ? t('onboarding.profile.savingChanges')
+            : t('onboarding.profile.savingProfile')
+        }
         className="min-w-[160px]"
       >
-        {standalone ? 'Save Changes' : 'Save & Next'}
+        {standalone
+          ? t('onboarding.profile.saveChanges')
+          : t('onboarding.common.saveAndNext')}
       </Button>
     </div>
   );
@@ -342,6 +338,7 @@ function ProfileSetupFormInner({
   onBack,
   embedded = false,
 }: ProfileSetupFormProps) {
+  const { locale, t } = useI18n();
   const isStandalone = mode === 'standalone';
   const router = useRouter();
   const appShell = useOptionalAppShellContext();
@@ -832,12 +829,12 @@ function ProfileSetupFormInner({
 
   const handleFullNameBlur = useCallback(
     (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      const check = validateFullName(e.target.value);
+      const check = validateFullName(e.target.value, locale);
       if (check.ok && check.value !== formStateRef.current.values.full_name) {
         commitFieldPatch({ full_name: check.value });
       }
     },
-    [commitFieldPatch],
+    [commitFieldPatch, locale],
   );
 
   const handleEmailChange = useCallback(
@@ -854,12 +851,12 @@ function ProfileSetupFormInner({
   const handleEmailBlur = useCallback(
     (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (emailVerified || !e.target.value.trim()) return;
-      const check = validateOptionalEmail(e.target.value);
+      const check = validateOptionalEmail(e.target.value, locale);
       if (check.ok && check.value !== formStateRef.current.values.email) {
         commitFieldPatch({ email: check.value });
       }
     },
-    [commitFieldPatch, emailVerified],
+    [commitFieldPatch, emailVerified, locale],
   );
 
   const handlePhoneChange = useCallback(
@@ -927,14 +924,14 @@ function ProfileSetupFormInner({
 
     const errors: Partial<Record<ProfileSetupFieldKey, string>> = {};
 
-    const fullNameCheck = validateFullName(values.full_name);
+    const fullNameCheck = validateFullName(values.full_name, locale);
     if (!fullNameCheck.ok) {
       errors.full_name = fullNameCheck.error;
     }
 
     const emailCheck = emailVerified
       ? { ok: true as const, value: normalizeEmail(contactEmailProp) }
-      : validateOptionalEmail(displayedEmail);
+      : validateOptionalEmail(displayedEmail, locale);
     if (!emailCheck.ok) {
       errors.email = emailCheck.error;
     }
@@ -945,7 +942,7 @@ function ProfileSetupFormInner({
           value:
             normalizeBdPhone(contactPhoneProp) ?? contactPhoneProp.trim(),
         }
-      : validateOptionalBdPhone(displayedPhone);
+      : validateOptionalBdPhone(displayedPhone, locale);
     if (!phoneCheck.ok) {
       errors.phone = phoneCheck.error;
     }
@@ -956,27 +953,27 @@ function ProfileSetupFormInner({
       !emailCheck.value &&
       !phoneCheck.value
     ) {
-      errors.email = 'Enter a valid email address or phone number.';
+      errors.email = t('onboarding.profile.contactRequiredError');
     }
 
-    const roleCheck = validateCurrentRole(values.current_role);
+    const roleCheck = validateCurrentRole(values.current_role, locale);
     if (!roleCheck.ok) {
       errors.current_role = roleCheck.error;
     }
 
-    const eduCheck = validateEducation(values.education);
+    const eduCheck = validateEducation(values.education, locale);
     if (!eduCheck.ok) {
       errors.education = eduCheck.error;
     }
 
-    const levelCheck = validateExperienceLevel(values.experience_level);
+    const levelCheck = validateExperienceLevel(values.experience_level, locale);
     if (!levelCheck.ok) {
       errors.experience_level = levelCheck.error;
     }
 
     const resolvedSubmitTimezone =
       sanitizeIanaTimezone(values.timezone) ?? detectBrowserTimezone();
-    const tzCheck = validateIanaTimezone(resolvedSubmitTimezone);
+    const tzCheck = validateIanaTimezone(resolvedSubmitTimezone, locale);
     if (!tzCheck.ok) {
       errors.timezone = tzCheck.error;
     }
@@ -1041,19 +1038,30 @@ function ProfileSetupFormInner({
     hasRequiredContact &&
     isDirty;
 
+  const verifiedBadge = useMemo(
+    () => (
+      <span className="inline-flex items-center gap-1 rounded-full border border-feedback-success-border bg-feedback-success-background px-2 py-0.5 text-caption font-medium text-feedback-success-text">
+        <CheckCircleIcon className="h-3 w-3 shrink-0 text-feedback-success-icon" />
+        <span>{t('onboarding.profile.verifiedBadge')}</span>
+      </span>
+    ),
+    [t],
+  );
+
   return (
     <div className="flex flex-col gap-6">
       {isStandalone ? null : embedded ? (
         <div className="flex flex-col gap-1">
           <h1 dir="auto" className="text-heading-xl text-text-primary">
-            Complete Your Profile
+            {t('onboarding.profile.heading')}
           </h1>
           <p dir="auto" className="text-body-sm text-text-secondary">
-            Tell us who you are and your current experience level. Fields marked with{' '}
+            {t('onboarding.profile.descriptionPrefix')}{' '}
             <span aria-hidden="true" className="font-medium text-text-danger">
               *
             </span>
-            <span className="sr-only">an asterisk</span> are required.
+            <span className="sr-only">{t('onboarding.profile.asteriskSr')}</span>{' '}
+            {t('onboarding.profile.descriptionSuffix')}
           </p>
         </div>
       ) : (
@@ -1066,7 +1074,7 @@ function ProfileSetupFormInner({
         <Alert
           variant="warning"
           role="alert"
-          title="Could not load saved profile"
+          title={t('onboarding.profile.loadErrorTitle')}
         >
           {loadError}
         </Alert>
@@ -1078,7 +1086,7 @@ function ProfileSetupFormInner({
           aria-live="polite"
           className="text-caption text-text-muted"
         >
-          Draft restored — your unsaved edits are loaded for this session.
+          {t('onboarding.profile.draftRestored')}
         </p>
       )}
 
@@ -1101,7 +1109,9 @@ function ProfileSetupFormInner({
           autoDismissMs={4000}
           onDismiss={handleDismissSuccessToast}
         >
-          {isStandalone ? 'Profile updated successfully.' : 'Profile saved.'}
+          {isStandalone
+            ? t('onboarding.profile.profileUpdatedToast')
+            : t('onboarding.profile.profileSavedToast')}
         </Toast>
       )}
 
@@ -1118,14 +1128,14 @@ function ProfileSetupFormInner({
           id="full_name"
           name="full_name"
           variant="text"
-          label="Full Name"
+          label={t('onboarding.profile.fullNameLabel')}
           required
           maxLength={FULL_NAME_MAX}
           autoComplete="name"
           readOnly={isPending}
           value={values.full_name}
           error={fullNameError}
-          placeholder="Enter your full name"
+          placeholder={t('onboarding.profile.fullNamePlaceholder')}
           onChange={handleFullNameChange}
           onBlur={handleFullNameBlur}
         />
@@ -1137,12 +1147,12 @@ function ProfileSetupFormInner({
               id="email"
               name="email"
               variant="email"
-              label="Email Address"
+              label={t('onboarding.profile.emailLabel')}
               readOnly={emailVerified || isPending}
-              labelBadge={emailVerified ? VERIFIED_BADGE : undefined}
+              labelBadge={emailVerified ? verifiedBadge : undefined}
               value={displayedEmail}
               error={emailError}
-              placeholder="Enter your email"
+              placeholder={t('onboarding.profile.emailPlaceholder')}
               onChange={handleEmailChange}
               onBlur={handleEmailBlur}
             />
@@ -1151,18 +1161,18 @@ function ProfileSetupFormInner({
               id="phone"
               name="phone"
               variant="phone_bd"
-              label="Phone Number"
+              label={t('onboarding.profile.phoneLabel')}
               readOnly={phoneVerified || isPending}
-              labelBadge={phoneVerified ? VERIFIED_BADGE : undefined}
+              labelBadge={phoneVerified ? verifiedBadge : undefined}
               value={displayedPhone}
               error={phoneError}
-              placeholder="01XXXXXXXXX"
+              placeholder={t('onboarding.profile.phonePlaceholder')}
               onChange={handlePhoneChange}
             />
           </div>
           {showContactHelper && (
             <p className="text-caption text-text-secondary">
-              Provide at least one contact method (email or phone).
+              {t('onboarding.profile.contactHelper')}
             </p>
           )}
         </div>
@@ -1184,12 +1194,12 @@ function ProfileSetupFormInner({
             id="education"
             name="education"
             variant="text"
-            label="Education (Optional)"
+            label={t('onboarding.profile.educationLabel')}
             maxLength={EDUCATION_MAX}
             readOnly={isPending}
             value={values.education}
             error={educationError}
-            placeholder="e.g. BSc in CSE, Diploma in Engineering"
+            placeholder={t('onboarding.profile.educationPlaceholder')}
             onChange={handleEducationChange}
           />
         </div>
@@ -1201,13 +1211,13 @@ function ProfileSetupFormInner({
             id="current_role"
             name="current_role"
             variant="text"
-            label="Current Role / Profession"
+            label={t('onboarding.profile.currentRoleLabel')}
             required
             maxLength={CURRENT_ROLE_MAX}
             readOnly={isPending}
             value={values.current_role}
             error={currentRoleError}
-            placeholder="e.g. Student, Frontend Developer, QA Engineer"
+            placeholder={t('onboarding.profile.currentRolePlaceholder')}
             onChange={handleCurrentRoleChange}
           />
 

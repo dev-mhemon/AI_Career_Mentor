@@ -20,6 +20,7 @@ import {
   type M05OperationOutput,
 } from '@/lib/api/client';
 import { toActionFailure, type ActionResult } from '@/lib/api/error-mapper';
+import { getServerLocale } from '@/lib/i18n/server';
 import { computeProfileCompletion } from '@/lib/onboarding/completion';
 import { OnboardingWizard } from '@/components/onboarding/onboarding-wizard';
 
@@ -58,9 +59,11 @@ async function runOperation<K extends M05OperationName>(
   input: M05OperationInput<K>,
   readOnly: boolean,
 ): Promise<ActionResult<M05OperationOutput<K>>> {
+  const locale = await getServerLocale();
   if (!ALLOWED_OPERATIONS.has(op)) {
     return toActionFailure(
       new ApiError(403, 'Operation not allowed', 'INVALID_OPERATION'),
+      locale,
     );
   }
   try {
@@ -79,7 +82,7 @@ async function runOperation<K extends M05OperationName>(
     return { ok: true, data };
   } catch (err) {
     if (isNextRedirect(err)) throw err;
-    return toActionFailure(err);
+    return toActionFailure(err, locale);
   }
 }
 

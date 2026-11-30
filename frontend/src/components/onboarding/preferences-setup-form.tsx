@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { LearningPreference, ProfileResponse } from '@/lib/api/client';
 import {
   mapApiError,
@@ -14,32 +14,43 @@ import { Button } from '@/components/ui/button';
 import { CareerCard, CareerCardGroup } from '@/components/ui/career-card';
 import { toneToAlertVariant } from '@/components/ui/multi-step-form-wrapper';
 import { Toast } from '@/components/ui/toast';
+import { useI18n, type MessageKey } from '@/lib/i18n';
 import { StepFrame } from './step-shell';
 
 export const LEARNING_PREFERENCE_OPTIONS: ReadonlyArray<{
   value: LearningPreference;
   title: string;
   description: string;
+  titleKey: MessageKey;
+  descriptionKey: MessageKey;
 }> = [
   {
     value: 'reading',
     title: 'Reading',
     description: 'Learn from docs, articles and written explanations.',
+    titleKey: 'onboarding.preferences.readingTitle',
+    descriptionKey: 'onboarding.preferences.readingDesc',
   },
   {
     value: 'hands_on',
     title: 'Hands-on',
     description: 'Learn by building, experimenting and practicing.',
+    titleKey: 'onboarding.preferences.handsOnTitle',
+    descriptionKey: 'onboarding.preferences.handsOnDesc',
   },
   {
     value: 'visual',
     title: 'Visual',
     description: 'Learn from diagrams, walkthroughs and visual material.',
+    titleKey: 'onboarding.preferences.visualTitle',
+    descriptionKey: 'onboarding.preferences.visualDesc',
   },
   {
     value: 'mixed',
     title: 'Mixed',
     description: 'A balanced blend of reading, practice and visuals.',
+    titleKey: 'onboarding.preferences.mixedTitle',
+    descriptionKey: 'onboarding.preferences.mixedDesc',
   },
 ];
 
@@ -79,6 +90,7 @@ export function PreferencesSetupForm({
   embedded = false,
   inModal = false,
 }: PreferencesSetupFormProps) {
+  const { locale, t } = useI18n();
   const isStandalone = mode === 'standalone';
   const isEmbedded = embedded || isStandalone || inModal;
   const router = useRouter();
@@ -88,6 +100,16 @@ export function PreferencesSetupForm({
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [apiError, setApiError] = useState<MappedError | null>(null);
+
+  const preferenceOptions = useMemo(
+    () =>
+      LEARNING_PREFERENCE_OPTIONS.map((opt) => ({
+        value: opt.value,
+        title: t(opt.titleKey),
+        description: t(opt.descriptionKey),
+      })),
+    [t],
+  );
 
   useEffect(() => {
     onPendingChange?.(pending);
@@ -108,7 +130,7 @@ export function PreferencesSetupForm({
       });
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err));
+      setApiError(mapApiError(err, { locale }));
       return;
     }
     if (!result.ok) {
@@ -123,7 +145,7 @@ export function PreferencesSetupForm({
     }
     if (isStandalone) {
       setPending(false);
-      setSuccessToast('Learning preferences updated.');
+      setSuccessToast(t('onboarding.preferences.preferencesUpdatedToast'));
       return;
     }
     if (
@@ -144,7 +166,7 @@ export function PreferencesSetupForm({
         disabled={pending}
         onClick={onCancel}
       >
-        Cancel
+        {t('onboarding.common.cancel')}
       </Button>
     ) : (
       <span aria-hidden="true" className="hidden sm:block" />
@@ -156,14 +178,14 @@ export function PreferencesSetupForm({
       disabled={pending}
       className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)"
     >
-      Back
+      {t('onboarding.common.back')}
     </button>
   ) : (
     <Link
       href="/onboarding"
       className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle"
     >
-      Back
+      {t('onboarding.common.back')}
     </Link>
   );
 
@@ -173,11 +195,13 @@ export function PreferencesSetupForm({
         currentStep={3}
         embedded={isEmbedded}
         inModal={isStandalone || inModal}
-        heading={isStandalone || inModal ? undefined : 'How do you like to learn?'}
+        heading={
+          isStandalone || inModal ? undefined : t('onboarding.preferences.heading')
+        }
         description={
           isStandalone || inModal
             ? undefined
-            : 'Pick the style that fits you best. You can change it later.'
+            : t('onboarding.preferences.description')
         }
         status="editing"
         errorMessage={loadError ?? null}
@@ -189,19 +213,21 @@ export function PreferencesSetupForm({
               size={isStandalone ? 'md' : 'lg'}
               disabled={!selected || pending}
               isLoading={pending}
-              loadingText="Saving..."
+              loadingText={t('onboarding.preferences.saving')}
               className={isStandalone ? 'min-w-[160px]' : 'min-w-[160px]'}
             >
-              {isStandalone ? 'Save Preferences' : 'Save & Next'}
+              {isStandalone
+                ? t('onboarding.preferences.savePreferences')
+                : t('onboarding.common.saveAndNext')}
             </Button>
           </>
         }
       >
         <CareerCardGroup
-          label="Learning preference"
+          label={t('onboarding.preferences.groupAria')}
           className="grid grid-cols-1 gap-3 lg:grid-cols-2"
         >
-          {LEARNING_PREFERENCE_OPTIONS.map((option) => (
+          {preferenceOptions.map((option) => (
             <CareerCard
               key={option.value}
               title={option.title}
@@ -215,7 +241,7 @@ export function PreferencesSetupForm({
 
         {!selected && (
           <p className="text-body-sm text-text-secondary">
-            Choose one option to continue.
+            {t('onboarding.preferences.chooseOnePrompt')}
           </p>
         )}
 
