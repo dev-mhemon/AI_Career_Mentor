@@ -50,8 +50,9 @@ const MAX_PAGE_LIMIT = 100;
 
 const BANGLA_CHAR_PATTERN = /[\u0980-\u09ff]/;
 const LATIN_LETTER_PATTERN = /[a-zA-Z]/;
-const VALID_QVALUE_PATTERN = /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/;
-const BANGLA_LANG_TAG_PATTERN = /^bn(?:[-_]|$)/;
+const VALID_QVALUE_PATTERN = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
+const VALID_LANG_RANGE_PATTERN = /^(?:\*|[a-z]{1,8}(?:-[a-z0-9]{1,8})*)$/;
+const BANGLA_LANG_TAG_PATTERN = /^bn(?:-|$)/;
 
 interface CareerRoleRow {
   id: string;
@@ -143,7 +144,7 @@ export function isBanglaAcceptLanguage(acceptLanguage?: string): boolean {
     }
     const [rawTag, ...params] = trimmedPart.split(';');
     const tag = rawTag.trim().toLowerCase();
-    if (!tag) {
+    if (!tag || !VALID_LANG_RANGE_PATTERN.test(tag)) {
       continue;
     }
 

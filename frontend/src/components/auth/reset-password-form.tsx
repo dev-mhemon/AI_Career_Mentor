@@ -47,7 +47,15 @@ import {
   validatePassword,
   validatePasswordMatch,
 } from "@/lib/validation/auth-schemas";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
+
+type LocalizedFieldError = (locale: Locale, t: TranslateFn) => string;
+
+function validationErrorText<T>(
+  result: { ok: true; value: T } | { ok: false; error: string },
+): string {
+  return result.ok ? "" : result.error;
+}
 
 const MemoizedInput = memo(Input);
 
@@ -145,7 +153,9 @@ export function ResetPasswordForm() {
   const [isResending, setIsResending] = useState(false);
   const [resendError, setResendError] = useState<ActionErrorLike | null>(null);
   const [resendSuccess, setResendSuccess] = useState<string | null>(null);
-  const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
+  const [clientErrors, setClientErrors] = useState<
+    Record<string, LocalizedFieldError>
+  >({});
   const { visibleState: visibleAlertState, onFormActivity } =
     useDismissedActionState(state);
   const [dismissedServer, setDismissedServer] = useState<{
@@ -278,7 +288,7 @@ export function ResetPasswordForm() {
   ]);
 
   const setFieldError = useCallback(
-    (field: string, error?: string) =>
+    (field: string, error?: LocalizedFieldError) =>
       setClientErrors((prev) => {
         if (!error) {
           if (!prev[field]) return prev;
@@ -585,16 +595,33 @@ export function ResetPasswordForm() {
             return;
           }
           const form = e.currentTarget;
-          const errors: Record<string, string> = {};
-          const otpCheck = validateOtp(
-            (form.elements.namedItem("code") as HTMLInputElement).value,
+          const errors: Record<string, LocalizedFieldError> = {};
+          const codeSnapshot = (
+            form.elements.namedItem("code") as HTMLInputElement
+          ).value;
+          const otpCheck = validateOtp(codeSnapshot, locale);
+          if (!otpCheck.ok) {
+            errors.code = (l) =>
+              validationErrorText(validateOtp(codeSnapshot, l));
+          }
+          const pwSnapshot = password;
+          const pw = validatePassword(pwSnapshot, locale);
+          if (!pw.ok) {
+            errors.new_password = (l) =>
+              validationErrorText(validatePassword(pwSnapshot, l));
+          }
+          const confirmSnapshot = confirm;
+          const match = validatePasswordMatch(
+            pwSnapshot,
+            confirmSnapshot,
             locale,
           );
-          if (!otpCheck.ok) errors.code = otpCheck.error;
-          const pw = validatePassword(password, locale);
-          if (!pw.ok) errors.new_password = pw.error;
-          const match = validatePasswordMatch(password, confirm, locale);
-          if (!match.ok) errors.confirm_new_password = match.error;
+          if (!match.ok) {
+            errors.confirm_new_password = (l) =>
+              validationErrorText(
+                validatePasswordMatch(pwSnapshot, confirmSnapshot, l),
+              );
+          }
           if (Object.keys(errors).length) {
             e.preventDefault();
             setClientErrors(errors);
@@ -629,7 +656,7 @@ export function ResetPasswordForm() {
             required
             readOnly={isPending || isOtpConsumedLocked}
             value={code}
-            error={clientErrors.code ?? serverFieldError("code")}
+            error={clientErrors.code?.(locale, t) ?? serverFieldError("code")}
             onChange={handleCodeChange}
           />
 
@@ -702,7 +729,10 @@ export function ResetPasswordForm() {
             maxLength={PASSWORD_MAX}
             readOnly={isPending || isOtpConsumedLocked}
             value={password}
-            error={clientErrors.new_password ?? serverFieldError("new_password")}
+            error={
+              clientErrors.new_password?.(locale, t) ??
+              serverFieldError("new_password")
+            }
             onChange={handlePasswordChange}
             placeholder={t("auth.resetPassword.newPasswordPlaceholder")}
           />
@@ -721,7 +751,7 @@ export function ResetPasswordForm() {
           readOnly={isPending || isOtpConsumedLocked}
           value={confirm}
           error={
-            clientErrors.confirm_new_password ??
+            clientErrors.confirm_new_password?.(locale, t) ??
             serverFieldError("confirm_new_password")
           }
           onChange={handleConfirmChange}

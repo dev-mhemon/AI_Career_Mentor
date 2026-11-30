@@ -179,7 +179,7 @@ export default async function LandingPage() {
 
   const skillComparisonRows = [
     {
-      skill: "System Design",
+      skill: t("landing.features.skillSystemDesign"),
       baseline: 32,
       target: 78,
       gap: t("landing.preview.gapMissing"),
@@ -187,7 +187,7 @@ export default async function LandingPage() {
         "border-gap-missing-border bg-gap-missing-background text-gap-missing-text",
     },
     {
-      skill: "Testing & QA",
+      skill: t("landing.features.skillTestingQa"),
       baseline: 68,
       target: 86,
       gap: t("landing.preview.gapStrengthen"),

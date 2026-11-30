@@ -48,7 +48,15 @@ import {
   validateOptionalBdPhone,
   validateOptionalEmail,
 } from '@/lib/validation/profile-schemas';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type Locale, type TranslateFn } from '@/lib/i18n';
+
+type LocalizedFieldError = (locale: Locale, t: TranslateFn) => string;
+
+function validationErrorText<T>(
+  result: { ok: true; value: T } | { ok: false; error: string },
+): string {
+  return result.ok ? '' : result.error;
+}
 
 const DRAFT_STORAGE_KEY = 'mentor_onboarding_profile_draft';
 
@@ -402,7 +410,7 @@ function ProfileSetupFormInner({
 
   const [lastHandledState, setLastHandledState] = useState(state);
   const [clientErrors, setClientErrors] = useState<
-    Partial<Record<ProfileSetupFieldKey, string>>
+    Partial<Record<ProfileSetupFieldKey, LocalizedFieldError>>
   >({});
   const [dismissedServer, setDismissedServer] = useState<{
     ref: ProfileSetupActionState;
@@ -728,7 +736,7 @@ function ProfileSetupFormInner({
   }, [visibleAlertState]);
 
   const setFieldError = useCallback(
-    (field: ProfileSetupFieldKey, error?: string) => {
+    (field: ProfileSetupFieldKey, error?: LocalizedFieldError) => {
       setClientErrors((prev) => {
         if (!error) {
           if (!prev[field]) return prev;
@@ -755,7 +763,8 @@ function ProfileSetupFormInner({
   }, []);
 
   const getFieldError = (field: ProfileSetupFieldKey): string | undefined => {
-    if (clientErrors[field]) return clientErrors[field];
+    const clientResolver = clientErrors[field];
+    if (clientResolver) return clientResolver(locale, t);
     if (
       dismissedServer?.ref === state &&
       dismissedServer.fields.has(field)
@@ -922,29 +931,36 @@ function ProfileSetupFormInner({
       return;
     }
 
-    const errors: Partial<Record<ProfileSetupFieldKey, string>> = {};
+    const errors: Partial<Record<ProfileSetupFieldKey, LocalizedFieldError>> =
+      {};
 
-    const fullNameCheck = validateFullName(values.full_name, locale);
+    const fullNameSnapshot = values.full_name;
+    const fullNameCheck = validateFullName(fullNameSnapshot, locale);
     if (!fullNameCheck.ok) {
-      errors.full_name = fullNameCheck.error;
+      errors.full_name = (l) =>
+        validationErrorText(validateFullName(fullNameSnapshot, l));
     }
 
+    const emailSnapshot = displayedEmail;
     const emailCheck = emailVerified
       ? { ok: true as const, value: normalizeEmail(contactEmailProp) }
-      : validateOptionalEmail(displayedEmail, locale);
+      : validateOptionalEmail(emailSnapshot, locale);
     if (!emailCheck.ok) {
-      errors.email = emailCheck.error;
+      errors.email = (l) =>
+        validationErrorText(validateOptionalEmail(emailSnapshot, l));
     }
 
+    const phoneSnapshot = displayedPhone;
     const phoneCheck = phoneVerified
       ? {
           ok: true as const,
           value:
             normalizeBdPhone(contactPhoneProp) ?? contactPhoneProp.trim(),
         }
-      : validateOptionalBdPhone(displayedPhone, locale);
+      : validateOptionalBdPhone(phoneSnapshot, locale);
     if (!phoneCheck.ok) {
-      errors.phone = phoneCheck.error;
+      errors.phone = (l) =>
+        validationErrorText(validateOptionalBdPhone(phoneSnapshot, l));
     }
 
     if (
@@ -953,29 +969,36 @@ function ProfileSetupFormInner({
       !emailCheck.value &&
       !phoneCheck.value
     ) {
-      errors.email = t('onboarding.profile.contactRequiredError');
+      errors.email = (_l, tr) => tr('onboarding.profile.contactRequiredError');
     }
 
-    const roleCheck = validateCurrentRole(values.current_role, locale);
+    const roleSnapshot = values.current_role;
+    const roleCheck = validateCurrentRole(roleSnapshot, locale);
     if (!roleCheck.ok) {
-      errors.current_role = roleCheck.error;
+      errors.current_role = (l) =>
+        validationErrorText(validateCurrentRole(roleSnapshot, l));
     }
 
-    const eduCheck = validateEducation(values.education, locale);
+    const eduSnapshot = values.education;
+    const eduCheck = validateEducation(eduSnapshot, locale);
     if (!eduCheck.ok) {
-      errors.education = eduCheck.error;
+      errors.education = (l) =>
+        validationErrorText(validateEducation(eduSnapshot, l));
     }
 
-    const levelCheck = validateExperienceLevel(values.experience_level, locale);
+    const levelSnapshot = values.experience_level;
+    const levelCheck = validateExperienceLevel(levelSnapshot, locale);
     if (!levelCheck.ok) {
-      errors.experience_level = levelCheck.error;
+      errors.experience_level = (l) =>
+        validationErrorText(validateExperienceLevel(levelSnapshot, l));
     }
 
     const resolvedSubmitTimezone =
       sanitizeIanaTimezone(values.timezone) ?? detectBrowserTimezone();
     const tzCheck = validateIanaTimezone(resolvedSubmitTimezone, locale);
     if (!tzCheck.ok) {
-      errors.timezone = tzCheck.error;
+      errors.timezone = (l) =>
+        validationErrorText(validateIanaTimezone(resolvedSubmitTimezone, l));
     }
 
     if (Object.keys(errors).length > 0) {

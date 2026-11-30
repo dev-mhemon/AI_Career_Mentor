@@ -238,7 +238,12 @@ export function SkillsSetupForm({
       ? currentUnresolved.input
       : null;
   const [draftError, setDraftError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<
+    | { type: 'removed'; label: string }
+    | { type: 'added'; label: string }
+    | { type: 'saved_alias'; input: string }
+    | null
+  >(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [apiError, setApiError] = useState<MappedError | null>(null);
@@ -385,11 +390,7 @@ export function SkillsSetupForm({
     commitEntries(entriesRef.current.filter((e) => e.key !== target));
     setDraftError(null);
     setApiError(null);
-    setNotice(
-      removed
-        ? t('onboarding.skills.removedNotice', { label: removed.label })
-        : null,
-    );
+    setNotice(removed ? { type: 'removed', label: removed.label } : null);
   }
 
   function changeNone(next: boolean) {
@@ -433,7 +434,7 @@ export function SkillsSetupForm({
       setUnresolvedQueue((prev) =>
         prev.filter((item) => item.input.trim().toLowerCase() !== resolvedKey),
       );
-      setNotice(t('onboarding.skills.addedNotice', { label: candidateName }));
+      setNotice({ type: 'added', label: candidateName });
       return;
     }
 
@@ -461,9 +462,7 @@ export function SkillsSetupForm({
     setUnresolvedQueue((prev) =>
       prev.filter((item) => item.input.trim().toLowerCase() !== resolvedKey),
     );
-    setNotice(
-      t('onboarding.skills.savedAliasNotice', { input: inputLabel }),
-    );
+    setNotice({ type: 'saved_alias', input: inputLabel });
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -752,7 +751,13 @@ export function SkillsSetupForm({
         )}
 
         <p role="status" aria-live="polite" className="text-caption text-text-secondary empty:hidden">
-          {notice}
+          {notice
+            ? notice.type === 'removed'
+              ? t('onboarding.skills.removedNotice', { label: notice.label })
+              : notice.type === 'added'
+                ? t('onboarding.skills.addedNotice', { label: notice.label })
+                : t('onboarding.skills.savedAliasNotice', { input: notice.input })
+            : null}
         </p>
 
         {apiError && (

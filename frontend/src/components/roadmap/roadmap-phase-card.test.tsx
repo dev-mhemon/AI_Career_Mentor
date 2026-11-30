@@ -23,7 +23,7 @@ describe('RoadmapPhaseCard (Component 16, C09 §2.4)', () => {
     expect(screen.getByText('Draft')).toBeInTheDocument();
     expect(screen.getByText('4 topics')).toBeInTheDocument();
     expect(
-      screen.getByText(/~12h · আনুমানিক সময় — Guidance only/),
+      screen.getByText(/~12h · Estimated time — Guidance only/),
     ).toBeInTheDocument();
     expect(screen.getByText('Topic list slot')).toBeInTheDocument();
   });

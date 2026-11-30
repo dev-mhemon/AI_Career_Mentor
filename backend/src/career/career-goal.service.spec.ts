@@ -168,6 +168,11 @@ describe('CareerGoalService (EP-C01–EP-C07, R07, R24, R29)', () => {
       expect(isBanglaAcceptLanguage('en-US,en;q=0.9,bn;q=0.8')).toBe(false);
       expect(isBanglaAcceptLanguage('en,bn')).toBe(false);
       expect(isBanglaAcceptLanguage('bn;q=0,en;q=0.5')).toBe(false);
+      expect(isBanglaAcceptLanguage('bn;q=1.,en;q=0.8')).toBe(true);
+      expect(isBanglaAcceptLanguage('bn;q=0.,en;q=0.8')).toBe(false);
+      expect(isBanglaAcceptLanguage('bn-;q=1,en;q=0.9')).toBe(false);
+      expect(isBanglaAcceptLanguage('-bn;q=1,en;q=0.9')).toBe(false);
+      expect(isBanglaAcceptLanguage('bn--BD;q=1,en;q=0.9')).toBe(false);
       expect(isBanglaAcceptLanguage('bn;q=invalid')).toBe(false);
       expect(isBanglaAcceptLanguage('bnt-US')).toBe(false);
       expect(isBanglaAcceptLanguage('')).toBe(false);
@@ -177,6 +182,12 @@ describe('CareerGoalService (EP-C01–EP-C07, R07, R24, R29)', () => {
       expect(
         resolveGoalUiLanguage('Backend Engineer', 'bn-BD,bn;q=0.9,en;q=0.8'),
       ).toBe('bn');
+      expect(
+        resolveGoalUiLanguage('Backend Engineer', 'bn;q=1.,en;q=0.8'),
+      ).toBe('bn');
+      expect(
+        resolveGoalUiLanguage('Backend Engineer', 'bn-;q=1,en;q=0.9'),
+      ).toBe('en');
       expect(resolveGoalUiLanguage('Backend Engineer')).toBe('en');
       expect(
         resolveGoalUiLanguage('Backend Engineer', 'en-US,en;q=0.9,bn;q=0.8'),

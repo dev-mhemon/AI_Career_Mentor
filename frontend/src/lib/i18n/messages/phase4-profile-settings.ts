@@ -323,7 +323,7 @@ export const bnProfileSettings = {
       step1Title: 'ক্যারিয়ার লক্ষ্য',
       step2Label: '২. পেশা নিশ্চিতকরণ',
       step2Title: 'পেশা নিশ্চিতকরণ',
-      stepCounter: '{total}টি ধাপের {current}ম ধাপ',
+      stepCounter: '{total}টির মধ্যে ধাপ {current}',
       stepsAria: 'নতুন ক্যারিয়ার লক্ষ্য যোগ করার ধাপসমূহ',
       progressAria:
         'নতুন ক্যারিয়ার লক্ষ্য যোগ করার অগ্রগতি: {total}টির মধ্যে ধাপ {current}',

@@ -125,9 +125,9 @@ describe("Phase 2B Bilingual Auth Flows & Server Actions (bn & en)", () => {
     saveVerificationDraft({
       channel: "email",
       identifier: "user@example.com",
-      masked: "u***@example.com",
+      contactMasked: "u***@example.com",
       context: "registration",
-      ttlSeconds: 300,
+      expiresInSeconds: 300,
     });
 
     const { unmount } = renderWithLocale(<VerifyForm />, { locale: "bn" });
@@ -176,9 +176,9 @@ describe("Phase 2B Bilingual Auth Flows & Server Actions (bn & en)", () => {
     saveVerificationDraft({
       channel: "phone",
       identifier: "+8801712345678",
-      masked: "+880****5678",
+      contactMasked: "+880****5678",
       context: "password_recovery",
-      ttlSeconds: 300,
+      expiresInSeconds: 300,
     });
 
     const { unmount: unmountActiveBn } = renderWithLocale(

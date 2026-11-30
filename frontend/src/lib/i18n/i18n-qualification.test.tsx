@@ -10,7 +10,9 @@ import { AIExplanationCard } from '@/components/learning/ai-explanation-card';
 import { DailyTaskCard } from '@/components/learning/daily-task-card';
 import { LearningResourceCard } from '@/components/learning/learning-resource-card';
 import { AIChatMessage } from '@/components/mentor/ai-chat-message';
+import { LoginForm } from '@/components/auth/login-form';
 import { ProfileSetupForm } from '@/components/onboarding/profile-setup-form';
+import { SkillsSetupForm } from '@/components/onboarding/skills-setup-form';
 import { SkillProgressBadge } from '@/components/progress/skill-progress-badge';
 import { ConfirmUnansweredModal } from '@/components/quiz/confirm-unanswered-modal';
 import { MilestoneCard } from '@/components/roadmap/milestone-card';
@@ -18,9 +20,11 @@ import { RoadmapPhaseCard } from '@/components/roadmap/roadmap-phase-card';
 import { LearningSettingsForm } from '@/components/settings/learning-settings-form';
 import { DashboardTechUpdatesPreview } from '@/components/tech-updates/dashboard-tech-updates-preview';
 import { TechUpdateCard } from '@/components/tech-updates/tech-update-card';
+import { LanguageSwitcher } from '@/components/ui/language-switcher';
 import {
   bn,
   en,
+  formatDate,
   parseLocaleFromCookieHeader,
 } from '@/lib/i18n';
 import { renderWithLocale } from '@/lib/i18n/test-utils';
@@ -62,6 +66,19 @@ const PROHIBITED_GUARANTEE_RE =
   /job[\s-]?ready|চাকরির\s*জন্য\s*প্রস্তুত|চাকরির\s*গ্যারান্টি|নিশ্চিত\s*চাকরি/i;
 const BANGLISH_RE =
   /\b(?:apnar|tomar|korte|korun|hobe|ache|dorkar|shekhar|shuru|notun|parben|ekhon|amar|tumi|apni|bhalo|kivabe)\b/i;
+
+/**
+ * Strict allowlist of en.ts leaves that intentionally display Bengali script
+ * (the language-switcher "বাংলা" label and landing-page bilingual showcase examples).
+ */
+const ALLOWED_BN_IN_EN_KEYS = new Set<string>([
+  'common.languageSwitcher.bnLabel',
+  'landing.preview.mentorLangBadge',
+  'landing.preview.mentorNoteBody',
+  'landing.features.card4DescPrefix',
+  'landing.pipeline.stage2Desc',
+  'landing.footer.languageNote',
+]);
 
 /**
  * Strict allowlist of bn.ts leaves that intentionally hold language-neutral brand/code literals.
@@ -201,6 +218,12 @@ describe('Phase 4 Bilingual Qualification Suite (bn primary/default, en secondar
           PROHIBITED_GUARANTEE_RE.test(value),
           `Prohibited guarantee wording in en.${key}: "${value}"`,
         ).toBe(false);
+        if (!ALLOWED_BN_IN_EN_KEYS.has(key)) {
+          expect(
+            BANGLA_SCRIPT_RE.test(value),
+            `Unexpected Bengali Unicode characters leaked into en.${key}: "${value}"`,
+          ).toBe(false);
+        }
       }
 
       for (const { key, value } of bnLeaves) {
@@ -408,6 +431,55 @@ describe('Phase 4 Bilingual Qualification Suite (bn primary/default, en secondar
       expect(
         screen.getByText(en.settings.learning.heading),
       ).toBeInTheDocument();
+      unmount();
+    });
+
+    it('returns malformed timestamps unchanged from formatDate and re-translates visible clientErrors & skill removal notices on locale switch', () => {
+      expect(formatDate('invalid', 'bn')).toBe('invalid');
+      expect(formatDate('invalid', 'en')).toBe('invalid');
+
+      const noopInvoke = vi.fn() as unknown as M05Invoke;
+      const { unmount } = renderWithLocale(
+        <div>
+          <LanguageSwitcher />
+          <LoginForm />
+          <SkillsSetupForm
+            initialProfile={makeProfile({
+              existing_skills: [
+                {
+                  skill_id: 'skill-ts',
+                  name: 'TypeScript',
+                  learning_state: 'learning',
+                },
+              ],
+            })}
+            invoke={noopInvoke}
+          />
+        </div>,
+        { locale: 'bn' },
+      );
+
+      // Trigger LoginForm client validation error in Bangla
+      fireEvent.click(
+        screen.getByRole('button', { name: bn.auth.login.submitButton }),
+      );
+      expect(screen.getByText(bn.validation.emailRequired)).toBeInTheDocument();
+
+      // Trigger SkillsSetupForm removal notice in Bangla
+      fireEvent.click(
+        screen.getByRole('button', { name: 'TypeScript সরান' }),
+      );
+      expect(screen.getByText('TypeScript সরানো হয়েছে।')).toBeInTheDocument();
+
+      // Toggle locale to English live via LanguageSwitcher
+      const switcher = screen.getByRole('group', {
+        name: bn.common.languageSwitcher.groupLabel,
+      });
+      fireEvent.click(within(switcher).getByRole('button', { name: 'EN' }));
+
+      // Both visible clientErrors and skill removal notice must re-translate immediately
+      expect(screen.getByText(en.validation.emailRequired)).toBeInTheDocument();
+      expect(screen.getByText('Removed TypeScript.')).toBeInTheDocument();
       unmount();
     });
   });

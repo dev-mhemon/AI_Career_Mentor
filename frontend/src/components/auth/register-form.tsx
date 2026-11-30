@@ -35,7 +35,26 @@ import {
   validatePassword,
   validatePasswordMatch,
 } from "@/lib/validation/auth-schemas";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
+
+type LocalizedFieldError =
+  | string
+  | ((locale: Locale, t: TranslateFn) => string);
+
+function validationErrorText<T>(
+  result: { ok: true; value: T } | { ok: false; error: string },
+): string {
+  return result.ok ? "" : result.error;
+}
+
+function resolveFieldError(
+  error: LocalizedFieldError | undefined,
+  locale: Locale,
+  t: TranslateFn,
+): string | undefined {
+  if (!error) return undefined;
+  return typeof error === "function" ? error(locale, t) : error;
+}
 
 type Channel = "email" | "phone";
 
@@ -60,9 +79,15 @@ export function RegisterForm() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [acceptedPrivacyPolicy, setAcceptedPrivacyPolicy] = useState(false);
-  const [emailError, setEmailError] = useState<string | undefined>();
-  const [phoneError, setPhoneError] = useState<string | undefined>();
-  const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
+  const [emailError, setEmailError] = useState<
+    LocalizedFieldError | undefined
+  >();
+  const [phoneError, setPhoneError] = useState<
+    LocalizedFieldError | undefined
+  >();
+  const [clientErrors, setClientErrors] = useState<
+    Record<string, LocalizedFieldError>
+  >({});
   const [dismissedServer, setDismissedServer] = useState<{
     ref: AuthActionResult;
     fields: Set<string>;
@@ -179,7 +204,7 @@ export function RegisterForm() {
   }, [confirm]);
 
   const setFieldError = useCallback(
-    (field: string, error?: string) =>
+    (field: string, error?: LocalizedFieldError) =>
       setClientErrors((prev) => {
         if (!error) {
           if (!prev[field]) return prev;
@@ -260,10 +285,17 @@ export function RegisterForm() {
     [setFieldError],
   );
 
-  const identifierError = activeTab === "phone" ? phoneError : emailError;
-  const passwordError = clientErrors.password ?? serverFieldError("password");
+  const identifierError = resolveFieldError(
+    activeTab === "phone" ? phoneError : emailError,
+    locale,
+    t,
+  );
+  const passwordError =
+    resolveFieldError(clientErrors.password, locale, t) ??
+    serverFieldError("password");
   const confirmError =
-    clientErrors.confirmPassword ?? serverFieldError("confirmPassword");
+    resolveFieldError(clientErrors.confirmPassword, locale, t) ??
+    serverFieldError("confirmPassword");
   const {
     visibleState: visibleAlertState,
     dismiss: dismissAlert,
@@ -321,26 +353,53 @@ export function RegisterForm() {
           onSubmit={(e) => {
             const form = e.currentTarget;
             const consentEl = form.elements.namedItem("privacy_consent") as HTMLInputElement;
-            const errors: Record<string, string> = {};
+            const errors: Record<string, LocalizedFieldError> = {};
 
+            const idSnapshot = identifier;
+            const tabSnapshot = activeTab;
             const id =
-              activeTab === "email"
-                ? validateEmail(identifier, locale)
-                : validateBdPhone(identifier, locale);
-            const pw = validatePassword(password, locale);
-            if (!pw.ok) errors.password = pw.error;
-            const match = validatePasswordMatch(password, confirm, locale);
-            if (!match.ok) errors.confirmPassword = match.error;
+              tabSnapshot === "email"
+                ? validateEmail(idSnapshot, locale)
+                : validateBdPhone(idSnapshot, locale);
+            const pwSnapshot = password;
+            const pw = validatePassword(pwSnapshot, locale);
+            if (!pw.ok) {
+              errors.password = (l) =>
+                validationErrorText(validatePassword(pwSnapshot, l));
+            }
+            const confirmSnapshot = confirm;
+            const match = validatePasswordMatch(
+              pwSnapshot,
+              confirmSnapshot,
+              locale,
+            );
+            if (!match.ok) {
+              errors.confirmPassword = (l) =>
+                validationErrorText(
+                  validatePasswordMatch(pwSnapshot, confirmSnapshot, l),
+                );
+            }
             if (!acceptedPrivacyPolicy && !consentEl?.checked) {
-              errors.consent = t("auth.register.privacyConsentRequired");
+              errors.consent = (_l, tr) =>
+                tr("auth.register.privacyConsentRequired");
             }
 
             if (!id.ok || Object.keys(errors).length) {
               e.preventDefault();
-              if (activeTab === "email") {
-                setEmailError(id.ok ? undefined : id.error);
+              if (tabSnapshot === "email") {
+                setEmailError(
+                  id.ok
+                    ? undefined
+                    : () => (l: Locale) =>
+                        validationErrorText(validateEmail(idSnapshot, l)),
+                );
               } else {
-                setPhoneError(id.ok ? undefined : id.error);
+                setPhoneError(
+                  id.ok
+                    ? undefined
+                    : () => (l: Locale) =>
+                        validationErrorText(validateBdPhone(idSnapshot, l)),
+                );
               }
               setClientErrors(errors);
               if (!id.ok) {
@@ -446,7 +505,7 @@ export function RegisterForm() {
             required
             checked={acceptedPrivacyPolicy}
             readOnly={isPending}
-            error={clientErrors.consent}
+            error={resolveFieldError(clientErrors.consent, locale, t)}
             onChange={handleConsentChange}
           />
 

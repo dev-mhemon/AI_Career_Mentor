@@ -73,7 +73,15 @@ import {
   validateEmail,
   validateLoginPassword,
 } from "@/lib/validation/auth-schemas";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
+
+type LocalizedFieldError = (locale: Locale, t: TranslateFn) => string;
+
+function validationErrorText<T>(
+  result: { ok: true; value: T } | { ok: false; error: string },
+): string {
+  return result.ok ? "" : result.error;
+}
 
 type Channel = "email" | "phone";
 
@@ -327,7 +335,9 @@ export function LoginForm({
     identifierRef.current = identifier;
   }, [identifier]);
   const submittedIdentifier = useRef("");
-  const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
+  const [clientErrors, setClientErrors] = useState<
+    Record<string, LocalizedFieldError>
+  >({});
   const [dismissedServer, setDismissedServer] = useState<{
     ref: AuthActionResult;
     fields: Set<string>;
@@ -539,7 +549,7 @@ export function LoginForm({
   }, [state]);
 
   const setFieldError = useCallback(
-    (field: string, error?: string) =>
+    (field: string, error?: LocalizedFieldError) =>
       setClientErrors((prev) => {
         if (!error) {
           if (!prev[field]) return prev;
@@ -650,11 +660,12 @@ export function LoginForm({
       : state?.fieldErrors?.[field];
 
   const identifierError =
-    clientErrors.identifier ??
+    clientErrors.identifier?.(locale, t) ??
     serverFieldError("identifier") ??
     serverFieldError("email") ??
     serverFieldError("phone");
-  const passwordError = clientErrors.password ?? serverFieldError("password");
+  const passwordError =
+    clientErrors.password?.(locale, t) ?? serverFieldError("password");
 
   const isAccountNotFound401 =
     visibleAlertState?.status === 401 &&
@@ -713,16 +724,27 @@ export function LoginForm({
           onReset={handleFormReset}
           onSubmit={(e) => {
             const form = e.currentTarget;
-            const errors: Record<string, string> = {};
+            const errors: Record<string, LocalizedFieldError> = {};
+            const idSnapshot = identifier;
+            const tabSnapshot = activeTab;
             const id =
-              activeTab === "email"
-                ? validateEmail(identifier, locale)
-                : validateBdPhone(identifier, locale);
+              tabSnapshot === "email"
+                ? validateEmail(idSnapshot, locale)
+                : validateBdPhone(idSnapshot, locale);
             if (!id.ok) {
-              errors.identifier = id.error;
+              errors.identifier = (l) =>
+                validationErrorText(
+                  tabSnapshot === "email"
+                    ? validateEmail(idSnapshot, l)
+                    : validateBdPhone(idSnapshot, l),
+                );
             }
-            const pw = validateLoginPassword(password, locale);
-            if (!pw.ok) errors.password = pw.error;
+            const pwSnapshot = password;
+            const pw = validateLoginPassword(pwSnapshot, locale);
+            if (!pw.ok) {
+              errors.password = (l) =>
+                validationErrorText(validateLoginPassword(pwSnapshot, l));
+            }
             if (Object.keys(errors).length) {
               e.preventDefault();
               setClientErrors(errors);

@@ -410,6 +410,8 @@ export const en = {
       card1DescSuffix: 'for complete beginners without creating fake baselines.',
       card1ChartTitle: 'Current Baseline vs Target Role Requirement',
       card1BaselineLegend: 'Baseline',
+      skillSystemDesign: 'System Design',
+      skillTestingQa: 'Testing & QA',
       card1TargetLegend: 'Target',
       card2Badge: 'Daily Pacing',
       card2Title: 'Timezone & Schedule Calibration',
@@ -859,8 +861,7 @@ export const en = {
       emailRequired: 'Email is required.',
       sessionRequiredAddContact:
         'Authentication session is required to add a contact.',
-      alreadyVerifiedContact:
-        'আপনার অ্যাকাউন্টের যোগাযোগের তথ্য ইতিমধ্যে যাচাই করা হয়েছে (Account already has a verified contact).',
+      alreadyVerifiedContact: 'Account already has a verified contact.',
       unexpectedAddContactError:
         'An unexpected error occurred while adding contact.',
       sessionExpiredShort: 'Session expired. Please sign in again.',
@@ -1084,8 +1085,7 @@ export const en = {
         'Preferred daily hours must be between 0.5 and 12 in 0.5-hour increments.',
       authSessionExpired:
         'Authentication session expired. Please sign in again.',
-      learningSettingsSavedSuccess:
-        'শেখার সেটিংস সংরক্ষিত হয়েছে (Learning settings saved successfully).',
+      learningSettingsSavedSuccess: 'Learning settings saved successfully.',
       unexpectedLearningSettingsError:
         'An unexpected error occurred while saving your learning settings.',
     },
@@ -1200,7 +1200,7 @@ export const en = {
         'Step {current} of {total}: {title} ({percent}% complete)',
       onboardingSectionAria: 'Onboarding step {current} of {total}',
       stepFallbackAria: 'Step {step}',
-      savedLocal: 'ড্রাফট সংরক্ষিত (Saved locally)',
+      savedLocal: 'Saved locally',
       saving: 'Saving…',
       networkProblemKeepInput:
         'Network problem. Your input is kept; try again.',

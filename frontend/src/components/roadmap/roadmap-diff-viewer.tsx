@@ -19,6 +19,7 @@ import {
   formatNumber,
   useI18n,
   type Locale,
+  type MessageKey,
   type TranslateFn,
 } from '@/lib/i18n';
 import { AIFeedbackComponent } from '@/components/feedback/ai-feedback-component';
@@ -266,6 +267,14 @@ function OpIcon({ op }: { op: MergeOp }) {
   );
 }
 
+const GAP_LABEL_KEYS: Record<string, MessageKey> = {
+  existing: 'roadmap.gaps.existing',
+  transferable: 'roadmap.gaps.transferable',
+  refresh: 'roadmap.gaps.refresh',
+  strengthen: 'roadmap.gaps.strengthen',
+  missing: 'roadmap.gaps.missing',
+};
+
 function formatOperationMetadata(
   op: MergeOperationDTO,
   locale: Locale,
@@ -281,9 +290,13 @@ function formatOperationMetadata(
     );
   }
   if (typeof payload.gap_type === 'string' && payload.gap_type.trim()) {
+    const rawGap = payload.gap_type.trim();
+    const gapKey = Object.prototype.hasOwnProperty.call(GAP_LABEL_KEYS, rawGap)
+      ? GAP_LABEL_KEYS[rawGap]
+      : undefined;
     notes.push(
       t('roadmap.diff.metaClassification', {
-        classification: payload.gap_type.trim(),
+        classification: gapKey ? t(gapKey) : rawGap,
       }),
     );
   }

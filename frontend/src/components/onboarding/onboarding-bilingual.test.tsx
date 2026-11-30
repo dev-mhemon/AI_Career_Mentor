@@ -203,7 +203,7 @@ describe('Phase 2C Bilingual Onboarding Wizard & Profile Actions (bn & en)', () 
 
     renderWithLocale(
       <GoalSetupForm
-        initialProfile={makeProfile()}
+        initialDailyHours={2}
         invoke={invoke}
       />,
       { locale: 'bn' },
