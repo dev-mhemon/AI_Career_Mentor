@@ -6,6 +6,7 @@ import {
   useActionState,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -34,60 +35,20 @@ import {
   validatePassword,
   validatePasswordMatch,
 } from "@/lib/validation/auth-schemas";
+import { useI18n } from "@/lib/i18n";
 
 type Channel = "email" | "phone";
-
-const REGISTER_TAB_ITEMS = [
-  { id: "email", label: "Email", panel: null },
-  { id: "phone", label: "Phone", panel: null },
-];
-
-const SIGN_IN_INSTEAD_ACTION = { label: "Sign in instead", href: "/login" };
 
 const MemoizedTabs = memo(Tabs);
 const MemoizedInput = memo(Input);
 const MemoizedCheckbox = memo(Checkbox);
-
-const REGISTER_DIVIDER = (
-  <div className="relative flex items-center">
-    <div className="flex-1 border-t border-border-default" />
-    <span className="px-3 text-body-sm text-text-muted">or</span>
-    <div className="flex-1 border-t border-border-default" />
-  </div>
-);
-
-const PRIVACY_CONSENT_LABEL = (
-  <>
-    I agree to the{" "}
-    <Link
-      href="/privacy-policy"
-      target="_blank"
-      rel="noopener noreferrer"
-      className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
-      onClick={(event) => event.stopPropagation()}
-    >
-      privacy policy
-    </Link>
-  </>
-);
-
-const SIGN_IN_FOOTER = (
-  <p className="text-center text-body-sm text-text-secondary">
-    Already have an account?{" "}
-    <Link
-      href="/login"
-      className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
-    >
-      Sign in
-    </Link>
-  </p>
-);
 
 /**
  * Registration form component for email and phone account creation.
  * Saves sanitized R18 verification draft in sessionStorage before navigation.
  */
 export function RegisterForm() {
+  const { locale, t } = useI18n();
   const formRef = useRef<HTMLFormElement>(null);
   const [activeTab, setActiveTab] = useState<Channel>("email");
   const [submittedChannel, setSubmittedChannel] = useState<Channel | null>(
@@ -107,6 +68,37 @@ export function RegisterForm() {
     fields: Set<string>;
   } | null>(null);
 
+  const registerTabItems = useMemo(
+    () => [
+      { id: "email", label: t("auth.common.emailTab"), panel: null },
+      { id: "phone", label: t("auth.common.phoneTab"), panel: null },
+    ],
+    [t],
+  );
+  const signInInsteadAction = useMemo(
+    () => ({ label: t("auth.register.signInInstead"), href: "/login" }),
+    [t],
+  );
+  const privacyConsentSuffix = t("auth.register.privacyConsentSuffix");
+  const privacyConsentLabel = useMemo(
+    () => (
+      <>
+        {t("auth.register.privacyConsentPrefix")}{" "}
+        <Link
+          href="/privacy-policy"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
+          onClick={(event) => event.stopPropagation()}
+        >
+          {t("auth.register.privacyConsentLink")}
+        </Link>
+        {privacyConsentSuffix ? ` ${privacyConsentSuffix}` : null}
+      </>
+    ),
+    [privacyConsentSuffix, t],
+  );
+
   const [state, formAction, isPending] = useActionState<
     AuthActionResult,
     FormData
@@ -125,7 +117,7 @@ export function RegisterForm() {
       (channel === "email"
         ? (result?.fieldErrors?.identifier ??
           (result?.code === "CONTACT_ALREADY_REGISTERED"
-            ? "This email is already registered."
+            ? t("errors.emailAlreadyRegistered")
             : undefined))
         : undefined);
     const phoneFromResult =
@@ -133,7 +125,7 @@ export function RegisterForm() {
       (channel === "phone"
         ? (result?.fieldErrors?.identifier ??
           (result?.code === "CONTACT_ALREADY_REGISTERED"
-            ? "This phone number is already registered."
+            ? t("errors.phoneAlreadyRegistered")
             : undefined))
         : undefined);
 
@@ -301,20 +293,24 @@ export function RegisterForm() {
   return (
     <div className="flex flex-col gap-6">
       <MemoizedTabs
-        aria-label="Sign-up method"
+        aria-label={t("auth.register.methodAria")}
         variant="segmented_pill"
         idPrefix="register"
         hidePanels
         disabled={isPending}
         value={activeTab}
         onValueChange={handleTabChange}
-        items={REGISTER_TAB_ITEMS}
+        items={registerTabItems}
       />
 
       <div
         role="tabpanel"
         id="register-panel"
-        aria-label={activeTab === "email" ? "Register with Email" : "Register with Phone"}
+        aria-label={
+          activeTab === "email"
+            ? t("auth.register.panelEmailAria")
+            : t("auth.register.panelPhoneAria")
+        }
       >
         <form
           ref={formRef}
@@ -328,13 +324,15 @@ export function RegisterForm() {
             const errors: Record<string, string> = {};
 
             const id =
-              activeTab === "email" ? validateEmail(identifier) : validateBdPhone(identifier);
-            const pw = validatePassword(password);
+              activeTab === "email"
+                ? validateEmail(identifier, locale)
+                : validateBdPhone(identifier, locale);
+            const pw = validatePassword(password, locale);
             if (!pw.ok) errors.password = pw.error;
-            const match = validatePasswordMatch(password, confirm);
+            const match = validatePasswordMatch(password, confirm, locale);
             if (!match.ok) errors.confirmPassword = match.error;
             if (!acceptedPrivacyPolicy && !consentEl?.checked) {
-              errors.consent = "You must agree to the privacy policy to continue.";
+              errors.consent = t("auth.register.privacyConsentRequired");
             }
 
             if (!id.ok || Object.keys(errors).length) {
@@ -381,13 +379,13 @@ export function RegisterForm() {
               id="identifier"
               name="identifier"
               variant="email"
-              label="Email"
+              label={t("auth.common.emailLabel")}
               required
               readOnly={isPending}
               value={identifier}
               error={identifierError}
               onChange={handleEmailContactChange}
-              placeholder="Enter your email"
+              placeholder={t("auth.common.emailPlaceholder")}
             />
           ) : (
             <MemoizedInput
@@ -395,14 +393,14 @@ export function RegisterForm() {
               id="identifier"
               name="identifier"
               variant="phone_bd"
-              label="Phone Number"
+              label={t("auth.common.phoneLabel")}
               required
               readOnly={isPending}
               value={identifier}
               error={identifierError}
               onChange={handlePhoneContactChange}
-              hint="Bangladesh mobile, e.g. 01XXXXXXXXX"
-              placeholder="01XXXXXXXXX"
+              hint={t("auth.common.phoneHint")}
+              placeholder={t("auth.common.phonePlaceholder")}
             />
           )}
 
@@ -411,7 +409,7 @@ export function RegisterForm() {
               id="password"
               name="password"
               variant="password"
-              label="Password"
+              label={t("auth.common.passwordLabel")}
               autoComplete="new-password"
               required
               minLength={8}
@@ -420,7 +418,7 @@ export function RegisterForm() {
               value={password}
               error={passwordError}
               onChange={handlePasswordChange}
-              placeholder="Password"
+              placeholder={t("auth.common.passwordPlaceholder")}
             />
             <PasswordStrengthHint password={password} />
           </div>
@@ -429,7 +427,7 @@ export function RegisterForm() {
             id="confirmPassword"
             name="confirmPassword"
             variant="password"
-            label="Confirm Password"
+            label={t("auth.register.confirmPasswordLabel")}
             autoComplete="new-password"
             required
             minLength={8}
@@ -438,13 +436,13 @@ export function RegisterForm() {
             value={confirm}
             error={confirmError}
             onChange={handleConfirmChange}
-            placeholder="Confirm password"
+            placeholder={t("auth.register.confirmPasswordPlaceholder")}
           />
 
           <MemoizedCheckbox
             id="privacy_consent"
             name="privacy_consent"
-            label={PRIVACY_CONSENT_LABEL}
+            label={privacyConsentLabel}
             required
             checked={acceptedPrivacyPolicy}
             readOnly={isPending}
@@ -456,22 +454,42 @@ export function RegisterForm() {
             result={suppressBottomAlert ? null : visibleAlertState}
             action={
               conflict && !suppressBottomAlert
-                ? SIGN_IN_INSTEAD_ACTION
+                ? signInInsteadAction
                 : undefined
             }
           />
 
-          <Button type="submit" size="lg" fullWidth isLoading={isPending} loadingText="Creating account…">
-            Create Account
+          <Button
+            type="submit"
+            size="lg"
+            fullWidth
+            isLoading={isPending}
+            loadingText={t("auth.register.submittingButton")}
+          >
+            {t("auth.register.submitButton")}
           </Button>
         </form>
       </div>
 
-      {REGISTER_DIVIDER}
+      <div className="relative flex items-center">
+        <div className="flex-1 border-t border-border-default" />
+        <span className="px-3 text-body-sm text-text-muted">
+          {t("auth.common.orDivider")}
+        </span>
+        <div className="flex-1 border-t border-border-default" />
+      </div>
 
       <OAuthButtons />
 
-      {SIGN_IN_FOOTER}
+      <p className="text-center text-body-sm text-text-secondary">
+        {t("auth.register.haveAccountPrompt")}{" "}
+        <Link
+          href="/login"
+          className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
+        >
+          {t("auth.register.signInLink")}
+        </Link>
+      </p>
     </div>
   );
 }

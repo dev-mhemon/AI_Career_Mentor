@@ -73,37 +73,13 @@ import {
   validateEmail,
   validateLoginPassword,
 } from "@/lib/validation/auth-schemas";
+import { useI18n } from "@/lib/i18n";
 
 type Channel = "email" | "phone";
-
-const LOGIN_TAB_ITEMS = [
-  { id: "email", label: "Email", panel: null },
-  { id: "phone", label: "Phone", panel: null },
-];
 
 const MemoizedTabs = memo(Tabs);
 const MemoizedInput = memo(Input);
 const MemoizedCheckbox = memo(Checkbox);
-
-const LOGIN_DIVIDER = (
-  <div className="relative flex items-center">
-    <div className="flex-1 border-t border-border-default" />
-    <span className="px-3 text-body-sm text-text-muted">or</span>
-    <div className="flex-1 border-t border-border-default" />
-  </div>
-);
-
-const SIGNUP_FOOTER = (
-  <p className="text-center text-body-sm text-text-secondary">
-    Don&apos;t have an account?{" "}
-    <Link
-      href="/register"
-      className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
-    >
-      Sign up
-    </Link>
-  </p>
-);
 
 function readValidRecoveryDraftHintSnapshot(): string | null {
   const raw = getRawVerificationDraft();
@@ -151,8 +127,15 @@ export function LoginForm({
   clearSavedLogin?: boolean;
 }) {
   const router = useRouter();
+  const { locale, t } = useI18n();
+  const loginTabItems = useMemo(
+    () => [
+      { id: "email", label: t("auth.common.emailTab"), panel: null },
+      { id: "phone", label: t("auth.common.phoneTab"), panel: null },
+    ],
+    [t],
+  );
   const [urlDeletionState] = useState<{
-    toast?: string;
     hasDeletionParam: boolean;
   }>(() => {
     if (typeof window === "undefined") return { hasDeletionParam: false };
@@ -165,20 +148,23 @@ export function LoginForm({
         params.get("notice") === "account_deleted";
       return {
         hasDeletionParam,
-        toast: hasDeletionParam
-          ? "Your account has been permanently deleted."
-          : undefined,
       };
     } catch {
       // Ignore URL search parsing errors
       return { hasDeletionParam: false };
     }
   });
-  const urlDeletionToast = urlDeletionState.toast;
-  const normalizedSuccessToast =
-    successMessage && /password reset/i.test(successMessage)
-      ? "Password updated."
-      : successMessage;
+  const urlDeletionToast = urlDeletionState.hasDeletionParam
+    ? t("auth.common.accountDeletedToast")
+    : undefined;
+  const isResetSuccessMessage = Boolean(
+    successMessage &&
+      (/password reset/i.test(successMessage) ||
+        successMessage === t("auth.login.resetSuccessMessage")),
+  );
+  const normalizedSuccessToast = isResetSuccessMessage
+    ? t("auth.login.passwordUpdatedToast")
+    : successMessage;
   const effectiveToastSource =
     toastMessage ?? urlDeletionToast ?? normalizedSuccessToast;
   const [dismissedToastFor, setDismissedToastFor] = useState<
@@ -240,8 +226,7 @@ export function LoginForm({
     return normalized;
   }, [initialResetLogin, shouldClearSavedLogin, validatedInitialChannel]);
   const isPasswordResetFlow =
-    Boolean(validatedInitialResetLogin) ||
-    Boolean(successMessage && /password reset/i.test(successMessage));
+    Boolean(validatedInitialResetLogin) || isResetSuccessMessage;
   const effectiveResetPrefill = useMemo(() => {
     if (shouldClearSavedLogin || !isPasswordResetFlow) return null;
     if (validatedInitialResetLogin) return validatedInitialResetLogin;
@@ -701,20 +686,24 @@ export function LoginForm({
       )}
 
       <MemoizedTabs
-        aria-label="Sign-in method"
+        aria-label={t("auth.login.methodAria")}
         variant="segmented_pill"
         idPrefix="login"
         hidePanels
         disabled={isPending}
         value={activeTab}
         onValueChange={handleTabChange}
-        items={LOGIN_TAB_ITEMS}
+        items={loginTabItems}
       />
 
       <div
         role="tabpanel"
         id="login-panel"
-        aria-label={activeTab === "email" ? "Sign in with Email" : "Sign in with Phone"}
+        aria-label={
+          activeTab === "email"
+            ? t("auth.login.panelEmailAria")
+            : t("auth.login.panelPhoneAria")
+        }
       >
         <form
           action={formAction}
@@ -727,12 +716,12 @@ export function LoginForm({
             const errors: Record<string, string> = {};
             const id =
               activeTab === "email"
-                ? validateEmail(identifier)
-                : validateBdPhone(identifier);
+                ? validateEmail(identifier, locale)
+                : validateBdPhone(identifier, locale);
             if (!id.ok) {
               errors.identifier = id.error;
             }
-            const pw = validateLoginPassword(password);
+            const pw = validateLoginPassword(password, locale);
             if (!pw.ok) errors.password = pw.error;
             if (Object.keys(errors).length) {
               e.preventDefault();
@@ -773,14 +762,14 @@ export function LoginForm({
               id="email"
               name="identifier"
               variant="email"
-              label="Email"
+              label={t("auth.common.emailLabel")}
               autoComplete="email"
               required
               readOnly={isPending}
               value={emailValue}
               error={identifierError}
               onChange={handleEmailChange}
-              placeholder="Enter your email"
+              placeholder={t("auth.common.emailPlaceholder")}
             />
           ) : (
             <MemoizedInput
@@ -788,15 +777,15 @@ export function LoginForm({
               id="phone"
               name="identifier"
               variant="phone_bd"
-              label="Phone Number"
+              label={t("auth.common.phoneLabel")}
               autoComplete="username"
               required
               readOnly={isPending}
               value={phoneValue}
               error={identifierError}
               onChange={handlePhoneChange}
-              hint="Bangladesh mobile, e.g. 01XXXXXXXXX"
-              placeholder="01XXXXXXXXX"
+              hint={t("auth.common.phoneHint")}
+              placeholder={t("auth.common.phonePlaceholder")}
             />
           )}
 
@@ -805,19 +794,19 @@ export function LoginForm({
               id="password"
               name="password"
               variant="password"
-              label="Password"
+              label={t("auth.common.passwordLabel")}
               autoComplete="current-password"
               required
               readOnly={isPending}
               value={password}
               error={passwordError}
               onChange={handlePasswordChange}
-              placeholder="Password"
+              placeholder={t("auth.common.passwordPlaceholder")}
             />
             <div className="flex items-center justify-between gap-4">
               <MemoizedCheckbox
                 name="rememberMe"
-                label="Keep Signed In"
+                label={t("auth.login.keepSignedIn")}
                 checked={keepSignedIn}
                 onChange={handleKeepSignedInChange}
                 readOnly={isPending}
@@ -826,21 +815,21 @@ export function LoginForm({
                 href="/forgot-password"
                 className="inline-flex min-h-11 items-center text-label text-text-link underline underline-offset-4 hover:text-text-link-hover"
               >
-                Forgot password?
+                {t("auth.login.forgotPasswordLink")}
               </Link>
             </div>
           </div>
 
           {state.redirectTo ? (
             <Alert variant="info">
-              Your contact is not verified yet. Taking you to verification…
+              {t("auth.login.unverifiedRedirectAlert")}
             </Alert>
           ) : (
             <AuthAlert
               result={visibleAlertState}
               message={
                 visibleAlertState?.status === 401 && !isAccountNotFound401
-                  ? "Please verify your credentials. The password entered is incorrect."
+                  ? t("errors.invalidCredentials")
                   : undefined
               }
             />
@@ -851,18 +840,32 @@ export function LoginForm({
             size="lg"
             fullWidth
             isLoading={isPending}
-            loadingText="Signing in…"
+            loadingText={t("auth.login.submittingButton")}
           >
-            Sign In
+            {t("auth.login.submitButton")}
           </Button>
         </form>
       </div>
 
-      {LOGIN_DIVIDER}
+      <div className="relative flex items-center">
+        <div className="flex-1 border-t border-border-default" />
+        <span className="px-3 text-body-sm text-text-muted">
+          {t("auth.common.orDivider")}
+        </span>
+        <div className="flex-1 border-t border-border-default" />
+      </div>
 
       <OAuthButtons oauthHint={effectiveOAuthHint} />
 
-      {SIGNUP_FOOTER}
+      <p className="text-center text-body-sm text-text-secondary">
+        {t("auth.login.noAccountPrompt")}{" "}
+        <Link
+          href="/register"
+          className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
+        >
+          {t("auth.login.signUpLink")}
+        </Link>
+      </p>
     </div>
   );
 }

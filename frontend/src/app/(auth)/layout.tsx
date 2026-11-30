@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { LanguageSwitcher } from "@/components/ui/language-switcher";
+import { getServerTranslations } from "@/lib/i18n/server";
 
 export const metadata: Metadata = {
   title: "AI Career Mentor",
@@ -9,15 +11,20 @@ export const metadata: Metadata = {
 
 /**
  * Layout for auth routes (/login, /register, /verify, /forgot-password, /reset-password).
- * Brand header + elevated card on a subtle canvas.
+ * Brand header + responsive top-right LanguageSwitcher + elevated card on a subtle canvas.
  */
-export default function AuthLayout({
+export default async function AuthLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const { t } = await getServerTranslations();
+
   return (
-    <div className="flex flex-1 flex-col items-center justify-center bg-surface-canvas px-4 py-8 sm:py-12">
+    <div className="relative flex flex-1 flex-col items-center justify-center bg-surface-canvas px-4 py-8 sm:py-12">
+      <div className="mb-4 flex w-full max-w-6xl justify-end sm:absolute sm:top-4 sm:right-6 sm:mb-0">
+        <LanguageSwitcher />
+      </div>
       <div className="flex w-full flex-col gap-6" style={{ maxWidth: "var(--size-form-max)" }}>
         <header className="flex flex-col items-center gap-1.5 text-center">
           <Link
@@ -34,11 +41,11 @@ export default function AuthLayout({
               </svg>
             </span>
             <span className="text-heading-md text-text-primary transition-colors group-hover:text-text-brand">
-              AI Career Mentor
+              {t("common.brandName")}
             </span>
           </Link>
           <p className="text-body-sm text-text-secondary">
-            Your personal guide to a structured learning path.
+            {t("auth.layout.tagline")}
           </p>
         </header>
         <main
@@ -53,7 +60,7 @@ export default function AuthLayout({
             href="/privacy-policy"
             className="inline-flex min-h-11 items-center px-2 text-text-link underline underline-offset-4 hover:text-text-link-hover"
           >
-            Privacy Policy
+            {t("footer.privacyPolicy")}
           </Link>
         </footer>
       </div>

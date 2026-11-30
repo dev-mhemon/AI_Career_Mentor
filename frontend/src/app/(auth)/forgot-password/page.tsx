@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getAppUser } from "@/lib/auth/user";
 import { ForgotPasswordForm } from "@/components/auth/forgot-password-form";
+import { getServerTranslations } from "@/lib/i18n/server";
 
 /**
  * Screen 05: Password Recovery page — Server Component enforcing route access.
@@ -13,13 +14,16 @@ export default async function ForgotPasswordPage() {
     redirect("/dashboard");
   }
 
+  const { t } = await getServerTranslations();
+
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
-        <h1 className="text-heading-lg text-text-primary">Reset Password</h1>
+        <h1 className="text-heading-lg text-text-primary">
+          {t("auth.forgotPassword.heading")}
+        </h1>
         <p className="text-body-sm text-text-secondary">
-          Enter your email or phone number and, if an account matches, we&apos;ll
-          send a 6-digit verification code to reset your password.
+          {t("auth.forgotPassword.subheading")}
         </p>
       </div>
       <ForgotPasswordForm />

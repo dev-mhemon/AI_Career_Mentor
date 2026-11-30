@@ -44,6 +44,8 @@ import {
   serializeRememberedLoginHint,
   type LoginChannel,
 } from '@/lib/auth/remember-login';
+import type { TranslateFn } from '@/lib/i18n';
+import { getServerTranslations } from '@/lib/i18n/server';
 
 /**
  * Server Actions for authentication flows.
@@ -121,24 +123,31 @@ function isAccountMissingOrDeletedError(err: {
  */
 function resolveUserNotFoundMessage(
   errMessage: string | undefined,
-  channelOrIdentifier?: 'email' | 'phone' | string,
+  channelOrIdentifier: 'email' | 'phone' | string | undefined,
+  t: TranslateFn,
 ): string {
   if (channelOrIdentifier === 'phone') {
-    return 'No account found with this phone number.';
+    return t('auth.actions.noAccountPhone');
   }
   if (channelOrIdentifier === 'email') {
-    return 'No account found with this email address.';
+    return t('auth.actions.noAccountEmail');
   }
   if (typeof channelOrIdentifier === 'string' && channelOrIdentifier.length > 0) {
     return channelOrIdentifier.includes('@')
-      ? 'No account found with this email address.'
-      : 'No account found with this phone number.';
+      ? t('auth.actions.noAccountEmail')
+      : t('auth.actions.noAccountPhone');
   }
   if (
     errMessage === 'No account found with this email address.' ||
-    errMessage === 'No account found with this phone number.'
+    errMessage === t('auth.actions.noAccountEmail')
   ) {
-    return errMessage;
+    return t('auth.actions.noAccountEmail');
+  }
+  if (
+    errMessage === 'No account found with this phone number.' ||
+    errMessage === t('auth.actions.noAccountPhone')
+  ) {
+    return t('auth.actions.noAccountPhone');
   }
   if (
     errMessage &&
@@ -150,20 +159,18 @@ function resolveUserNotFoundMessage(
   ) {
     return errMessage;
   }
-  return 'No account found with this email address.';
+  return t('auth.actions.noAccountEmail');
 }
-
-const INVALID_CREDENTIALS_MESSAGE =
-  'Please verify your credentials. The password entered is incorrect.';
 
 // Product decision: explicit 404 account-not-found feedback is intentional and bounded by backend IP rate limits.
 function mapAuthApiError(
   err: ApiError,
-  channelOrIdentifier?: 'email' | 'phone' | string,
+  channelOrIdentifier: 'email' | 'phone' | string | undefined,
+  t: TranslateFn,
 ): AuthActionResult {
   if (isAccountMissingOrDeletedError(err)) {
     return {
-      error: resolveUserNotFoundMessage(err.message, channelOrIdentifier),
+      error: resolveUserNotFoundMessage(err.message, channelOrIdentifier, t),
       ...apiMeta(err),
     };
   }
@@ -174,7 +181,7 @@ function mapAuthApiError(
   ) {
     const message =
       !err.message || /^invalid credentials/i.test(err.message.trim())
-        ? INVALID_CREDENTIALS_MESSAGE
+        ? t('errors.invalidCredentials')
         : err.message;
     return {
       error: message,
@@ -620,6 +627,7 @@ function classifyCooldown(
 function evaluateResendDispatch(
   result: unknown,
   error: unknown,
+  t: TranslateFn,
 ): {
   canProceed: boolean;
   cooldownSeconds?: number;
@@ -630,7 +638,7 @@ function evaluateResendDispatch(
     if (error instanceof NetworkError) {
       return {
         canProceed: false,
-        errorMessage: 'Unable to reach the server. Please try again later.',
+        errorMessage: t('auth.actions.unableToReachServerLater'),
       };
     }
     if (error instanceof ApiError) {
@@ -642,8 +650,8 @@ function evaluateResendDispatch(
 
       const limitMsg =
         isCooldown || error.statusCode === 429
-          ? 'Email delivery is temporarily rate-limited. Please try again later.'
-          : error.message || 'Unable to send verification code. Please try again.';
+          ? t('auth.actions.emailRateLimited')
+          : error.message || t('auth.actions.unableToSendCode');
 
       return {
         canProceed: false,
@@ -652,7 +660,7 @@ function evaluateResendDispatch(
     }
     return {
       canProceed: false,
-      errorMessage: 'Unable to send verification code. Please try again.',
+      errorMessage: t('auth.actions.unableToSendCode'),
     };
   }
 
@@ -672,9 +680,9 @@ function evaluateResendDispatch(
 
       const limitMsg =
         isCooldown || errObj.statusCode === 429 || raw.statusCode === 429
-          ? 'Email delivery is temporarily rate-limited. Please try again later.'
+          ? t('auth.actions.emailRateLimited')
           : (typeof errObj.message === 'string' && errObj.message) ||
-            'Unable to send verification code. Please try again.';
+            t('auth.actions.unableToSendCode');
 
       return {
         canProceed: false,
@@ -685,7 +693,7 @@ function evaluateResendDispatch(
     if (raw.success === false) {
       return {
         canProceed: false,
-        errorMessage: 'Unable to send verification code. Please try again.',
+        errorMessage: t('auth.actions.unableToSendCode'),
       };
     }
 
@@ -729,22 +737,23 @@ export async function loginAction(
   _prevState: AuthActionResult,
   formData: FormData,
 ): Promise<AuthActionResult> {
+  const { locale, t } = await getServerTranslations();
   let rawIdentifier = (
     (formData.get('email') as string) || (formData.get('identifier') as string)
   )?.trim();
   const password = formData.get('password') as string;
 
   if (!rawIdentifier || !password) {
-    return { error: 'Email and password are required.' };
+    return { error: t('auth.actions.emailAndPasswordRequired') };
   }
 
-  const idCheck = validateIdentifier(rawIdentifier);
+  const idCheck = validateIdentifier(rawIdentifier, locale);
   if (!idCheck.ok) {
     return { error: idCheck.error, fieldErrors: { email: idCheck.error } };
   }
   rawIdentifier = idCheck.value.value;
 
-  const pwCheck = validateLoginPassword(password);
+  const pwCheck = validateLoginPassword(password, locale);
   if (!pwCheck.ok) {
     return { error: pwCheck.error, fieldErrors: { password: pwCheck.error } };
   }
@@ -760,7 +769,7 @@ export async function loginAction(
       access_token: session.access_token,
       refresh_token: session.refresh_token,
     });
-    if (error) return { error: 'Failed to establish session.' };
+    if (error) return { error: t('auth.actions.failedToEstablishSession') };
     try {
       const cookieStore = await cookies();
       cookieStore.delete('account_deleted');
@@ -783,7 +792,7 @@ export async function loginAction(
     }
   } catch (err) {
     if (err instanceof NetworkError) {
-      return { error: 'Unable to reach the server. Please try again later.' };
+      return { error: t('auth.actions.unableToReachServerLater') };
     }
     if (err instanceof ApiError) {
       if (isAccountMissingOrDeletedError(err)) {
@@ -793,7 +802,7 @@ export async function loginAction(
         } catch {
           // Best-effort cleanup of any partial session cookie
         }
-        return mapAuthApiError(err, idCheck.value.kind);
+        return mapAuthApiError(err, idCheck.value.kind, t);
       }
       if (
         err.statusCode === 403 &&
@@ -823,13 +832,13 @@ export async function loginAction(
           } catch {
             // Best-effort cleanup of any partial session cookie
           }
-          return mapAuthApiError(resendError, idCheck.value.kind);
+          return mapAuthApiError(resendError, idCheck.value.kind, t);
         }
 
-        const dispatch = evaluateResendDispatch(resendResult, resendError);
+        const dispatch = evaluateResendDispatch(resendResult, resendError, t);
         if (!dispatch.canProceed) {
           return {
-            error: dispatch.errorMessage || 'Unable to send verification code. Please try again.',
+            error: dispatch.errorMessage || t('auth.actions.unableToSendCode'),
           };
         }
 
@@ -850,13 +859,13 @@ export async function loginAction(
 
         await setVerificationContext({ type: channel, identifier: rawIdentifier });
         return {
-          error: 'Please verify your contact before logging in.',
+          error: t('auth.actions.verifyBeforeLogin'),
           redirectTo: verifyUrl,
         };
       }
-      return mapAuthApiError(err, idCheck.value.kind);
+      return mapAuthApiError(err, idCheck.value.kind, t);
     }
-    return { error: 'An unexpected error occurred during login.' };
+    return { error: t('auth.actions.unexpectedLoginError') };
   }
   redirect(destination);
 }
@@ -868,6 +877,7 @@ export async function registerAction(
   _prevState: AuthActionResult,
   formData: FormData,
 ): Promise<AuthActionResult> {
+  const { locale, t } = await getServerTranslations();
   const type = formData.get('type') as 'email' | 'phone';
   let identifier = formData.get('identifier') as string;
   const password = formData.get('password') as string;
@@ -876,24 +886,26 @@ export async function registerAction(
   const privacy_consent = consentRaw === 'true' || consentRaw === 'on';
 
   if (!type || !identifier || !password) {
-    return { error: 'All fields are required.' };
+    return { error: t('auth.actions.allFieldsRequired') };
   }
 
   if (!privacy_consent) {
-    return { error: 'Privacy consent is required.' };
+    return { error: t('auth.actions.privacyConsentRequired') };
   }
 
   if (password !== confirmPassword) {
-    return { error: 'Passwords do not match.' };
+    return { error: t('validation.passwordMismatch') };
   }
 
-  const pwCheck = validatePassword(password);
+  const pwCheck = validatePassword(password, locale);
   if (!pwCheck.ok) {
     return { error: pwCheck.error };
   }
 
   const idCheck =
-    type === 'email' ? validateEmail(identifier) : validateBdPhone(identifier);
+    type === 'email'
+      ? validateEmail(identifier, locale)
+      : validateBdPhone(identifier, locale);
   if (!idCheck.ok) {
     return { error: idCheck.error, fieldErrors: { identifier: idCheck.error } };
   }
@@ -914,8 +926,8 @@ export async function registerAction(
         if (errObj.code === 'CONTACT_ALREADY_REGISTERED') {
           const duplicateMessage =
             type === 'phone'
-              ? 'This phone number is already registered.'
-              : 'This email is already registered.';
+              ? t('errors.phoneAlreadyRegistered')
+              : t('errors.emailAlreadyRegistered');
           return {
             status: 409,
             code: 'CONTACT_ALREADY_REGISTERED',
@@ -925,25 +937,25 @@ export async function registerAction(
         return {
           error:
             (typeof errObj.message === 'string' && errObj.message) ||
-            'An unexpected error occurred during registration.',
+            t('auth.actions.unexpectedRegistrationError'),
         };
       }
       if (raw.success === false) {
         return {
-          error: 'An unexpected error occurred during registration.',
+          error: t('auth.actions.unexpectedRegistrationError'),
         };
       }
     }
   } catch (err) {
     if (err instanceof NetworkError) {
-      return { error: 'Unable to reach the server. Please try again later.' };
+      return { error: t('auth.actions.unableToReachServerLater') };
     }
     if (err instanceof ApiError) {
       if (err.statusCode === 409 && err.code === 'CONTACT_ALREADY_REGISTERED') {
         const duplicateMessage =
           type === 'phone'
-            ? 'This phone number is already registered.'
-            : 'This email is already registered.';
+            ? t('errors.phoneAlreadyRegistered')
+            : t('errors.emailAlreadyRegistered');
         const meta = apiMeta(err);
         return {
           ...meta,
@@ -959,14 +971,14 @@ export async function registerAction(
         return {
           error:
             type === 'phone'
-              ? 'SMS delivery is temporarily rate-limited. Please try again later.'
-              : 'Email delivery is temporarily rate-limited. Please try again later.',
+              ? t('auth.actions.smsRateLimited')
+              : t('auth.actions.emailRateLimited'),
           ...apiMeta(err),
         };
       }
       return { error: err.message, ...apiMeta(err) };
     }
-    return { error: 'An unexpected error occurred during registration.' };
+    return { error: t('auth.actions.unexpectedRegistrationError') };
   }
 
   try {
@@ -992,10 +1004,12 @@ export async function verifyOtpAction(
   const token = (formData.get('token') as string)?.trim();
 
   if (!type || !token) {
-    return { error: 'Invalid verification request.' };
+    const { t } = await getServerTranslations();
+    return { error: t('auth.actions.invalidVerificationRequest') };
   }
   if (type !== 'email' && type !== 'phone') {
-    return { error: 'Invalid verification request.' };
+    const { t } = await getServerTranslations();
+    return { error: t('auth.actions.invalidVerificationRequest') };
   }
 
   let identifier = (formData.get('identifier') as string)?.trim();
@@ -1003,12 +1017,14 @@ export async function verifyOtpAction(
   let verifiedContext: VerificationDraftContext | undefined;
   if (rawContext !== null && rawContext !== undefined) {
     if (typeof rawContext !== 'string') {
-      return { error: 'Invalid verification request.' };
+      const { t } = await getServerTranslations();
+      return { error: t('auth.actions.invalidVerificationRequest') };
     }
     const trimmedContext = rawContext.trim();
     if (trimmedContext !== '') {
       if (!isValidVerificationContext(trimmedContext)) {
-        return { error: 'Invalid verification request.' };
+        const { t } = await getServerTranslations();
+        return { error: t('auth.actions.invalidVerificationRequest') };
       }
       verifiedContext = trimmedContext;
     }
@@ -1023,7 +1039,10 @@ export async function verifyOtpAction(
       }
     }
   }
-  if (!identifier) return { error: 'Invalid verification request.' };
+  if (!identifier) {
+    const { t } = await getServerTranslations();
+    return { error: t('auth.actions.invalidVerificationRequest') };
+  }
   if (type === 'phone') {
     identifier = normalizeBdPhone(identifier) ?? identifier;
   }
@@ -1052,7 +1071,10 @@ export async function verifyOtpAction(
       access_token: session.access_token,
       refresh_token: session.refresh_token,
     });
-    if (error) return { error: 'Failed to establish session.' };
+    if (error) {
+      const { t } = await getServerTranslations();
+      return { error: t('auth.actions.failedToEstablishSession') };
+    }
     await clearVerificationContext();
     if (session.user.role === 'ADMIN' && session.user.status === 'active') {
       destination = '/admin';
@@ -1068,13 +1090,14 @@ export async function verifyOtpAction(
       destination = '/dashboard';
     }
   } catch (err) {
+    const { t } = await getServerTranslations();
     if (err instanceof NetworkError) {
-      return { error: 'Unable to reach the server. Please try again later.' };
+      return { error: t('auth.actions.unableToReachServerLater') };
     }
     if (err instanceof ApiError) {
-      return mapAuthApiError(err, type);
+      return mapAuthApiError(err, type, t);
     }
-    return { error: 'An unexpected error occurred during verification.' };
+    return { error: t('auth.actions.unexpectedVerificationError') };
   }
   return { success: true, redirectTo: destination };
 }
@@ -1096,7 +1119,8 @@ export async function resendOtpAction(
   retryAfterSeconds?: number;
 }> {
   if (type !== 'email' && type !== 'phone') {
-    return { error: 'Invalid verification channel.' };
+    const { t } = await getServerTranslations();
+    return { error: t('auth.actions.invalidVerificationChannel') };
   }
   const rawIdentifier = typeof reenteredIdentifier === 'string' ? reenteredIdentifier.trim() : '';
   let identifier = rawIdentifier;
@@ -1104,7 +1128,8 @@ export async function resendOtpAction(
   if (!identifier && existingContext) {
     identifier = existingContext.identifier;
   }
-  if (!identifier) return { error: 'Invalid verification request.' };
+  const { t } = await getServerTranslations();
+  if (!identifier) return { error: t('auth.actions.invalidVerificationRequest') };
   if (type === 'phone') {
     identifier = normalizeBdPhone(identifier) ?? identifier;
   }
@@ -1121,12 +1146,12 @@ export async function resendOtpAction(
         return {
           error:
             (typeof errObj.message === 'string' && errObj.message) ||
-            'Failed to send verification code. Please try again later.',
+            t('auth.actions.failedToSendCodeLater'),
         };
       }
       if (raw.success === false) {
         return {
-          error: 'Failed to send verification code. Please try again later.',
+          error: t('auth.actions.failedToSendCodeLater'),
         };
       }
     }
@@ -1165,18 +1190,18 @@ export async function resendOtpAction(
     };
   } catch (err) {
     if (err instanceof NetworkError) {
-      return { error: 'Unable to reach the server. Please try again later.' };
+      return { error: t('auth.actions.unableToReachServerLater') };
     }
     if (err instanceof ApiError) {
       if (err.statusCode === 429) {
         return {
-          error: 'Email delivery is temporarily rate-limited. Please try again later.',
+          error: t('auth.actions.emailRateLimited'),
           ...apiMeta(err),
         };
       }
-      return mapAuthApiError(err, type);
+      return mapAuthApiError(err, type, t);
     }
-    return { error: 'An unexpected error occurred while resending verification.' };
+    return { error: t('auth.actions.unexpectedResendError') };
   }
 }
 
@@ -1253,6 +1278,7 @@ export async function resolveTrustedOAuthOrigin(): Promise<string> {
 export async function signInWithOAuth(
   provider: 'google' | 'facebook',
 ): Promise<{ error?: string }> {
+  const { t } = await getServerTranslations();
   try {
     const supabase = await createSupabaseServerClient();
     const siteUrl = await resolveTrustedOAuthOrigin();
@@ -1271,14 +1297,14 @@ export async function signInWithOAuth(
       redirect(data.url);
     }
 
-    return { error: 'Failed to initiate OAuth login. Missing redirect URL.' };
+    return { error: t('auth.actions.oauthMissingRedirect') };
   } catch (err) {
     if (err instanceof Error && err.message === 'NEXT_REDIRECT') {
       throw err;
     }
     return {
       error:
-        err instanceof Error ? err.message : 'An unexpected error occurred during OAuth login.',
+        err instanceof Error ? err.message : t('auth.actions.unexpectedOAuthError'),
     };
   }
 }
@@ -1315,12 +1341,13 @@ export async function forgotPasswordAction(
   _prevState: AuthActionResult,
   formData: FormData,
 ): Promise<AuthActionResult> {
+  const { locale, t } = await getServerTranslations();
   const rawIdentifier = formData.get('identifier') as string;
   const inPlaceResend = formData.get('mode') === 'resend';
   if (!rawIdentifier || !rawIdentifier.trim()) {
-    return { error: 'Email or phone is required.' };
+    return { error: t('auth.actions.emailOrPhoneRequired') };
   }
-  const idCheck = validateIdentifier(rawIdentifier);
+  const idCheck = validateIdentifier(rawIdentifier, locale);
   if (!idCheck.ok) {
     return { error: idCheck.error, fieldErrors: { identifier: idCheck.error } };
   }
@@ -1342,12 +1369,12 @@ export async function forgotPasswordAction(
     );
   } catch (err) {
     if (err instanceof NetworkError) {
-      return { error: 'Unable to reach the server. Please try again later.' };
+      return { error: t('auth.actions.unableToReachServerLater') };
     }
     if (err instanceof ApiError) {
-      return mapAuthApiError(err, idCheck.value.kind);
+      return mapAuthApiError(err, idCheck.value.kind, t);
     }
-    return { error: 'An unexpected error occurred while requesting password recovery.' };
+    return { error: t('auth.actions.unexpectedRecoveryError') };
   }
 
   if (inPlaceResend) {
@@ -1364,6 +1391,7 @@ export async function resetPasswordAction(
   _prevState: AuthActionResult,
   formData: FormData,
 ): Promise<AuthActionResult> {
+  const { locale, t } = await getServerTranslations();
   let identifier = (formData.get('identifier') as string)?.trim();
   if (!identifier) {
     const encoded = (await cookies()).get(RECOVERY_CONTEXT_COOKIE)?.value;
@@ -1386,23 +1414,23 @@ export async function resetPasswordAction(
     typeof rawConfirmNewPassword === 'string' ? rawConfirmNewPassword : '';
 
   if (!identifier) {
-    return { error: 'Identifier is required. Please restart password recovery.' };
+    return { error: t('auth.actions.identifierRequiredRestart') };
   }
-  const idCheck = validateIdentifier(identifier);
+  const idCheck = validateIdentifier(identifier, locale);
   if (!idCheck.ok) {
     return { error: idCheck.error, fieldErrors: { identifier: idCheck.error } };
   }
   identifier = idCheck.value.value;
 
   if (!code || !/^\d{6}$/.test(code)) {
-    return { error: 'Enter a six-digit verification code.' };
+    return { error: t('auth.actions.enterSixDigitCode') };
   }
-  const pwCheck = validatePassword(newPassword);
+  const pwCheck = validatePassword(newPassword, locale);
   if (!pwCheck.ok) {
     return { error: pwCheck.error, fieldErrors: { new_password: pwCheck.error } };
   }
   if (newPassword !== confirmNewPassword) {
-    return { error: 'Passwords do not match.' };
+    return { error: t('validation.passwordMismatch') };
   }
 
   try {
@@ -1427,7 +1455,7 @@ export async function resetPasswordAction(
         otpConsumed: true,
         error:
           resetResult.message ||
-          'Password was updated, but account setup is still finishing. Do not resubmit the reset code; wait a moment or contact support.',
+          t('auth.actions.passwordUpdatedSetupFinishing'),
       };
     }
     const serializedPostResetHint = serializePostResetLoginHint(
@@ -1445,7 +1473,7 @@ export async function resetPasswordAction(
     }
   } catch (err) {
     if (err instanceof NetworkError) {
-      return { error: 'Unable to reach the server. Please try again later.' };
+      return { error: t('auth.actions.unableToReachServerLater') };
     }
     if (err instanceof ApiError) {
       const isPostCommitCleanupPending = err.details.some(
@@ -1469,9 +1497,9 @@ export async function resetPasswordAction(
           otpConsumed: true,
         };
       }
-      return mapAuthApiError(err, idCheck.value.kind);
+      return mapAuthApiError(err, idCheck.value.kind, t);
     }
-    return { error: 'An unexpected error occurred while resetting password.' };
+    return { error: t('auth.actions.unexpectedResetError') };
   }
 
   redirect(`/login?reset=success&channel=${idCheck.value.kind}`);
@@ -1484,13 +1512,14 @@ export async function resetPasswordAction(
 export async function linkIdentityAction(
   provider: 'google' | 'facebook',
 ): Promise<AuthActionResult & { linked_providers?: string[] }> {
+  const { t } = await getServerTranslations();
   try {
     const supabase = await createSupabaseServerClient();
     const {
       data: { session },
     } = await supabase.auth.getSession();
     if (!session?.access_token) {
-      return { error: 'Authentication session is required to link an identity.' };
+      return { error: t('auth.actions.sessionRequiredLinkIdentity') };
     }
 
     const alreadyLinked = session.user?.identities?.some((i) => i.provider === provider);
@@ -1500,7 +1529,7 @@ export async function linkIdentityAction(
       );
       if (!result) {
         return {
-          error: 'Authentication session expired. Please sign in again.',
+          error: t('auth.actions.sessionExpiredSignInAgain'),
           redirectTo: '/login',
         };
       }
@@ -1523,20 +1552,20 @@ export async function linkIdentityAction(
       redirect(data.url);
     }
 
-    return { error: 'Failed to initiate identity linking. Missing redirect URL.' };
+    return { error: t('auth.actions.linkIdentityMissingRedirect') };
   } catch (err) {
     if (isNextRedirectError(err)) {
       throw err;
     }
     if (err instanceof NetworkError) {
-      return { error: 'Unable to reach the server. Please try again later.' };
+      return { error: t('auth.actions.unableToReachServerLater') };
     }
     if (err instanceof ApiError) {
       return { error: err.message };
     }
     return {
       error:
-        err instanceof Error ? err.message : 'An unexpected error occurred while linking identity.',
+        err instanceof Error ? err.message : t('auth.actions.unexpectedLinkIdentityError'),
     };
   }
 }
@@ -1549,18 +1578,24 @@ export async function addContactAction(
   _prevState: AuthActionResult,
   formData: FormData,
 ): Promise<AuthActionResult> {
+  const { locale, t } = await getServerTranslations();
   const channelRaw = (formData.get('channel') as string)?.trim().toLowerCase();
   const channel: 'email' | 'phone' = channelRaw === 'phone' ? 'phone' : 'email';
   let contact = (formData.get('contact') as string)?.trim();
 
   if (!contact) {
     return {
-      error: channel === 'phone' ? 'Phone number is required.' : 'Email is required.',
+      error:
+        channel === 'phone'
+          ? t('auth.actions.phoneRequired')
+          : t('auth.actions.emailRequired'),
     };
   }
 
   const contactCheck =
-    channel === 'phone' ? validateBdPhone(contact) : validateEmail(contact);
+    channel === 'phone'
+      ? validateBdPhone(contact, locale)
+      : validateEmail(contact, locale);
   if (!contactCheck.ok) {
     return { error: contactCheck.error, fieldErrors: { contact: contactCheck.error } };
   }
@@ -1572,7 +1607,7 @@ export async function addContactAction(
       data: { session },
     } = await supabase.auth.getSession();
     if (!session?.access_token) {
-      return { error: 'Authentication session is required to add a contact.' };
+      return { error: t('auth.actions.sessionRequiredAddContact') };
     }
 
     const pendingResult = await withSingleSessionRefresh(supabase, session, (accessToken) =>
@@ -1580,7 +1615,7 @@ export async function addContactAction(
     );
     if (!pendingResult) {
       return {
-        error: 'Authentication session expired. Please sign in again.',
+        error: t('auth.actions.sessionExpiredSignInAgain'),
         redirectTo: '/login',
       };
     }
@@ -1595,20 +1630,20 @@ export async function addContactAction(
       throw err;
     }
     if (err instanceof NetworkError) {
-      return { error: 'Unable to reach the server. Please try again later.' };
+      return { error: t('auth.actions.unableToReachServerLater') };
     }
     if (err instanceof ApiError) {
       if (err.code === 'ALREADY_VERIFIED') {
         return {
           error:
             err.message ||
-            'আপনার অ্যাকাউন্টের যোগাযোগের তথ্য ইতিমধ্যে যাচাই করা হয়েছে (Account already has a verified contact).',
+            t('auth.actions.alreadyVerifiedContact'),
           redirectTo: '/settings?verified=contact',
         };
       }
       return { error: err.message };
     }
-    return { error: 'An unexpected error occurred while adding contact.' };
+    return { error: t('auth.actions.unexpectedAddContactError') };
   }
 
   redirect(`/verify?channel=${channel}`);
@@ -1641,6 +1676,7 @@ export async function requestAccountDeletionAction(
   _prevState: AccountDeletionActionResult,
   formData: FormData,
 ): Promise<AccountDeletionActionResult> {
+  const { t } = await getServerTranslations();
   const password = formData.get('password');
   const reauthToken = formData.get('reauth_token');
 
@@ -1651,7 +1687,7 @@ export async function requestAccountDeletionAction(
 
   if (!session?.access_token) {
     return {
-      error: 'Session expired. Please sign in again.',
+      error: t('auth.actions.sessionExpiredShort'),
     };
   }
 
@@ -1675,7 +1711,7 @@ export async function requestAccountDeletionAction(
 
     if (!response) {
       return {
-        error: 'Session expired. Please sign in again.',
+        error: t('auth.actions.sessionExpiredShort'),
       };
     }
 
@@ -1724,13 +1760,13 @@ export async function requestAccountDeletionAction(
     }
     if (err instanceof NetworkError) {
       return {
-        error: 'Unable to reach the server. Please try again.',
+        error: t('auth.actions.unableToReachServer'),
       };
     }
     if (err instanceof ApiError) {
       if (err.code === 'CONFIRMATION_MISMATCH') {
         return {
-          error: 'Confirmation must equal DELETE.',
+          error: t('auth.actions.confirmationMustEqualDelete'),
         };
       }
       if (
@@ -1741,25 +1777,25 @@ export async function requestAccountDeletionAction(
         err.statusCode === 401
       ) {
         return {
-          error: 'Incorrect password.',
+          error: t('auth.actions.incorrectPassword'),
         };
       }
       if (err.code === 'VERIFIED_CONTACT_REQUIRED') {
         return {
-          error: 'Verify an email or phone number before deleting your account.',
+          error: t('auth.actions.verifyContactBeforeDelete'),
         };
       }
       if (err.code === 'DELETION_ALREADY_REQUESTED') {
         return {
-          error: 'Deletion request already in progress.',
+          error: t('auth.actions.deletionAlreadyInProgress'),
         };
       }
       return {
-        error: err.message || 'Unable to delete account. Please try again.',
+        error: err.message || t('auth.actions.unableToDeleteAccount'),
       };
     }
     return {
-      error: 'Something went wrong. Please try again.',
+      error: t('errors.generic'),
     };
   }
 }
@@ -1770,8 +1806,9 @@ export async function requestAccountDeletionAction(
 export async function pollAccountDeletionStatusAction(
   receipt: string,
 ): Promise<AccountDeletionStatusResult> {
+  const { t } = await getServerTranslations();
   if (!receipt || typeof receipt !== 'string' || !receipt.trim()) {
-    return { error: 'Valid deletion receipt token is required.' };
+    return { error: t('auth.actions.validDeletionReceiptRequired') };
   }
 
   try {
@@ -1807,11 +1844,11 @@ export async function pollAccountDeletionStatusAction(
     };
   } catch (err) {
     if (err instanceof NetworkError) {
-      return { error: 'Network error while checking deletion status.' };
+      return { error: t('auth.actions.networkErrorDeletionStatus') };
     }
     if (err instanceof ApiError) {
       return { error: err.message };
     }
-    return { error: 'Unable to verify account deletion status.' };
+    return { error: t('auth.actions.unableToVerifyDeletionStatus') };
   }
 }

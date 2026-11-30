@@ -28,6 +28,7 @@ import {
   validateEmailLive,
   validateOtp,
 } from '@/lib/validation/auth-schemas';
+import { useI18n } from '@/lib/i18n';
 import type { ActionErrorLike } from '@/lib/api/error-mapper';
 import {
   loadVerificationDraft,
@@ -60,6 +61,7 @@ const MemoizedInput = memo(Input);
  * SSR hydration mismatches (sessionStorage is unavailable on the server).
  */
 function VerifyFormContent() {
+  const { locale, t } = useI18n();
   const router = useRouter();
   const searchParams = useSearchParams();
   const channelParam = (searchParams.get('channel') || searchParams.get('type')) as
@@ -199,7 +201,7 @@ function VerifyFormContent() {
           startCooldown(result.retryAfterSeconds, undefined, identifierToSend);
         }
       } else {
-        setResendSuccess('Verification code sent.');
+        setResendSuccess(t('auth.common.verificationCodeSentToast'));
         startCooldownFromIso(
           (result as { resendAvailableAt?: string }).resendAvailableAt,
           60,
@@ -234,7 +236,7 @@ function VerifyFormContent() {
       }
     } catch {
       if (activeContactRef.current === requestKey) {
-        setResendError({ error: 'Failed to resend verification code. Please try again.' });
+        setResendError({ error: t('auth.verify.resendFailedError') });
       }
     } finally {
       setIsResending(false);
@@ -248,6 +250,7 @@ function VerifyFormContent() {
     isResending,
     startCooldown,
     startCooldownFromIso,
+    t,
   ]);
 
   const handleDismissResendSuccess = useCallback(() => {
@@ -301,15 +304,15 @@ function VerifyFormContent() {
       setResendSuccess(null);
       dismissServerField('identifier');
       if (channelParam === 'email') {
-        const check = validateEmailLive(v);
+        const check = validateEmailLive(v, locale);
         setIdentifierError(check.ok ? undefined : check.error);
       } else {
-        const check = validateBdPhoneOnChange(v, identifierBlurredRef.current);
+        const check = validateBdPhoneOnChange(v, identifierBlurredRef.current, locale);
         if (check.resetBlurred) identifierBlurredRef.current = false;
         setIdentifierError(check.error);
       }
     },
-    [channelParam, dismissServerField],
+    [channelParam, dismissServerField, locale],
   );
 
   const handleIdentifierBlur = useCallback(
@@ -321,8 +324,8 @@ function VerifyFormContent() {
       identifierBlurredRef.current = true;
       const check =
         channelParam === 'email'
-          ? validateEmail(e.target.value)
-          : validateBdPhone(e.target.value);
+          ? validateEmail(e.target.value, locale)
+          : validateBdPhone(e.target.value, locale);
       if (!check.ok) setIdentifierError(check.error);
       else {
         if (channelParam === 'email') {
@@ -331,7 +334,7 @@ function VerifyFormContent() {
         setIdentifierError(undefined);
       }
     },
-    [channelParam],
+    [channelParam, locale],
   );
 
   const handleTokenChange = useCallback(() => {
@@ -344,16 +347,19 @@ function VerifyFormContent() {
     (e: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (!hasSubmittedRef.current) return;
       if (!e.target.value.trim()) return;
-      const check = validateOtp(e.target.value);
+      const check = validateOtp(e.target.value, locale);
       setCodeError(check.ok ? undefined : check.error);
     },
-    [],
+    [locale],
   );
 
   if (!channelParam || !['email', 'phone'].includes(channelParam)) {
     return (
-      <Alert variant="error_retryable" action={{ label: 'Back to sign in', href: '/login' }}>
-        Invalid verification link. Please go back and try again.
+      <Alert
+        variant="error_retryable"
+        action={{ label: t('auth.verify.backToSignIn'), href: '/login' }}
+      >
+        {t('auth.verify.invalidLinkAlert')}
       </Alert>
     );
   }
@@ -362,11 +368,11 @@ function VerifyFormContent() {
   const instructionText =
     channelParam === 'email'
       ? maskedDisplay
-        ? `Enter the verification code sent to ${maskedDisplay}.`
-        : 'Enter the verification code sent to your email.'
+        ? t('auth.verify.instructionEmailMasked', { masked: maskedDisplay })
+        : t('auth.verify.instructionEmailGeneric')
       : maskedDisplay
-        ? `Enter the verification code sent to ${maskedDisplay} via SMS.`
-        : 'Enter the verification code sent to your phone via SMS.';
+        ? t('auth.verify.instructionPhoneMasked', { masked: maskedDisplay })
+        : t('auth.verify.instructionPhoneGeneric');
 
   const serverFieldError = (field: string) =>
     dismissedServer?.ref === state && dismissedServer.fields.has(field)
@@ -389,8 +395,8 @@ function VerifyFormContent() {
           if (!draft) {
             const check =
               channelParam === 'email'
-                ? validateEmail(reenteredIdentifier)
-                : validateBdPhone(reenteredIdentifier);
+                ? validateEmail(reenteredIdentifier, locale)
+                : validateBdPhone(reenteredIdentifier, locale);
             if (!check.ok) {
               if (channelParam === 'phone' && reenteredIdentifier.trim()) {
                 identifierBlurredRef.current = true;
@@ -408,6 +414,7 @@ function VerifyFormContent() {
           }
           const code = validateOtp(
             (form.elements.namedItem('token') as HTMLInputElement).value,
+            locale,
           );
           if (!code.ok) {
             setCodeError(code.error);
@@ -448,19 +455,28 @@ function VerifyFormContent() {
               id="identifier"
               name="identifier"
               variant={channelParam === 'email' ? 'email' : 'phone_bd'}
-              label={channelParam === 'email' ? 'Email Address' : 'Phone Number'}
+              label={
+                channelParam === 'email'
+                  ? t('auth.common.emailAddressLabel')
+                  : t('auth.common.phoneLabel')
+              }
               required
               value={reenteredIdentifier}
               error={identifierError ?? serverFieldError('identifier')}
               onChange={handleIdentifierChange}
               onBlur={handleIdentifierBlur}
               readOnly={isPending || isResending}
-              placeholder={channelParam === 'email' ? 'Enter your email' : '01XXXXXXXXX'}
+              placeholder={
+                channelParam === 'email'
+                  ? t('auth.common.emailPlaceholder')
+                  : t('auth.common.phonePlaceholder')
+              }
             />
             {isDraftExpired && (
               <Alert variant="warning">
-                Verification draft expired. Please re-enter your{' '}
-                {channelParam === 'email' ? 'email' : 'phone number'}.
+                {channelParam === 'email'
+                  ? t('auth.verify.draftExpiredEmail')
+                  : t('auth.verify.draftExpiredPhone')}
               </Alert>
             )}
           </div>
@@ -480,34 +496,44 @@ function VerifyFormContent() {
 
         <AuthAlert result={visibleAlertState} />
 
-        <Button type="submit" size="lg" fullWidth isLoading={isPending} loadingText="Verifying…">
-          Verify Code
+        <Button
+          type="submit"
+          size="lg"
+          fullWidth
+          isLoading={isPending}
+          loadingText={t('auth.verify.submittingButton')}
+        >
+          {t('auth.verify.submitButton')}
         </Button>
       </form>
 
       <div className="flex flex-col items-center gap-2 text-body-sm text-text-secondary">
         <div className="flex flex-wrap items-center justify-center gap-1.5">
-          <span>Didn&apos;t receive a code?</span>
+          <span>{t('auth.common.didNotReceiveCode')}</span>
           <Button
             variant="link"
             isLoading={isResending}
-            loadingText="Sending…"
+            loadingText={t('auth.common.sending')}
             disabled={!isCooldownHydrated || cooldown > 0 || isResending}
             onClick={handleResend}
             className={cooldown > 0 ? 'no-underline tabular-nums' : 'underline-offset-4'}
           >
-            {cooldown > 0 ? `Resend code in ${formatCountdown(cooldown)}` : 'Resend code'}
+            {cooldown > 0
+              ? t('auth.common.resendCodeIn', {
+                  countdown: formatCountdown(cooldown),
+                })
+              : t('auth.common.resendCode')}
           </Button>
           <div
             role="region"
             aria-live="polite"
-            aria-label="Resend code cooldown status"
+            aria-label={t('auth.common.resendCooldownAria')}
             className="sr-only"
           >
             {isCooldownHydrated && cooldown > 0
-              ? 'Verification code cooldown started. You must wait until the timer finishes before resending a code.'
+              ? t('auth.common.resendCooldownStartedSr')
               : isCooldownHydrated && cooldown === 0
-                ? 'You can now resend the verification code.'
+                ? t('auth.common.resendCooldownReadySr')
                 : ''}
           </div>
         </div>
@@ -532,8 +558,15 @@ function VerifyFormContent() {
  * Verify form wrapped in Suspense boundary for Next.js searchParams compatibility.
  */
 export function VerifyForm() {
+  const { t } = useI18n();
   return (
-    <Suspense fallback={<div role="status" className="text-center text-body-sm text-text-secondary">Loading…</div>}>
+    <Suspense
+      fallback={
+        <div role="status" className="text-center text-body-sm text-text-secondary">
+          {t('common.actions.loading')}
+        </div>
+      }
+    >
       <VerifyFormContent />
     </Suspense>
   );

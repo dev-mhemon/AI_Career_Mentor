@@ -2,6 +2,7 @@
 
 import { memo } from "react";
 import { cn } from "@/components/ui/cn";
+import { useI18n } from "@/lib/i18n";
 import {
   passwordStrength,
   type PasswordStrength,
@@ -26,15 +27,16 @@ export const PasswordStrengthHint = memo(function PasswordStrengthHint({
 }: {
   password: string;
 }) {
-  const strength = passwordStrength(password);
+  const { locale, t } = useI18n();
+  const strength = passwordStrength(password, locale);
 
   return (
     <p aria-live="polite" className="text-caption text-text-secondary">
-      {PASSWORD_HELPER_TEXT}
+      {t("auth.passwordStrength.helperText")}
       {password && (
         <>
           {" "}
-          Strength:{" "}
+          {t("auth.passwordStrength.strengthPrefix")}{" "}
           <strong
             className={cn(
               "font-semibold tracking-wide",

@@ -14,6 +14,7 @@ import {
   type RememberedLoginHint,
 } from "@/lib/auth/remember-login";
 import { LoginForm } from "@/components/auth/login-form";
+import { getServerTranslations } from "@/lib/i18n/server";
 
 /**
  * Screen 02: Login page — Server Component enforcing route access.
@@ -87,29 +88,32 @@ export default async function LoginPage({
       redirect(homeDestination);
     }
   }
+  const { t } = await getServerTranslations();
   let initialError: string | undefined;
 
   if (errorCode === "oauth_failed") {
-    initialError = "Authentication failed. Please try again.";
+    initialError = t("auth.login.oauthFailedError");
   } else if (errorCode === "sync_failed") {
-    initialError = "Account synchronization failed. Please contact support.";
+    initialError = t("auth.login.syncFailedError");
   }
 
   const successMessage = resetSuccess
-    ? "Password reset successfully. Please sign in with your new password."
+    ? t("auth.login.resetSuccessMessage")
     : isVerified
-    ? "Email verified successfully. Please sign in."
+    ? t("auth.login.emailVerifiedMessage")
     : undefined;
   const toastMessage = hasDeletedParam
-    ? "Your account has been permanently deleted."
+    ? t("auth.common.accountDeletedToast")
     : undefined;
 
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
-        <h1 className="text-heading-lg text-text-primary">Sign In</h1>
+        <h1 className="text-heading-lg text-text-primary">
+          {t("auth.login.heading")}
+        </h1>
         <p className="text-body-sm text-text-secondary">
-          Welcome back. Continue your learning path.
+          {t("auth.login.subheading")}
         </p>
       </div>
       <LoginForm

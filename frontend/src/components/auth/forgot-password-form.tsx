@@ -36,36 +36,29 @@ import {
   validateBdPhone,
   validateEmail,
 } from "@/lib/validation/auth-schemas";
-
-const FORGOT_TAB_ITEMS = [
-  { id: "email", label: "Email", panel: null },
-  { id: "phone", label: "Phone", panel: null },
-];
+import { useI18n } from "@/lib/i18n";
 
 const MemoizedTabs = memo(Tabs);
 const MemoizedInput = memo(Input);
-
-const FORGOT_SIGN_IN_FOOTER = (
-  <p className="text-center text-body-sm text-text-secondary">
-    Remember your password?{" "}
-    <Link
-      href="/login"
-      className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
-    >
-      Sign in
-    </Link>
-  </p>
-);
 
 /**
  * Screen 05: Password Recovery Form component.
  * Dispatches password recovery challenge (EP-A08) and persists R18 recovery draft.
  */
 export function ForgotPasswordForm() {
+  const { locale, t } = useI18n();
   const [state, formAction, isPending] = useActionState<
     AuthActionResult,
     FormData
   >(forgotPasswordAction, {});
+
+  const forgotTabItems = useMemo(
+    () => [
+      { id: "email", label: t("auth.common.emailTab"), panel: null },
+      { id: "phone", label: t("auth.common.phoneTab"), panel: null },
+    ],
+    [t],
+  );
 
   const [channel, setChannel] = useState<VerificationChannel>("email");
   const [identifier, setIdentifier] = useState("");
@@ -187,20 +180,24 @@ export function ForgotPasswordForm() {
   return (
     <div className="flex flex-col gap-6">
       <MemoizedTabs
-        aria-label="Recovery method"
+        aria-label={t("auth.forgotPassword.methodAria")}
         variant="segmented_pill"
         idPrefix="forgot"
         hidePanels
         disabled={isPending}
         value={channel}
         onValueChange={handleTabChange}
-        items={FORGOT_TAB_ITEMS}
+        items={forgotTabItems}
       />
 
       <div
         role="tabpanel"
         id="forgot-panel"
-        aria-label={channel === "email" ? "Recover via Email" : "Recover via Phone"}
+        aria-label={
+          channel === "email"
+            ? t("auth.forgotPassword.panelEmailAria")
+            : t("auth.forgotPassword.panelPhoneAria")
+        }
       >
         <form
           action={formAction}
@@ -214,7 +211,9 @@ export function ForgotPasswordForm() {
             }
             const form = e.currentTarget;
             const check =
-              channel === "email" ? validateEmail(identifier) : validateBdPhone(identifier);
+              channel === "email"
+                ? validateEmail(identifier, locale)
+                : validateBdPhone(identifier, locale);
             if (!check.ok) {
               e.preventDefault();
               setClientError(check.error);
@@ -238,9 +237,7 @@ export function ForgotPasswordForm() {
             });
             if (!savedDraft) {
               e.preventDefault();
-              setClientError(
-                "Browser session storage is unavailable. Enable storage or exit private mode to continue resetting your password.",
-              );
+              setClientError(t("auth.forgotPassword.storageUnavailableError"));
               return;
             }
             submittedCooldownTargetRef.current = { channel, identifier: normalized };
@@ -255,7 +252,7 @@ export function ForgotPasswordForm() {
               id="identifier"
               name="identifier"
               variant="email"
-              label="Email"
+              label={t("auth.common.emailLabel")}
               required
               readOnly={isPending}
               value={identifier}
@@ -264,7 +261,7 @@ export function ForgotPasswordForm() {
                 (isDismissed ? undefined : state?.fieldErrors?.identifier)
               }
               onChange={handleIdentifierChange}
-              placeholder="Enter your email"
+              placeholder={t("auth.common.emailPlaceholder")}
             />
           ) : (
             <MemoizedInput
@@ -272,7 +269,7 @@ export function ForgotPasswordForm() {
               id="identifier"
               name="identifier"
               variant="phone_bd"
-              label="Phone Number"
+              label={t("auth.common.phoneLabel")}
               required
               readOnly={isPending}
               value={identifier}
@@ -281,7 +278,7 @@ export function ForgotPasswordForm() {
                 (isDismissed ? undefined : state?.fieldErrors?.identifier)
               }
               onChange={handleIdentifierChange}
-              placeholder="01XXXXXXXXX"
+              placeholder={t("auth.common.phonePlaceholder")}
             />
           )}
 
@@ -296,10 +293,10 @@ export function ForgotPasswordForm() {
             size="lg"
             fullWidth
             isLoading={isPending}
-            loadingText="Sending code…"
+            loadingText={t("auth.forgotPassword.submittingButton")}
             disabled={cooldown > 0 || isPending}
           >
-            Send Reset Code
+            {t("auth.forgotPassword.submitButton")}
           </Button>
           {cooldown > 0 && (
             <p
@@ -307,7 +304,7 @@ export function ForgotPasswordForm() {
               aria-live="off"
               data-testid="forgot-password-cooldown"
             >
-              Resend available in{" "}
+              {t("auth.forgotPassword.resendAvailableInPrefix")}{" "}
               <span className="font-mono font-medium">
                 {formatCountdown(cooldown)}
               </span>
@@ -316,19 +313,27 @@ export function ForgotPasswordForm() {
           <div
             role="region"
             aria-live="polite"
-            aria-label="Reset code cooldown status"
+            aria-label={t("auth.forgotPassword.cooldownAria")}
             className="sr-only"
           >
             {isCooldownHydrated && cooldown > 0
-              ? "Reset code cooldown started. You must wait until the timer finishes before requesting a new code."
+              ? t("auth.forgotPassword.cooldownStartedSr")
               : isCooldownHydrated && cooldown === 0
-                ? "You can now request a password reset code."
+                ? t("auth.forgotPassword.cooldownReadySr")
                 : ""}
           </div>
         </form>
       </div>
 
-      {FORGOT_SIGN_IN_FOOTER}
+      <p className="text-center text-body-sm text-text-secondary">
+        {t("auth.forgotPassword.rememberPasswordPrompt")}{" "}
+        <Link
+          href="/login"
+          className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
+        >
+          {t("auth.forgotPassword.signInLink")}
+        </Link>
+      </p>
     </div>
   );
 }

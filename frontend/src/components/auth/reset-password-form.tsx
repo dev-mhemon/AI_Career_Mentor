@@ -47,6 +47,7 @@ import {
   validatePassword,
   validatePasswordMatch,
 } from "@/lib/validation/auth-schemas";
+import { useI18n } from "@/lib/i18n";
 
 const MemoizedInput = memo(Input);
 
@@ -119,6 +120,7 @@ function readInitialResetSession(): ResetSessionState {
  * - `expired`: focused recovery-expired / code-required view with primary CTA to `/forgot-password`.
  */
 export function ResetPasswordForm() {
+  const { locale, t } = useI18n();
   const [state, formAction, isPending] = useActionState<
     AuthActionResult,
     FormData
@@ -384,7 +386,7 @@ export function ResetPasswordForm() {
         setCode("");
         setFieldError("code", undefined);
         dismissServerField("code");
-        setResendSuccess("Verification code sent.");
+        setResendSuccess(t("auth.common.verificationCodeSentToast"));
         startCooldown(60, undefined, requestContact.identifier);
         const candidate = updateVerificationDraftExpiry(
           600,
@@ -410,7 +412,7 @@ export function ResetPasswordForm() {
     } catch {
       if (isMountedRef.current && activeContactRef.current === requestKey) {
         setResendError({
-          error: "Failed to resend verification code. Please try again.",
+          error: t("auth.verify.resendFailedError"),
         });
       }
     } finally {
@@ -427,6 +429,7 @@ export function ResetPasswordForm() {
     resolvedContact,
     setFieldError,
     startCooldown,
+    t,
   ]);
 
   const handleDismissResendSuccess = useCallback(() => {
@@ -487,10 +490,10 @@ export function ResetPasswordForm() {
 
         <div className="flex flex-col gap-1.5">
           <h1 className="text-heading-lg text-text-primary">
-            Reset session expired
+            {t("auth.resetPassword.expiredHeading")}
           </h1>
           <p className="text-body-sm leading-relaxed text-text-secondary">
-            Request a new verification code to continue.
+            {t("auth.resetPassword.expiredSubheading")}
           </p>
         </div>
 
@@ -498,16 +501,16 @@ export function ResetPasswordForm() {
           href="/forgot-password"
           className="inline-flex h-12 w-full items-center justify-center rounded-md bg-action-primary-background px-6 text-label-lg leading-none font-medium text-action-primary-foreground transition-colors duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
         >
-          Request a new code
+          {t("auth.resetPassword.requestNewCode")}
         </Link>
 
         <p className="text-body-sm text-text-secondary">
-          Remember your password?{" "}
+          {t("auth.forgotPassword.rememberPasswordPrompt")}{" "}
           <Link
             href="/login"
             className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
           >
-            Sign in
+            {t("auth.forgotPassword.signInLink")}
           </Link>
         </p>
       </div>
@@ -517,10 +520,11 @@ export function ResetPasswordForm() {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
-        <h1 className="text-heading-lg text-text-primary">Set New Password</h1>
+        <h1 className="text-heading-lg text-text-primary">
+          {t("auth.resetPassword.heading")}
+        </h1>
         <p className="text-body-sm text-text-secondary">
-          Enter the 6-digit verification code you received and choose a new
-          password.
+          {t("auth.resetPassword.subheading")}
         </p>
       </div>
 
@@ -528,7 +532,7 @@ export function ResetPasswordForm() {
         <div
           role="status"
           aria-busy="true"
-          aria-label="Checking reset session"
+          aria-label={t("auth.resetPassword.checkingSessionAria")}
           className="flex items-center gap-3 rounded-lg border border-transparent bg-slate-100 p-4 animate-pulse dark:bg-surface-subtle"
         >
           <span className="h-5 w-5 shrink-0 rounded-full bg-slate-200/80 dark:bg-surface-muted" />
@@ -538,13 +542,13 @@ export function ResetPasswordForm() {
         <Alert variant="warning">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>
-              Your reset session expired. Request a new code to try again.
+              {t("auth.resetPassword.expiredDuringSubmitAlert")}
             </span>
             <Link
               href="/forgot-password"
               className="text-caption font-semibold text-text-link underline underline-offset-4 hover:text-text-link-hover"
             >
-              Request a new code
+              {t("auth.resetPassword.requestNewCode")}
             </Link>
           </div>
         </Alert>
@@ -552,14 +556,14 @@ export function ResetPasswordForm() {
         <Alert variant="info">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>
-              Reset code sent to:{" "}
+              {t("auth.resetPassword.codeSentToPrefix")}{" "}
               <span className="font-semibold">{draft?.contact_masked}</span>
             </span>
             <Link
               href="/forgot-password"
               className="text-caption font-semibold text-text-link underline underline-offset-4 hover:text-text-link-hover"
             >
-              Change
+              {t("auth.resetPassword.changeContactLink")}
             </Link>
           </div>
         </Alert>
@@ -584,11 +588,12 @@ export function ResetPasswordForm() {
           const errors: Record<string, string> = {};
           const otpCheck = validateOtp(
             (form.elements.namedItem("code") as HTMLInputElement).value,
+            locale,
           );
           if (!otpCheck.ok) errors.code = otpCheck.error;
-          const pw = validatePassword(password);
+          const pw = validatePassword(password, locale);
           if (!pw.ok) errors.new_password = pw.error;
-          const match = validatePasswordMatch(password, confirm);
+          const match = validatePasswordMatch(password, confirm, locale);
           if (!match.ok) errors.confirm_new_password = match.error;
           if (Object.keys(errors).length) {
             e.preventDefault();
@@ -620,7 +625,7 @@ export function ResetPasswordForm() {
             id="code"
             name="code"
             variant="otp_6"
-            label="6-Digit Verification Code"
+            label={t("auth.resetPassword.codeLabel")}
             required
             readOnly={isPending || isOtpConsumedLocked}
             value={code}
@@ -630,12 +635,12 @@ export function ResetPasswordForm() {
 
           <div className="flex flex-col gap-2 text-body-sm text-text-secondary">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span>Didn&apos;t receive a code?</span>
+              <span>{t("auth.common.didNotReceiveCode")}</span>
               <Button
                 type="button"
                 variant="link"
                 isLoading={isResending}
-                loadingText="Sending…"
+                loadingText={t("auth.common.sending")}
                 disabled={
                   isChecking ||
                   !isCooldownHydrated ||
@@ -652,19 +657,21 @@ export function ResetPasswordForm() {
                 }
               >
                 {cooldown > 0
-                  ? `Resend code in ${formatCountdown(cooldown)}`
-                  : "Resend code"}
+                  ? t("auth.common.resendCodeIn", {
+                      countdown: formatCountdown(cooldown),
+                    })
+                  : t("auth.common.resendCode")}
               </Button>
               <div
                 role="region"
                 aria-live="polite"
-                aria-label="Resend code cooldown status"
+                aria-label={t("auth.common.resendCooldownAria")}
                 className="sr-only"
               >
                 {isCooldownHydrated && cooldown > 0
-                  ? "Verification code cooldown started. You must wait until the timer finishes before resending a code."
+                  ? t("auth.common.resendCooldownStartedSr")
                   : isCooldownHydrated && cooldown === 0
-                    ? "You can now resend the verification code."
+                    ? t("auth.common.resendCooldownReadySr")
                     : ""}
               </div>
             </div>
@@ -688,7 +695,7 @@ export function ResetPasswordForm() {
             id="new_password"
             name="new_password"
             variant="password"
-            label="New Password"
+            label={t("auth.resetPassword.newPasswordLabel")}
             autoComplete="new-password"
             required
             minLength={8}
@@ -697,7 +704,7 @@ export function ResetPasswordForm() {
             value={password}
             error={clientErrors.new_password ?? serverFieldError("new_password")}
             onChange={handlePasswordChange}
-            placeholder="New password"
+            placeholder={t("auth.resetPassword.newPasswordPlaceholder")}
           />
           <PasswordStrengthHint password={password} />
         </div>
@@ -706,7 +713,7 @@ export function ResetPasswordForm() {
           id="confirm_new_password"
           name="confirm_new_password"
           variant="password"
-          label="Confirm New Password"
+          label={t("auth.resetPassword.confirmNewPasswordLabel")}
           autoComplete="new-password"
           required
           minLength={8}
@@ -718,7 +725,7 @@ export function ResetPasswordForm() {
             serverFieldError("confirm_new_password")
           }
           onChange={handleConfirmChange}
-          placeholder="Confirm new password"
+          placeholder={t("auth.resetPassword.confirmNewPasswordPlaceholder")}
         />
 
         <AuthAlert result={isOtpConsumedLocked ? state : visibleAlertState} />
@@ -734,19 +741,19 @@ export function ResetPasswordForm() {
             isOtpConsumedLocked
           }
           isLoading={isPending}
-          loadingText="Resetting password…"
+          loadingText={t("auth.resetPassword.submittingButton")}
         >
-          Set New Password
+          {t("auth.resetPassword.submitButton")}
         </Button>
       </form>
 
       <p className="text-center text-body-sm text-text-secondary">
-        Remember your password?{" "}
+        {t("auth.forgotPassword.rememberPasswordPrompt")}{" "}
         <Link
           href="/login"
           className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
         >
-          Sign in
+          {t("auth.forgotPassword.signInLink")}
         </Link>
       </p>
     </div>

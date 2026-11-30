@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, type ReactNode, useCallback, useState } from "react";
+import { memo, type ReactNode, useCallback, useMemo, useState } from "react";
 import { signInWithOAuth } from "@/lib/auth/actions";
 import { type OAuthLoginHint } from "@/lib/auth/remember-login";
 import { getUserInitials } from "@/lib/auth/user-display";
@@ -10,6 +10,7 @@ import {
 } from "@/lib/telemetry/telemetry";
 import { Button } from "@/components/ui/button";
 import { AuthAlert } from "@/components/auth/auth-alert";
+import { useI18n } from "@/lib/i18n";
 
 type Provider = "google" | "facebook";
 
@@ -33,29 +34,6 @@ const FACEBOOK_ICON = (
   </svg>
 );
 
-const PROVIDER_META: Record<
-  Provider,
-  {
-    providerName: string;
-    label: string;
-    loadingText: string;
-    icon: ReactNode;
-  }
-> = {
-  google: {
-    providerName: "Google",
-    label: "Continue with Google",
-    loadingText: "Connecting to Google…",
-    icon: GOOGLE_ICON,
-  },
-  facebook: {
-    providerName: "Facebook",
-    label: "Continue with Facebook",
-    loadingText: "Connecting to Facebook…",
-    icon: FACEBOOK_ICON,
-  },
-};
-
 /**
  * OAuth buttons for Google and Facebook login.
  *
@@ -68,6 +46,7 @@ export const OAuthButtons = memo(function OAuthButtons({
 }: {
   oauthHint?: OAuthLoginHint | null;
 }) {
+  const { t } = useI18n();
   const [error, setError] = useState<{
     error: string;
     status?: number;
@@ -76,6 +55,34 @@ export const OAuthButtons = memo(function OAuthButtons({
   } | null>(null);
   const [pending, setPending] = useState<Provider | null>(null);
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+
+  const providerMeta = useMemo<
+    Record<
+      Provider,
+      {
+        providerName: string;
+        label: string;
+        loadingText: string;
+        icon: ReactNode;
+      }
+    >
+  >(
+    () => ({
+      google: {
+        providerName: "Google",
+        label: t("auth.oauth.continueWithGoogle"),
+        loadingText: t("auth.oauth.connectingToGoogle"),
+        icon: GOOGLE_ICON,
+      },
+      facebook: {
+        providerName: "Facebook",
+        label: t("auth.oauth.continueWithFacebook"),
+        loadingText: t("auth.oauth.connectingToFacebook"),
+        icon: FACEBOOK_ICON,
+      },
+    }),
+    [t],
+  );
 
   const handleOAuth = useCallback(async (provider: Provider) => {
     setError(null);
@@ -93,10 +100,10 @@ export const OAuthButtons = memo(function OAuthButtons({
       if (err instanceof Error && err.message === "NEXT_REDIRECT") {
         return;
       }
-      setError({ error: "Failed to initiate OAuth login. Please try again." });
+      setError({ error: t("auth.oauth.initiateFailedError") });
       setPending(null);
     }
-  }, []);
+  }, [t]);
 
   const handleAvatarError = useCallback(() => {
     setFailedAvatarUrl(oauthHint?.avatarUrl ?? null);
@@ -111,7 +118,7 @@ export const OAuthButtons = memo(function OAuthButtons({
     <div className="flex flex-col gap-3">
       <AuthAlert result={error} />
       {providers.map((provider) => {
-        const meta = PROVIDER_META[provider];
+        const meta = providerMeta[provider];
         const isPersonalized = oauthHint?.provider === provider;
         const isLoading = pending === provider;
 
@@ -157,10 +164,14 @@ export const OAuthButtons = memo(function OAuthButtons({
               )}
               <span className="flex min-w-0 flex-1 flex-col text-left leading-tight">
                 <span className="truncate text-label font-semibold text-text-primary">
-                  Continue as {oauthHint.displayName}
+                  {t("auth.oauth.continueAs", { name: oauthHint.displayName })}
                 </span>
                 {" "}
-                <span className="sr-only">with {meta.providerName}</span>
+                <span className="sr-only">
+                  {t("auth.oauth.withProviderSr", {
+                    provider: meta.providerName,
+                  })}
+                </span>
                 {oauthHint.email ? (
                   <>
                     {" "}
