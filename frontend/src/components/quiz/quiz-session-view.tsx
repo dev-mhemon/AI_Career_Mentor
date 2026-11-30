@@ -15,6 +15,7 @@ import {
   type QuizResultDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { trackEvent } from '@/lib/telemetry/telemetry';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -151,6 +152,12 @@ function toAnswerInputDTO(
 /**
  * Screen 18 (`/quiz/[attemptId]`): Interactive Practice Quiz Session & Graded Results (`EP-Q02`–`EP-Q07`).
  */
+const CAREER_LEVEL_SHORT_KEYS = {
+  junior: 'quiz.careerLevelShort.junior',
+  mid: 'quiz.careerLevelShort.mid',
+  senior: 'quiz.careerLevelShort.senior',
+} as const;
+
 export function QuizSessionView({
   accessToken,
   attemptId: initialAttemptId,
@@ -159,6 +166,7 @@ export function QuizSessionView({
   quizPracticeEnabled = true,
   aiPracticeReviewEnabled = true,
 }: QuizSessionViewProps) {
+  const { locale, t } = useI18n();
   const router = useRouter();
   const [activeAttemptId, setActiveAttemptId] =
     useState<string>(initialAttemptId);
@@ -729,8 +737,7 @@ export function QuizSessionView({
     if (!hasAnsweredQuestion) {
       setConfirmUnansweredOpen(false);
       setActionError({
-        message:
-          'Answer at least one question—or select "I don’t know"—before submitting the quiz.',
+        message: t('quiz.session.noAnswersError'),
         tone: 'warning',
         status: 422,
         code: 'NO_ANSWERS_SUBMITTED',
@@ -876,6 +883,15 @@ export function QuizSessionView({
   const topicTitle =
     (activeAttempt?.topic_title ?? initialResult?.topic_title ?? '').trim() ||
     null;
+  const activeAttemptLevelLabel = activeAttempt
+    ? activeAttempt.career_level in CAREER_LEVEL_SHORT_KEYS
+      ? t(
+          CAREER_LEVEL_SHORT_KEYS[
+            activeAttempt.career_level as keyof typeof CAREER_LEVEL_SHORT_KEYS
+          ],
+        )
+      : activeAttempt.career_level.toUpperCase()
+    : '';
 
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -883,21 +899,21 @@ export function QuizSessionView({
       <header className="sticky top-16 z-20 -mx-4 flex flex-col gap-3 border-b border-slate-200/80 bg-surface-canvas/95 px-4 py-3.5 backdrop-blur-xs sm:-mx-6 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:-mx-8 lg:px-8 dark:border-slate-800">
         <div className="min-w-0">
           <nav
-            aria-label="Breadcrumb"
+            aria-label={t('quiz.session.breadcrumbAria')}
             className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400"
           >
             <Link
               href="/dashboard"
               className="inline-flex items-center leading-none transition-colors hover:text-slate-800 dark:hover:text-slate-200"
             >
-              Dashboard
+              {t('quiz.session.breadcrumbDashboard')}
             </Link>
             <ChevronRightIcon className="block h-3.5 w-3.5 shrink-0 text-slate-400" />
             <Link
               href="/daily-plan"
               className="inline-flex items-center leading-none transition-colors hover:text-slate-800 dark:hover:text-slate-200"
             >
-              Daily Plan
+              {t('quiz.session.breadcrumbDailyPlan')}
             </Link>
             {topicTitle && (
               <>
@@ -913,17 +929,19 @@ export function QuizSessionView({
             )}
             <ChevronRightIcon className="block h-3.5 w-3.5 shrink-0 text-slate-400" />
             <span className="inline-flex items-center leading-none text-slate-700 dark:text-slate-200">
-              Practice Quiz
+              {t('quiz.session.breadcrumbPracticeQuiz')}
             </span>
           </nav>
           <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
             <h1 className="text-heading-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              Practice Quiz
+              {t('quiz.session.title')}
             </h1>
             {activeAttempt && (
               <span className="inline-flex items-center justify-center rounded-full border border-teal-200 bg-teal-50 px-3 py-1 font-mono text-xs font-semibold leading-none tabular-nums text-teal-800 dark:border-teal-800/70 dark:bg-teal-950/60 dark:text-teal-200">
-                Attempt #{activeAttempt.attempt_no} ·{' '}
-                {activeAttempt.career_level.toUpperCase()}
+                {t('quiz.session.attemptLevelBadge', {
+                  attemptNo: formatNumber(activeAttempt.attempt_no, locale),
+                  level: activeAttemptLevelLabel,
+                })}
               </span>
             )}
           </div>
@@ -932,11 +950,11 @@ export function QuizSessionView({
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
           <Link href="/today" className={secondaryLinkClass}>
             <BookOpenIcon className="block h-4 w-4 shrink-0" />
-            <span>Today&apos;s Learning</span>
+            <span>{t('quiz.session.todaysLearning')}</span>
           </Link>
           <Link href="/daily-plan" className={secondaryLinkClass}>
             <CalendarDaysIcon className="block h-4 w-4 shrink-0" />
-            <span>Daily Plan</span>
+            <span>{t('quiz.session.dailyPlan')}</span>
           </Link>
         </div>
       </header>
@@ -945,10 +963,9 @@ export function QuizSessionView({
         <Alert
           variant="info"
           role="status"
-          title="Practice Quiz submissions are temporarily paused"
+          title={t('quiz.session.pausedTitle')}
         >
-          You can review existing quiz attempts and study guides while quiz
-          submissions are paused.
+          {t('quiz.session.pausedDescription')}
         </Alert>
       )}
 
@@ -956,7 +973,7 @@ export function QuizSessionView({
       {!activeAttempt && !loadError && (
         <section
           aria-busy="true"
-          aria-label="Loading quiz attempt"
+          aria-label={t('quiz.session.loadingAria')}
           className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900"
         >
           <div className="h-6 w-1/3 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
@@ -979,7 +996,7 @@ export function QuizSessionView({
               className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
             >
               <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-              <span>Try Again</span>
+              <span>{t('quiz.session.tryAgain')}</span>
             </Button>
           </div>
         </section>
@@ -999,39 +1016,46 @@ export function QuizSessionView({
               id="quiz-start-heading"
               className="text-heading-lg font-semibold text-slate-900 dark:text-slate-100"
             >
-              Ready to begin your Practice Quiz
+              {t('quiz.session.startHeading')}
             </h2>
             <p className="max-w-2xl text-body-sm text-slate-600 dark:text-slate-400">
-              Submitting this practice quiz completes today&apos;s sequential
-              study unit and unlocks your next Daily Plan day. There is no
-              pass/fail penalty—focus on honest recall and clear technical
-              reasoning.
+              {t('quiz.session.startDescription')}
             </p>
           </div>
 
           <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-slate-950/40">
               <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Multiple Choice
+                {t('quiz.session.multipleChoiceLabel')}
               </span>
               <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                {mcqCount} {mcqCount === 1 ? 'Question' : 'Questions'}
+                {t(
+                  mcqCount === 1
+                    ? 'quiz.session.questionCountSingular'
+                    : 'quiz.session.questionCountPlural',
+                  { count: formatNumber(mcqCount, locale) },
+                )}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-slate-950/40">
               <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Free Response
+                {t('quiz.session.freeResponseLabel')}
               </span>
               <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                {frCount} {frCount === 1 ? 'Question' : 'Questions'}
+                {t(
+                  frCount === 1
+                    ? 'quiz.session.questionCountSingular'
+                    : 'quiz.session.questionCountPlural',
+                  { count: formatNumber(frCount, locale) },
+                )}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-slate-950/40">
               <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Autosave &amp; Retry
+                {t('quiz.session.autosaveAndRetryLabel')}
               </span>
               <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Live draft save · 1 Retry
+                {t('quiz.session.autosaveAndRetryValue')}
               </p>
             </div>
           </div>
@@ -1047,13 +1071,13 @@ export function QuizSessionView({
               type="button"
               variant="primary"
               loading={startingQuiz}
-              loadingText="Starting Quiz..."
+              loadingText={t('quiz.session.startingQuiz')}
               disabled={startingQuiz || !quizPracticeEnabled}
               onClick={() => void handleStartQuiz()}
               className="w-full shrink-0 justify-center whitespace-nowrap sm:w-auto"
             >
               <BookOpenIcon className="block h-4 w-4 shrink-0" />
-              <span>Start Practice Quiz</span>
+              <span>{t('quiz.session.startQuizButton')}</span>
             </Button>
           </div>
         </section>
@@ -1082,14 +1106,17 @@ export function QuizSessionView({
                 - Mobile/Tablet (<lg): order-1 sticky top-36 z-20 compact bar with expandable Jump grid
                 - Desktop (lg+): order-2 lg:col-span-4 lg:sticky lg:top-40 right navigator panel */}
             <aside
-              aria-label="Quiz progress and question navigator"
+              aria-label={t('quiz.session.navigatorAsideAria')}
               className="order-1 sticky top-36 z-20 flex flex-col gap-4 rounded-2xl border border-slate-200/90 bg-white/95 p-4 shadow-xs backdrop-blur-xs sm:p-5 lg:order-2 lg:top-40 lg:col-span-4 dark:border-slate-800 dark:bg-slate-900/95"
             >
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-mono text-xs font-semibold tabular-nums text-slate-800 dark:text-slate-100">
-                    {answeredCount} of {questions.length} answered (
-                    {progressPct}%)
+                    {t('quiz.session.answeredProgress', {
+                      answered: formatNumber(answeredCount, locale),
+                      total: formatNumber(questions.length, locale),
+                      percent: formatNumber(progressPct, locale),
+                    })}
                   </span>
                   <span
                     aria-live="polite"
@@ -1098,21 +1125,21 @@ export function QuizSessionView({
                     {autosaveStatus === 'saving' && (
                       <>
                         <ClockIcon className="block h-3.5 w-3.5 shrink-0 text-teal-600" />
-                        <span>Saving draft...</span>
+                        <span>{t('quiz.session.autosaveSaving')}</span>
                       </>
                     )}
                     {autosaveStatus === 'saved' && (
                       <>
                         <CheckCircleIcon className="block h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                        <span>Saved just now</span>
+                        <span>{t('quiz.session.autosaveSaved')}</span>
                       </>
                     )}
                     {autosaveStatus === 'error_backed_up' && (
-                      <span>Draft backed up locally</span>
+                      <span>{t('quiz.session.autosaveBackedUp')}</span>
                     )}
                     {autosaveStatus === 'error_unsaved' && (
                       <span className="font-medium text-amber-700 dark:text-amber-300">
-                        Could not save draft — check connection
+                        {t('quiz.session.autosaveError')}
                       </span>
                     )}
                   </span>
@@ -1120,7 +1147,7 @@ export function QuizSessionView({
 
                 <div
                   role="progressbar"
-                  aria-label="Questions answered"
+                  aria-label={t('quiz.session.progressBarAria')}
                   aria-valuenow={progressPct}
                   aria-valuemin={0}
                   aria-valuemax={100}
@@ -1142,7 +1169,12 @@ export function QuizSessionView({
                   onClick={() => setMobileNavOpen((prev) => !prev)}
                   className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold leading-none text-slate-700 shadow-2xs transition-colors hover:border-slate-300 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
-                  <span>Jump ({answeredCount}/{questions.length})</span>
+                  <span>
+                    {t('quiz.session.jumpButton', {
+                      answered: formatNumber(answeredCount, locale),
+                      total: formatNumber(questions.length, locale),
+                    })}
+                  </span>
                   <ChevronDownIcon
                     className={cn(
                       'block h-3.5 w-3.5 shrink-0 transition-transform',
@@ -1162,16 +1194,16 @@ export function QuizSessionView({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Question Navigator
+                    {t('quiz.session.navigatorTitle')}
                   </span>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Click to jump
+                    {t('quiz.session.clickToJump')}
                   </span>
                 </div>
 
                 <div
                   role="navigation"
-                  aria-label="Quiz questions"
+                  aria-label={t('quiz.session.quizQuestionsAria')}
                   className="grid grid-cols-5 gap-2"
                 >
                   {questions.map((q, idx) => {
@@ -1179,11 +1211,17 @@ export function QuizSessionView({
                       currentAnswers[q.question_id],
                     );
                     const isFr = q.type === 'free_response';
+                    const formattedIndex = formatNumber(idx + 1, locale);
                     return (
                       <button
                         key={q.question_id}
                         type="button"
-                        aria-label={`Question ${idx + 1} (${answered ? 'Answered' : 'Unanswered'})`}
+                        aria-label={t(
+                          answered
+                            ? 'quiz.session.questionNavAnsweredAria'
+                            : 'quiz.session.questionNavUnansweredAria',
+                          { number: formattedIndex },
+                        )}
                         onClick={() => scrollToQuestion(q.question_id)}
                         className={cn(
                           'relative mx-auto flex h-10 w-10 shrink-0 cursor-pointer flex-col items-center justify-center rounded-full border font-mono text-xs font-semibold leading-none tabular-nums transition-colors',
@@ -1196,7 +1234,7 @@ export function QuizSessionView({
                               : 'border-slate-200 bg-white text-slate-700 hover:border-teal-400 hover:bg-teal-50/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-teal-500',
                         )}
                       >
-                        <span>{idx + 1}</span>
+                        <span>{formattedIndex}</span>
                         {isFr && (
                           <span
                             aria-hidden="true"
@@ -1207,7 +1245,7 @@ export function QuizSessionView({
                                 : 'text-indigo-600 dark:text-indigo-300',
                             )}
                           >
-                            FR
+                            {t('quiz.session.frShortBadge')}
                           </span>
                         )}
                       </button>
@@ -1222,7 +1260,7 @@ export function QuizSessionView({
                       aria-hidden="true"
                       className="block h-2.5 w-2.5 shrink-0 rounded-full bg-teal-600 dark:bg-teal-500"
                     />
-                    <span>MCQ Answered</span>
+                    <span>{t('quiz.session.legendMcqAnswered')}</span>
                   </span>
                   {frCount > 0 && (
                     <span className="inline-flex items-center gap-1.5 text-xs leading-none">
@@ -1230,7 +1268,7 @@ export function QuizSessionView({
                         aria-hidden="true"
                         className="block h-2.5 w-2.5 shrink-0 rounded-full bg-indigo-600 dark:bg-indigo-500"
                       />
-                      <span>FR Answered</span>
+                      <span>{t('quiz.session.legendFrAnswered')}</span>
                     </span>
                   )}
                   <span className="inline-flex items-center gap-1.5 text-xs leading-none">
@@ -1238,7 +1276,7 @@ export function QuizSessionView({
                       aria-hidden="true"
                       className="block h-2.5 w-2.5 shrink-0 rounded-full border border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-900"
                     />
-                    <span>Unanswered</span>
+                    <span>{t('quiz.session.legendUnanswered')}</span>
                   </span>
                 </div>
               </div>
@@ -1247,7 +1285,7 @@ export function QuizSessionView({
                 type="button"
                 variant="primary"
                 loading={submittingQuiz}
-                loadingText="Submitting Quiz..."
+                loadingText={t('quiz.session.submittingQuiz')}
                 disabled={
                   submittingQuiz ||
                   !quizPracticeEnabled ||
@@ -1259,8 +1297,10 @@ export function QuizSessionView({
                 <CheckCircleIcon className="block h-4 w-4 shrink-0" />
                 <span>
                   {cooldownRemainingSeconds > 0
-                    ? `Submit Quiz (${cooldownRemainingSeconds}s)`
-                    : 'Submit Quiz'}
+                    ? t('quiz.session.submitQuizCooldown', {
+                        seconds: formatNumber(cooldownRemainingSeconds, locale),
+                      })
+                    : t('quiz.session.submitQuiz')}
                 </span>
               </Button>
             </aside>
@@ -1306,14 +1346,22 @@ export function QuizSessionView({
               <section className="flex flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-900">
                 <div className="text-body-sm text-slate-600 dark:text-slate-400">
                   {unansweredCount === 0
-                    ? 'All questions have a response. Ready to submit!'
-                    : `${unansweredCount} of ${questions.length} ${unansweredCount === 1 ? 'question is' : 'questions are'} still unanswered.`}
+                    ? t('quiz.session.allAnsweredReady')
+                    : t(
+                        unansweredCount === 1
+                          ? 'quiz.session.unansweredRemainingSingular'
+                          : 'quiz.session.unansweredRemainingPlural',
+                        {
+                          unanswered: formatNumber(unansweredCount, locale),
+                          total: formatNumber(questions.length, locale),
+                        },
+                      )}
                 </div>
                 <Button
                   type="button"
                   variant="primary"
                   loading={submittingQuiz}
-                  loadingText="Submitting Quiz..."
+                  loadingText={t('quiz.session.submittingQuiz')}
                   disabled={
                     submittingQuiz ||
                     !quizPracticeEnabled ||
@@ -1325,8 +1373,13 @@ export function QuizSessionView({
                   <CheckCircleIcon className="block h-4 w-4 shrink-0" />
                   <span>
                     {cooldownRemainingSeconds > 0
-                      ? `Submit Quiz (${cooldownRemainingSeconds}s)`
-                      : 'Submit Practice Quiz'}
+                      ? t('quiz.session.submitQuizCooldown', {
+                          seconds: formatNumber(
+                            cooldownRemainingSeconds,
+                            locale,
+                          ),
+                        })
+                      : t('quiz.session.submitPracticeQuiz')}
                   </span>
                 </Button>
               </section>

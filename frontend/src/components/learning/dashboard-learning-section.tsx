@@ -11,6 +11,7 @@ import {
   type TodayResponseDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -61,6 +62,7 @@ export function DashboardLearningSection({
   dailyPlanEnabled,
   preferredDailyHours,
 }: DashboardLearningSectionProps) {
+  const { locale, t } = useI18n();
   const router = useRouter();
   const [roadmapsOverride, setRoadmapsOverride] = useState<{
     base: RoadmapSummaryDTO[];
@@ -186,7 +188,9 @@ export function DashboardLearningSection({
         router.refresh();
       } else {
         setFocusNotice(
-          `${roadmap.role_name} is now your Focus Roadmap and its existing Daily Plan is active.`,
+          t('dashboard.learning.focusSwitchedNotice', {
+            roleName: roadmap.role_name,
+          }),
         );
         await todayReload;
         router.refresh();
@@ -220,9 +224,23 @@ export function DashboardLearningSection({
   ).length;
   const weakAreaCount = initialProgress?.weak_areas.length ?? 0;
 
+  const getRoadmapStatusLabel = (status: RoadmapSummaryDTO['status']) =>
+    status === 'locked'
+      ? t('dashboard.learning.roadmapStatus.locked')
+      : status === 'draft'
+        ? t('dashboard.learning.roadmapStatus.draft')
+        : t('dashboard.learning.roadmapStatus.archived');
+
+  const getCareerLevelLabel = (level: ProgressResponseDTO['career_level']) =>
+    level === 'junior'
+      ? t('dashboard.learning.careerLevels.junior')
+      : level === 'mid'
+        ? t('dashboard.learning.careerLevels.mid')
+        : t('dashboard.learning.careerLevels.senior');
+
   return (
     <section
-      aria-label="Today and active roadmaps"
+      aria-label={t('dashboard.learning.sectionAria')}
       className="flex flex-col gap-5"
     >
       {focusNotice && (
@@ -240,18 +258,21 @@ export function DashboardLearningSection({
         {/* Left Hero Card: Highlighted Focus Roadmap + Today's Learning */}
         {showHeroCard && (
           <article
-            aria-label="Focused roadmap and today's learning"
+            aria-label={t('dashboard.learning.heroAria')}
             className="flex flex-col justify-between gap-4 rounded-xl border border-teal-200/80 bg-white p-5 shadow-xs lg:col-span-7 dark:border-teal-900/60 dark:bg-slate-900"
           >
             <div className="flex flex-col gap-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider leading-none text-teal-700 dark:text-teal-300">
                   <BookOpenIcon className="block h-3.5 w-3.5 shrink-0" />
-                  <span>Today&apos;s Learning</span>
+                  <span>{t('dashboard.learning.todaysLearning')}</span>
                 </span>
                 {today?.plan_day && (
                   <span className="inline-flex items-center justify-center rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 font-mono text-xs font-semibold leading-none tabular-nums text-teal-800 dark:border-teal-800/70 dark:bg-teal-950/60 dark:text-teal-200">
-                    Day {today.plan_day.day_no} of {today.plan_day.total_days}
+                    {t('dashboard.learning.dayOfTotal', {
+                      dayNo: formatNumber(today.plan_day.day_no, locale),
+                      totalDays: formatNumber(today.plan_day.total_days, locale),
+                    })}
                   </span>
                 )}
               </div>
@@ -270,11 +291,11 @@ export function DashboardLearningSection({
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <span className="inline-flex items-center justify-center rounded-full border border-teal-200 bg-white px-2.5 py-1 text-[11px] font-semibold leading-none text-teal-700 dark:border-teal-800 dark:bg-slate-900 dark:text-teal-300">
-                      Focus
+                      {t('dashboard.learning.focusBadge')}
                     </span>
                     <span className="inline-flex items-center justify-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium capitalize leading-none text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
                       <LockIcon className="block h-3 w-3 shrink-0" />
-                      <span>{focusedRoadmap.status}</span>
+                      <span>{getRoadmapStatusLabel(focusedRoadmap.status)}</span>
                     </span>
                   </div>
                 </div>
@@ -284,10 +305,9 @@ export function DashboardLearningSection({
                 <Alert
                   variant="warning"
                   role="alert"
-                  title="Could not load Today's learning status"
+                  title={t('dashboard.learning.todayLoadErrorTitle')}
                 >
-                  Today&apos;s learning summary is temporarily unavailable. Retry
-                  here or open Today directly.
+                  {t('dashboard.learning.todayLoadErrorBody')}
                 </Alert>
               )}
 
@@ -300,8 +320,7 @@ export function DashboardLearningSection({
                     {today.topic.title}
                   </h2>
                   <p className="mt-1 text-body-sm text-slate-600 dark:text-slate-400">
-                    Study today&apos;s guided explanation, check key questions,
-                    and review curated documentation.
+                    {t('dashboard.learning.readyDescription')}
                   </p>
                 </div>
               )}
@@ -311,11 +330,10 @@ export function DashboardLearningSection({
                   <SpinnerIcon className="mt-0.5 block h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
                   <div>
                     <h2 className="text-heading-sm font-semibold text-slate-900 dark:text-slate-100">
-                      Preparing today&apos;s study guide
+                      {t('dashboard.learning.preparingTitle')}
                     </h2>
                     <p className="mt-1 text-body-sm text-slate-600 dark:text-slate-400">
-                      Your next sequential topic is generating in the
-                      background. Open Today to monitor live readiness.
+                      {t('dashboard.learning.preparingBody')}
                     </p>
                   </div>
                 </div>
@@ -324,11 +342,10 @@ export function DashboardLearningSection({
               {today?.status === 'no_daily_plan' && (
                 <div>
                   <h2 className="text-heading-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Confirm daily hours to launch your Daily Plan
+                    {t('dashboard.learning.noDailyPlanTitle')}
                   </h2>
                   <p className="mt-1 text-body-sm text-slate-600 dark:text-slate-400">
-                    Your Focus Roadmap is locked. Confirm your preferred daily
-                    study hours to schedule sequential learning days.
+                    {t('dashboard.learning.noDailyPlanBody')}
                   </p>
                 </div>
               )}
@@ -336,11 +353,10 @@ export function DashboardLearningSection({
               {today?.status === 'no_focus_roadmap' && (
                 <div>
                   <h2 className="text-heading-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Choose a Focus Roadmap
+                    {t('dashboard.learning.noFocusRoadmapTitle')}
                   </h2>
                   <p className="mt-1 text-body-sm text-slate-600 dark:text-slate-400">
-                    Lock a career roadmap and set it as Focus to start daily
-                    sequential study units.
+                    {t('dashboard.learning.noFocusRoadmapBody')}
                   </p>
                 </div>
               )}
@@ -350,11 +366,10 @@ export function DashboardLearningSection({
                   <CheckCircleIcon className="mt-0.5 block h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <div>
                     <h2 className="text-heading-sm font-semibold text-slate-900 dark:text-slate-100">
-                      Focus Daily Plan completed
+                      {t('dashboard.learning.planCompletedTitle')}
                     </h2>
                     <p className="mt-1 text-body-sm text-slate-600 dark:text-slate-400">
-                      All scheduled days for this roadmap are complete. Review
-                      your schedule or switch Focus to another roadmap.
+                      {t('dashboard.learning.planCompletedBody')}
                     </p>
                   </div>
                 </div>
@@ -367,11 +382,11 @@ export function DashboardLearningSection({
                   type="button"
                   variant="primary"
                   loading={true}
-                  loadingText="Updating Today..."
+                  loadingText={t('dashboard.learning.updatingToday')}
                   disabled={true}
                   className="w-full shrink-0 justify-center whitespace-nowrap sm:w-auto"
                 >
-                  <span>Updating Today...</span>
+                  <span>{t('dashboard.learning.updatingToday')}</span>
                 </Button>
               ) : !today && todayLoadError ? (
                 <>
@@ -382,11 +397,11 @@ export function DashboardLearningSection({
                     className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
                   >
                     <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-                    <span>Retry Today</span>
+                    <span>{t('dashboard.learning.retryToday')}</span>
                   </Button>
                   <Link href="/today" className={primaryLinkClass}>
                     <BookOpenIcon className="block h-4 w-4 shrink-0" />
-                    <span>Open Today</span>
+                    <span>{t('dashboard.learning.openToday')}</span>
                   </Link>
                 </>
               ) : today?.status === 'no_daily_plan' && today.roadmap_id ? (
@@ -408,23 +423,23 @@ export function DashboardLearningSection({
                   className="w-full shrink-0 justify-center whitespace-nowrap sm:w-auto"
                 >
                   <ClockIcon className="block h-4 w-4 shrink-0" />
-                  <span>Create Daily Plan</span>
+                  <span>{t('dashboard.learning.createDailyPlan')}</span>
                 </Button>
               ) : today?.status === 'no_focus_roadmap' ? (
                 <Link href="/roadmaps" className={primaryLinkClass}>
                   <CompassIcon className="block h-4 w-4 shrink-0" />
-                  <span>Open Roadmaps</span>
+                  <span>{t('dashboard.learning.openRoadmaps')}</span>
                 </Link>
               ) : (
                 <Link href="/today" className={primaryLinkClass}>
                   <BookOpenIcon className="block h-4 w-4 shrink-0" />
-                  <span>Continue Today</span>
+                  <span>{t('dashboard.learning.continueToday')}</span>
                 </Link>
               )}
 
               <Link href="/daily-plan" className={secondaryLinkClass}>
                 <CalendarDaysIcon className="block h-4 w-4 shrink-0" />
-                <span>View Daily Plan</span>
+                <span>{t('dashboard.learning.viewDailyPlan')}</span>
               </Link>
             </div>
           </article>
@@ -432,7 +447,7 @@ export function DashboardLearningSection({
 
         {/* Right Card: Other Active Roadmaps (Non-Focused Only) */}
         <article
-          aria-label="Other active roadmaps"
+          aria-label={t('dashboard.learning.otherRoadmapsAria')}
           className={cn(
             'flex flex-col justify-between gap-4 rounded-xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900',
             showHeroCard ? 'lg:col-span-5' : 'lg:col-span-12',
@@ -445,19 +460,22 @@ export function DashboardLearningSection({
                   <TargetIcon className="block h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
                   <span>
                     {focusedRoadmap
-                      ? 'Other Active Roadmaps'
-                      : 'Active Roadmaps'}
+                      ? t('dashboard.learning.otherActiveRoadmaps')
+                      : t('dashboard.learning.activeRoadmaps')}
                   </span>
                 </h2>
                 <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-medium leading-none tabular-nums text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  {activeRoadmaps.length} / 3 active
+                  {t('dashboard.learning.activeCount', {
+                    count: formatNumber(activeRoadmaps.length, locale),
+                    max: formatNumber(3, locale),
+                  })}
                 </span>
               </div>
               <Link
                 href="/roadmaps"
                 className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold leading-none text-teal-700 hover:underline dark:text-teal-300"
               >
-                <span>All</span>
+                <span>{t('dashboard.learning.viewAllRoadmaps')}</span>
                 <ChevronRightIcon className="block h-3.5 w-3.5 shrink-0" />
               </Link>
             </div>
@@ -465,29 +483,27 @@ export function DashboardLearningSection({
             {activeRoadmaps.length === 0 ? (
               <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/30">
                 <p className="text-body-sm text-slate-600 dark:text-slate-400">
-                  No active roadmaps yet. Confirm a career goal to generate your
-                  first personalized roadmap.
+                  {t('dashboard.learning.emptyRoadmapsBody')}
                 </p>
                 <Link
                   href="/career-profile"
                   className={compactSecondaryLinkClass}
                 >
                   <CompassIcon className="block h-3.5 w-3.5 shrink-0" />
-                  <span>Set Career Goal</span>
+                  <span>{t('dashboard.learning.setCareerGoal')}</span>
                 </Link>
               </div>
             ) : otherActiveRoadmaps.length === 0 ? (
               <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/30">
                 <p className="text-body-sm text-slate-600 dark:text-slate-400">
-                  No other active roadmaps yet. You can track up to 3 active
-                  roadmaps at once.
+                  {t('dashboard.learning.noOtherRoadmapsBody')}
                 </p>
                 <Link
                   href="/career-profile"
                   className={compactSecondaryLinkClass}
                 >
                   <CompassIcon className="block h-3.5 w-3.5 shrink-0" />
-                  <span>Explore Career Goals</span>
+                  <span>{t('dashboard.learning.exploreCareerGoals')}</span>
                 </Link>
               </div>
             ) : (
@@ -520,7 +536,7 @@ export function DashboardLearningSection({
                                 : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300',
                             )}
                           >
-                            {rm.status}
+                            {getRoadmapStatusLabel(rm.status)}
                           </span>
                         </div>
                       </div>
@@ -535,7 +551,7 @@ export function DashboardLearningSection({
                           onClick={() => void handleSetFocus(rm)}
                           className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
                         >
-                          <span>Set as Focus</span>
+                          <span>{t('dashboard.learning.setAsFocus')}</span>
                         </Button>
                       )}
 
@@ -547,7 +563,7 @@ export function DashboardLearningSection({
                             'w-full sm:w-auto',
                           )}
                         >
-                          <span>Review Draft</span>
+                          <span>{t('dashboard.learning.reviewDraft')}</span>
                         </Link>
                       )}
                     </li>
@@ -562,41 +578,62 @@ export function DashboardLearningSection({
       {/* Skill Mastery Summary Strip (EP-G01) */}
       {hasProgressSummary && initialProgress && (
         <article
-          aria-label="Skill mastery summary"
+          aria-label={t('dashboard.learning.skillMasteryAria')}
           className="flex flex-col gap-4 rounded-xl border border-slate-200/80 bg-white p-5 shadow-xs sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-900"
         >
           <div className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider leading-none text-teal-700 dark:text-teal-300">
                 <TargetIcon className="block h-3.5 w-3.5 shrink-0" />
-                <span>Skill Mastery ({initialProgress.career_level})</span>
+                <span>
+                  {t('dashboard.learning.skillMasteryTitle', {
+                    level: getCareerLevelLabel(initialProgress.career_level),
+                  })}
+                </span>
               </span>
               <span className="inline-flex items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-xs font-semibold leading-none tabular-nums text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-200">
-                {proficientCount} Proficient
+                {t('dashboard.learning.proficientCount', {
+                  count: formatNumber(proficientCount, locale),
+                })}
               </span>
               <span className="inline-flex items-center justify-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-mono text-xs font-semibold leading-none tabular-nums text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200">
-                {practicingCount} Practicing
+                {t('dashboard.learning.practicingCount', {
+                  count: formatNumber(practicingCount, locale),
+                })}
               </span>
               <span className="inline-flex items-center justify-center rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 font-mono text-xs font-semibold leading-none tabular-nums text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200">
-                {learningCount} Learning
+                {t('dashboard.learning.learningCount', {
+                  count: formatNumber(learningCount, locale),
+                })}
               </span>
               {weakAreaCount > 0 && (
                 <span className="inline-flex items-center justify-center rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-semibold leading-none text-rose-800 dark:border-rose-800/70 dark:bg-rose-950/60 dark:text-rose-200">
-                  {weakAreaCount}{' '}
-                  {weakAreaCount === 1 ? 'Weak Area' : 'Weak Areas'}
+                  {t(
+                    weakAreaCount === 1
+                      ? 'dashboard.learning.weakAreaSingular'
+                      : 'dashboard.learning.weakAreaPlural',
+                    { count: formatNumber(weakAreaCount, locale) },
+                  )}
                 </span>
               )}
             </div>
             <p className="text-body-sm text-slate-600 dark:text-slate-400">
-              {initialProgress.roadmap_progress.items_completed} of{' '}
-              {initialProgress.roadmap_progress.items_total} sequential roadmap
-              topics completed across your practice quizzes.
+              {t('dashboard.learning.topicsCompletedSummary', {
+                completed: formatNumber(
+                  initialProgress.roadmap_progress.items_completed,
+                  locale,
+                ),
+                total: formatNumber(
+                  initialProgress.roadmap_progress.items_total,
+                  locale,
+                ),
+              })}
             </p>
           </div>
 
           <Link href="/progress" className={secondaryLinkClass}>
             <TargetIcon className="block h-4 w-4 shrink-0" />
-            <span>View Progress</span>
+            <span>{t('dashboard.learning.viewProgress')}</span>
           </Link>
         </article>
       )}

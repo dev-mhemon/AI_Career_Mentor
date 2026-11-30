@@ -8,6 +8,10 @@
  */
 
 import type { Messages } from './en';
+import { bnDashboardLearning } from './phase3-dashboard-learning';
+import { bnRoadmap } from './phase3-roadmap';
+import { bnQuizProgress } from './phase3-quiz-progress';
+import { bnMentorUpdatesAi } from './phase3-mentor-updates-ai';
 
 export const bn: Messages = {
   common: {
@@ -1268,4 +1272,8 @@ export const bn: Messages = {
       retired: 'অবসরপ্রাপ্ত',
     },
   },
+  ...bnDashboardLearning,
+  ...bnRoadmap,
+  ...bnQuizProgress,
+  ...bnMentorUpdatesAi,
 } satisfies Messages;

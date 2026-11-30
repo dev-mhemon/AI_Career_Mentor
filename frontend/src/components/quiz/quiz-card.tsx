@@ -6,6 +6,7 @@ import type {
   QuizQuestionDTO,
   QuizResultMcqQuestionDTO,
 } from '@/lib/api/client';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { AIFeedbackComponent } from '@/components/feedback/ai-feedback-component';
 import { cn } from '@/components/ui/cn';
 import {
@@ -43,37 +44,31 @@ export interface QuizCardProps {
   className?: string;
 }
 
-const DIFFICULTY_META: Record<
-  QuestionDifficulty,
-  { label: string; className: string }
-> = {
-  basic: {
-    label: 'Foundational',
-    className:
-      'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
-  },
-  application: {
-    label: 'Application',
-    className:
-      'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200',
-  },
-  analysis: {
-    label: 'Deep Analysis',
-    className:
-      'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800/70 dark:bg-indigo-950/60 dark:text-indigo-200',
-  },
+const DIFFICULTY_STYLES: Record<QuestionDifficulty, string> = {
+  basic:
+    'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
+  application:
+    'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200',
+  analysis:
+    'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800/70 dark:bg-indigo-950/60 dark:text-indigo-200',
 };
 
-const HINT_LABELS: Record<string, string> = {
-  sql: 'SQL Query / Explanation',
-  code: 'Code / Implementation',
-  config: 'Configuration Snippet',
-  test_case: 'Test Case Design',
-  debug: 'Debugging Analysis',
-  command: 'CLI Command',
-  design: 'System Design Reasoning',
-  text: 'Technical Explanation',
-};
+const HINT_KEYS = {
+  sql: 'quiz.card.hints.sql',
+  code: 'quiz.card.hints.code',
+  config: 'quiz.card.hints.config',
+  test_case: 'quiz.card.hints.test_case',
+  debug: 'quiz.card.hints.debug',
+  command: 'quiz.card.hints.command',
+  design: 'quiz.card.hints.design',
+  text: 'quiz.card.hints.text',
+} as const;
+
+const DIFFICULTY_KEYS = {
+  basic: 'quiz.card.difficulty.basic',
+  application: 'quiz.card.difficulty.application',
+  analysis: 'quiz.card.difficulty.analysis',
+} as const;
 
 /**
  * SPEC #21 `QuizCard`:
@@ -98,6 +93,7 @@ export function QuizCard({
   questionReportable,
   className,
 }: QuizCardProps) {
+  const { locale, t } = useI18n();
   const groupId = useId();
   const textareaId = `${groupId}-fr-input`;
   const isMcqReviewMode = Boolean(gradedMcqResult);
@@ -105,8 +101,16 @@ export function QuizCard({
     question.type === 'free_response' &&
     submittedFreeResponseText !== undefined;
   const isReviewMode = isMcqReviewMode || isFreeResponseReviewMode;
-  const diffMeta =
-    DIFFICULTY_META[question.difficulty] ?? DIFFICULTY_META.application;
+  const difficultyClassName =
+    DIFFICULTY_STYLES[question.difficulty] ?? DIFFICULTY_STYLES.application;
+  const difficultyLabel = t(
+    DIFFICULTY_KEYS[question.difficulty] ?? DIFFICULTY_KEYS.application,
+  );
+  const hintKey = question.response_hint ?? 'text';
+  const resolvedHintLabel =
+    hintKey in HINT_KEYS
+      ? t(HINT_KEYS[hintKey as keyof typeof HINT_KEYS])
+      : null;
 
   const currentSelected = isMcqReviewMode
     ? (gradedMcqResult?.your_answer ?? null)
@@ -142,21 +146,23 @@ export function QuizCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center justify-center rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 font-mono text-xs font-semibold leading-none tabular-nums text-teal-800 dark:border-teal-800/70 dark:bg-teal-950/60 dark:text-teal-200">
-            Question {questionNumber} of {totalQuestions}
+            {t('quiz.card.questionCounter', {
+              current: formatNumber(questionNumber, locale),
+              total: formatNumber(totalQuestions, locale),
+            })}
           </span>
           <span
             className={cn(
               'inline-flex items-center justify-center rounded-full border px-2.5 py-1 text-xs font-medium leading-none',
-              diffMeta.className,
+              difficultyClassName,
             )}
           >
-            {diffMeta.label}
+            {difficultyLabel}
           </span>
           <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium leading-none text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
             {question.type === 'mcq'
-              ? 'Multiple Choice'
-              : (HINT_LABELS[question.response_hint ?? 'text'] ??
-                'Free Response')}
+              ? t('quiz.card.multipleChoice')
+              : (resolvedHintLabel ?? t('quiz.card.freeResponse'))}
           </span>
         </div>
 
@@ -178,10 +184,10 @@ export function QuizCard({
             )}
             <span>
               {gradedMcqResult.is_correct
-                ? 'Correct'
+                ? t('quiz.card.statusCorrect')
                 : gradedMcqResult.your_answer === null
-                  ? 'Skipped'
-                  : 'Incorrect'}
+                  ? t('quiz.card.statusSkipped')
+                  : t('quiz.card.statusIncorrect')}
             </span>
           </span>
         )}
@@ -278,12 +284,12 @@ export function QuizCard({
                   </span>
                   {isReviewMode && isCorrectOption && (
                     <span className="inline-flex items-center gap-1 text-xs font-semibold leading-none text-emerald-700 dark:text-emerald-300">
-                      <span>Correct answer</span>
+                      <span>{t('quiz.card.correctAnswer')}</span>
                     </span>
                   )}
                   {isReviewMode && isWrongSelection && (
                     <span className="inline-flex items-center gap-1 text-xs font-semibold leading-none text-rose-700 dark:text-rose-300">
-                      <span>Your selection (Incorrect)</span>
+                      <span>{t('quiz.card.yourSelectionIncorrect')}</span>
                     </span>
                   )}
                 </div>
@@ -302,8 +308,7 @@ export function QuizCard({
               htmlFor={textareaId}
               className="text-xs font-medium text-slate-600 dark:text-slate-300"
             >
-              {HINT_LABELS[question.response_hint ?? 'text'] ??
-                'Your technical response'}
+              {resolvedHintLabel ?? t('quiz.card.yourTechnicalResponse')}
             </label>
             <span
               className={cn(
@@ -313,7 +318,10 @@ export function QuizCard({
                   : 'text-slate-500 dark:text-slate-400',
               )}
             >
-              {charCount} / {maxChars} chars
+              {t('quiz.card.charCounter', {
+                count: formatNumber(charCount, locale, { useGrouping: false }),
+                max: formatNumber(maxChars, locale, { useGrouping: false }),
+              })}
             </span>
           </div>
           <textarea
@@ -333,8 +341,8 @@ export function QuizCard({
             }}
             placeholder={
               currentIDontKnow
-                ? 'Marked as "I don’t know" — uncheck below to enter a response.'
-                : 'Write your explanation, query, or reasoning here...'
+                ? t('quiz.card.placeholderIDontKnow')
+                : t('quiz.card.placeholderDefault')
             }
             className={cn(
               'w-full rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 font-mono text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100 dark:focus:border-teal-400 dark:focus:bg-slate-900',
@@ -359,7 +367,7 @@ export function QuizCard({
               }}
               className="h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 accent-teal-600 text-teal-600 outline-none ring-0 focus:outline-none focus:ring-0 focus:ring-offset-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 dark:border-slate-600 dark:bg-slate-800 dark:accent-teal-500 dark:focus-visible:outline-teal-400"
             />
-            <span>I don&apos;t know this yet (skip without guessing)</span>
+            <span>{t('quiz.card.iDontKnowToggle')}</span>
           </label>
         </div>
       )}
@@ -390,7 +398,7 @@ export function QuizCard({
                     : 'text-slate-500 dark:text-slate-400',
                 )}
               >
-                Explanation
+                {t('quiz.card.explanationHeading')}
               </p>
               <p dir="auto" className="mt-1 leading-relaxed">
                 {gradedMcqResult.explanation.trim()}

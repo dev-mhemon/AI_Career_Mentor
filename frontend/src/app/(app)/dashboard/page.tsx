@@ -14,8 +14,9 @@ import { logoutAction } from '@/lib/auth/actions';
 import { getAppSessionStateResult } from '@/lib/auth/user';
 import { getUserDisplayName } from '@/lib/auth/user-display';
 import { resolveWorkspaceProfile } from '@/lib/auth/workspace-profile';
+import { formatNumber } from '@/lib/i18n';
+import { getServerTranslations } from '@/lib/i18n/server';
 import { computeProfileCompletion } from '@/lib/onboarding/completion';
-import { EXPERIENCE_LEVEL_LABELS } from '@/lib/profile/metadata';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { DashboardLearningSection } from '@/components/learning/dashboard-learning-section';
 import { DashboardTechUpdatesPreview } from '@/components/tech-updates/dashboard-tech-updates-preview';
@@ -192,11 +193,14 @@ function StatusBadge({
 }
 
 /**
- * Dashboard page — English-only SaaS workspace overview synced with live
+ * Dashboard page — Bilingual SaaS workspace overview synced with live
  * EP-A13 session state, EP-P01 profile data, and Supabase user metadata.
  */
 export default async function DashboardPage() {
-  const result = await getAppSessionStateResult();
+  const [{ locale, t }, result] = await Promise.all([
+    getServerTranslations(),
+    getAppSessionStateResult(),
+  ]);
 
   if (result.status === 'unauthenticated') {
     redirect('/login');
@@ -210,18 +214,18 @@ export default async function DashboardPage() {
           <main className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center">
             <div className="flex flex-col gap-5 rounded-xl border border-border-default bg-surface-raised p-6 shadow-md sm:p-8">
               <h1 className="text-heading-lg text-text-primary">
-                Service Temporarily Unavailable
+                {t('dashboard.transientError.title')}
               </h1>
               <Alert variant="error_retryable" role="alert">
-                We could not load your workspace summary right now. Please try again in a moment.
+                {t('dashboard.transientError.body')}
               </Alert>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link href="/dashboard" className={primaryLinkClass}>
-                  Try Again
+                  {t('dashboard.transientError.tryAgain')}
                 </Link>
                 <form action={logoutAction}>
                   <Button type="submit" variant="secondary" size="md">
-                    Sign Out
+                    {t('nav.signOut')}
                   </Button>
                 </form>
               </div>
@@ -262,18 +266,18 @@ export default async function DashboardPage() {
           <main className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center">
             <div className="flex flex-col gap-5 rounded-xl border border-feedback-warning-border bg-surface-raised p-6 shadow-md sm:p-8">
               <h1 className="text-heading-lg text-text-primary">
-                Your account is suspended
+                {t('dashboard.suspended.title')}
               </h1>
               <p className="text-body-sm text-text-secondary">
-                Learning features are currently disabled. You can still review your account or request permanent account deletion in Settings.
+                {t('dashboard.suspended.body')}
               </p>
               <div className="flex flex-wrap items-center gap-3">
                 <Link href="/settings" className={primaryLinkClass}>
-                  Account Settings
+                  {t('nav.accountSettings')}
                 </Link>
                 <form action={logoutAction}>
                   <Button type="submit" variant="secondary" size="md">
-                    Sign Out
+                    {t('nav.signOut')}
                   </Button>
                 </form>
               </div>
@@ -308,15 +312,22 @@ export default async function DashboardPage() {
   const dailyHours = workspace.preferredDailyHours;
   const weeklyHours =
     dailyHours !== null ? Number((dailyHours * 7).toFixed(1)) : null;
-  const experienceLabel = workspace.experienceLevel
-    ? EXPERIENCE_LEVEL_LABELS[workspace.experienceLevel]
-    : 'Not set';
+  const experienceLabel =
+    workspace.experienceLevel === 'beginner'
+      ? t('dashboard.experienceLevels.beginner')
+      : workspace.experienceLevel === 'junior'
+        ? t('dashboard.experienceLevels.junior')
+        : workspace.experienceLevel === 'mid'
+          ? t('dashboard.experienceLevels.mid')
+          : workspace.experienceLevel === 'senior'
+            ? t('dashboard.experienceLevels.senior')
+            : t('dashboard.experienceLevels.notSet');
 
   const moduleCards = [
     {
-      title: 'Learning Roadmap',
-      description:
-        'Personalized milestone sequencing built around your role, baseline skills, and weekly schedule.',
+      id: 'roadmap',
+      title: t('dashboard.modules.roadmap.title'),
+      description: t('dashboard.modules.roadmap.description'),
       icon: CompassIcon,
       ready:
         isComplete &&
@@ -324,33 +335,33 @@ export default async function DashboardPage() {
           effective_access.roadmap_generation ??
           true),
       primaryHref: '/profile',
-      primaryLabel: 'Review Profile',
+      primaryLabel: t('dashboard.modules.roadmap.primaryLabel'),
       secondaryHref: '/career-profile',
-      secondaryLabel: 'Schedule Settings',
+      secondaryLabel: t('dashboard.modules.roadmap.secondaryLabel'),
     },
     {
-      title: 'Daily Practice & Quizzes',
-      description:
-        'Focused daily tasks and adaptive checkpoints paced to match your preferred study hours.',
+      id: 'dailyPractice',
+      title: t('dashboard.modules.dailyPractice.title'),
+      description: t('dashboard.modules.dailyPractice.description'),
       icon: BookOpenIcon,
       ready:
         isComplete &&
         (effective_access.daily_plan ?? effective_access.quiz_practice ?? true),
       primaryHref: '/career-profile',
-      primaryLabel: 'Study Preferences',
+      primaryLabel: t('dashboard.modules.dailyPractice.primaryLabel'),
       secondaryHref: '/career-profile',
-      secondaryLabel: 'Update Skills',
+      secondaryLabel: t('dashboard.modules.dailyPractice.secondaryLabel'),
     },
     {
-      title: 'AI Career Mentor',
-      description:
-        'Targeted technical coaching and feedback anchored in your onboarding goals and evidence.',
+      id: 'aiMentor',
+      title: t('dashboard.modules.aiMentor.title'),
+      description: t('dashboard.modules.aiMentor.description'),
       icon: SparklesIcon,
       ready: isComplete && (effective_access.ai_mentor ?? true),
       primaryHref: '/mentor',
-      primaryLabel: 'Open AI Mentor',
+      primaryLabel: t('dashboard.modules.aiMentor.primaryLabel'),
       secondaryHref: '/settings',
-      secondaryLabel: 'Account Settings',
+      secondaryLabel: t('nav.accountSettings'),
     },
   ];
 
@@ -371,22 +382,22 @@ export default async function DashboardPage() {
         <div className="flex flex-col gap-4 border-b border-slate-200/80 pb-5 dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <nav
-              aria-label="Breadcrumb"
+              aria-label={t('dashboard.breadcrumbAria')}
               className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400"
             >
               <Link
                 href="/dashboard"
                 className="transition-colors hover:text-slate-800 dark:hover:text-slate-200"
               >
-                AI Career Mentor
+                {t('common.brandName')}
               </Link>
               <ChevronRightIcon className="h-3.5 w-3.5 shrink-0 text-slate-400" />
               <span className="text-slate-700 dark:text-slate-200">
-                Dashboard
+                {t('nav.dashboard')}
               </span>
             </nav>
             <h1 className="mt-1.5 text-heading-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              Dashboard
+              {t('nav.dashboard')}
             </h1>
           </div>
         </div>
@@ -394,21 +405,26 @@ export default async function DashboardPage() {
         {/* Incomplete Profile Setup Banner (only shown when < 100%) */}
         {completion.percentage < 100 && (
           <section
-            aria-label="Profile completion progress"
+            aria-label={t('dashboard.profileBanner.sectionAria')}
             className="flex flex-col gap-4 rounded-xl border border-teal-200/90 bg-teal-50/70 p-5 shadow-xs dark:border-teal-500/30 dark:bg-teal-950/30 sm:flex-row sm:items-center sm:justify-between"
           >
             <div className="flex flex-1 flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Complete your profile ({completion.percentage}%)
+                  {t('dashboard.profileBanner.title', {
+                    percentage: formatNumber(completion.percentage, locale),
+                  })}
                 </p>
                 <span className="font-mono text-xs font-semibold tabular-nums text-teal-700 dark:text-teal-300">
-                  {completion.completedCount} of 5 steps
+                  {t('dashboard.profileBanner.stepsCount', {
+                    completed: formatNumber(completion.completedCount, locale),
+                    total: formatNumber(5, locale),
+                  })}
                 </span>
               </div>
               <div
                 role="progressbar"
-                aria-label="Profile completion"
+                aria-label={t('dashboard.profileBanner.progressAria')}
                 aria-valuenow={completion.percentage}
                 aria-valuemin={0}
                 aria-valuemax={100}
@@ -421,33 +437,36 @@ export default async function DashboardPage() {
               </div>
             </div>
             <Link href="/onboarding" className={primaryLinkClass}>
-              Continue setup
+              {t('dashboard.profileBanner.continueSetup')}
             </Link>
           </section>
         )}
 
         {/* Row 1: Welcome & KPI Summary Cards */}
         <section
-          aria-label="Workspace overview"
+          aria-label={t('dashboard.kpi.sectionAria')}
           className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-4"
         >
           {/* Welcome Card */}
           <article className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-600 dark:text-teal-400">
-                GOOD DAY,
+                {t('dashboard.kpi.welcome.overline')}
               </p>
               <h2 className="mt-1 truncate text-lg font-semibold text-slate-900 dark:text-slate-100">
                 {welcomeName}!
               </h2>
               <p className="mt-0.5 truncate text-sm text-slate-500 dark:text-slate-400">
-                {workspace.currentRole ?? 'Role not set'}
+                {workspace.currentRole ?? t('dashboard.kpi.welcome.roleNotSet')}
               </p>
             </div>
             <div className="flex items-center gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                 <GlobeIcon className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
-                <span>{workspace.timezone ?? 'Timezone not set'}</span>
+                <span>
+                  {workspace.timezone ??
+                    t('dashboard.kpi.welcome.timezoneNotSet')}
+                </span>
               </span>
             </div>
           </article>
@@ -457,10 +476,12 @@ export default async function DashboardPage() {
             <div className="flex items-start justify-between gap-2">
               <div>
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Profile Status
+                  {t('dashboard.kpi.profileStatus.label')}
                 </p>
                 <p className="mt-1.5 text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                  {completion.percentage}% Complete
+                  {t('dashboard.kpi.profileStatus.value', {
+                    percentage: formatNumber(completion.percentage, locale),
+                  })}
                 </p>
               </div>
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-teal-50 text-teal-600 dark:bg-teal-500/10 dark:text-teal-300">
@@ -470,14 +491,16 @@ export default async function DashboardPage() {
             <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
               <StatusBadge
                 ready={isComplete}
-                readyLabel="Complete"
-                pendingLabel="In Progress"
+                readyLabel={t('dashboard.kpi.profileStatus.readyBadge')}
+                pendingLabel={t('dashboard.kpi.profileStatus.pendingBadge')}
               />
               <Link
                 href={isComplete ? '/profile' : '/onboarding'}
                 className="text-xs font-semibold text-teal-700 transition-colors hover:text-teal-800 hover:underline dark:text-teal-300"
               >
-                {isComplete ? 'View Profile' : 'Continue Setup'}
+                {isComplete
+                  ? t('dashboard.kpi.profileStatus.viewProfile')
+                  : t('dashboard.kpi.profileStatus.continueSetup')}
               </Link>
             </div>
           </article>
@@ -487,12 +510,17 @@ export default async function DashboardPage() {
             <div className="flex items-start justify-between gap-2">
               <div>
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Daily Study Target
+                  {t('dashboard.kpi.studyTarget.label')}
                 </p>
                 <p className="mt-1.5 text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                   {dailyHours !== null
-                    ? `${dailyHours} ${dailyHours === 1 ? 'hr' : 'hrs'} / day`
-                    : 'Not set'}
+                    ? t(
+                        dailyHours === 1
+                          ? 'dashboard.kpi.studyTarget.hoursPerDaySingular'
+                          : 'dashboard.kpi.studyTarget.hoursPerDayPlural',
+                        { hours: formatNumber(dailyHours, locale) },
+                      )
+                    : t('dashboard.kpi.studyTarget.notSet')}
                 </p>
               </div>
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -502,14 +530,16 @@ export default async function DashboardPage() {
             <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
               <span className="tabular-nums text-slate-500 dark:text-slate-400">
                 {weeklyHours !== null
-                  ? `${weeklyHours} hrs / week`
-                  : 'Set schedule in Career Goals'}
+                  ? t('dashboard.kpi.studyTarget.hoursPerWeek', {
+                      hours: formatNumber(weeklyHours, locale),
+                    })
+                  : t('dashboard.kpi.studyTarget.setSchedule')}
               </span>
               <Link
                 href="/career-profile#preferences"
                 className="font-semibold text-teal-700 transition-colors hover:text-teal-800 hover:underline dark:text-teal-300"
               >
-                Manage
+                {t('dashboard.kpi.studyTarget.manage')}
               </Link>
             </div>
           </article>
@@ -519,7 +549,7 @@ export default async function DashboardPage() {
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Experience &amp; Track
+                  {t('dashboard.kpi.experience.label')}
                 </p>
                 <p className="mt-1.5 text-lg font-semibold text-slate-900 dark:text-slate-100">
                   {experienceLabel}
@@ -531,13 +561,14 @@ export default async function DashboardPage() {
             </div>
             <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
               <span className="truncate text-slate-500 dark:text-slate-400">
-                {workspace.currentRole ?? 'Profession not set'}
+                {workspace.currentRole ??
+                  t('dashboard.kpi.experience.professionNotSet')}
               </span>
               <Link
                 href="/profile"
                 className="shrink-0 font-semibold text-teal-700 transition-colors hover:text-teal-800 hover:underline dark:text-teal-300"
               >
-                Change
+                {t('dashboard.kpi.experience.change')}
               </Link>
             </div>
           </article>
@@ -566,10 +597,10 @@ export default async function DashboardPage() {
           )}
 
         {/* Row 2: Career Intelligence & Learning Modules */}
-        <section aria-label="Career intelligence and learning modules">
+        <section aria-label={t('dashboard.modules.sectionAria')}>
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Career Intelligence &amp; Learning Modules
+              {t('dashboard.modules.heading')}
             </h2>
           </div>
 
@@ -578,7 +609,7 @@ export default async function DashboardPage() {
               const Icon = mod.icon;
               return (
                 <article
-                  key={mod.title}
+                  key={mod.id}
                   className="flex flex-col justify-between gap-5 rounded-xl border border-slate-200/80 bg-white p-6 shadow-xs transition-shadow hover:shadow-sm dark:border-slate-800 dark:bg-slate-900"
                 >
                   <div>
@@ -588,8 +619,8 @@ export default async function DashboardPage() {
                       </span>
                       <StatusBadge
                         ready={mod.ready}
-                        readyLabel="Ready"
-                        pendingLabel="Unlocks after full onboarding"
+                        readyLabel={t('dashboard.modules.readyBadge')}
+                        pendingLabel={t('dashboard.modules.pendingBadge')}
                       />
                     </div>
                     <h3 className="mt-4 text-base font-semibold text-slate-900 dark:text-slate-100">

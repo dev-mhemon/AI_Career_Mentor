@@ -17,6 +17,7 @@ import {
   type ReportTarget,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import {
   beginRatingWrite,
   buildFeedbackStorageKey,
@@ -82,48 +83,14 @@ const MAX_RATING_COMMENT_CODEPOINTS = 500;
 const MAX_REPORT_COMMENT_CODEPOINTS = 1_000;
 const FEEDBACK_REQUEST_TIMEOUT_MS = 15_000;
 
-const REPORT_REASON_OPTIONS: ReadonlyArray<{
-  value: ReportReason;
-  label: string;
-  hint: string;
-}> = [
-  {
-    value: 'incorrect',
-    label: 'Incorrect information',
-    hint: 'Technical inaccuracy, wrong answer key, or invalid guidance.',
-  },
-  {
-    value: 'unclear',
-    label: 'Unclear or confusing',
-    hint: 'Ambiguous wording, missing context, or hard-to-follow structure.',
-  },
-  {
-    value: 'unfair_scoring',
-    label: 'Unfair AI scoring',
-    hint: 'Rubric evaluation missed valid Bangla, English, or Mixed reasoning.',
-  },
-  {
-    value: 'outdated',
-    label: 'Outdated content',
-    hint: 'Deprecated API, superseded version, or stale ecosystem guidance.',
-  },
-  {
-    value: 'inappropriate',
-    label: 'Inappropriate content',
-    hint: 'Unsafe, off-topic, or policy-violating material.',
-  },
-  {
-    value: 'other',
-    label: 'Other issue',
-    hint: 'Any other quality or formatting problem.',
-  },
+const REPORT_REASON_VALUES: ReadonlyArray<ReportReason> = [
+  'incorrect',
+  'unclear',
+  'unfair_scoring',
+  'outdated',
+  'inappropriate',
+  'other',
 ];
-
-function getReportReasonLabel(reason: ReportReason): string {
-  return (
-    REPORT_REASON_OPTIONS.find((opt) => opt.value === reason)?.label ?? reason
-  );
-}
 
 function FlagIcon({ className }: { className?: string }) {
   return (
@@ -221,9 +188,47 @@ function AIFeedbackInner({
   onReported,
   className,
 }: AIFeedbackComponentProps) {
+  const { locale, t } = useI18n();
   const uid = useId();
   const ratingCommentId = `${uid}-rating-comment`;
   const reportCommentId = `${uid}-report-comment`;
+
+  const getReportReasonCopy = (
+    reason: ReportReason,
+  ): { label: string; hint: string } => {
+    switch (reason) {
+      case 'incorrect':
+        return {
+          label: t('ai.feedback.reasons.incorrect.label'),
+          hint: t('ai.feedback.reasons.incorrect.hint'),
+        };
+      case 'unclear':
+        return {
+          label: t('ai.feedback.reasons.unclear.label'),
+          hint: t('ai.feedback.reasons.unclear.hint'),
+        };
+      case 'unfair_scoring':
+        return {
+          label: t('ai.feedback.reasons.unfair_scoring.label'),
+          hint: t('ai.feedback.reasons.unfair_scoring.hint'),
+        };
+      case 'outdated':
+        return {
+          label: t('ai.feedback.reasons.outdated.label'),
+          hint: t('ai.feedback.reasons.outdated.hint'),
+        };
+      case 'inappropriate':
+        return {
+          label: t('ai.feedback.reasons.inappropriate.label'),
+          hint: t('ai.feedback.reasons.inappropriate.hint'),
+        };
+      case 'other':
+        return {
+          label: t('ai.feedback.reasons.other.label'),
+          hint: t('ai.feedback.reasons.other.hint'),
+        };
+    }
+  };
 
   const hasRating = Boolean(ratingTarget?.id?.trim());
   const hasReport = Boolean(reportTarget?.id?.trim());
@@ -545,8 +550,10 @@ function AIFeedbackInner({
       });
       emitToast(
         'success',
-        'Rating saved',
-        `Your rating (${res.score}/5) has been recorded.`,
+        t('ai.feedback.toastRatingSavedTitle'),
+        t('ai.feedback.toastRatingSavedMessage', {
+          score: formatNumber(res.score, locale, { useGrouping: false }),
+        }),
       );
       onRated?.(res.score);
     } catch (err) {
@@ -644,8 +651,8 @@ function AIFeedbackInner({
       });
       emitToast(
         'success',
-        'Report submitted',
-        'Thank you. Your report has been received for review.',
+        t('ai.feedback.toastReportSubmittedTitle'),
+        t('ai.feedback.toastReportSubmittedMessage'),
       );
       onReported?.(res.report_id);
     } catch (err) {
@@ -675,8 +682,8 @@ function AIFeedbackInner({
         });
         emitToast(
           'info',
-          'Already reported',
-          'You have already submitted a report for this item.',
+          t('ai.feedback.toastAlreadyReportedTitle'),
+          t('ai.feedback.toastAlreadyReportedMessage'),
         );
         return;
       }
@@ -735,13 +742,13 @@ function AIFeedbackInner({
             className="flex flex-wrap items-center gap-1.5"
           >
             <span className="text-sm font-medium leading-none text-slate-700 dark:text-slate-200">
-              Rate quality:
+              {t('ai.feedback.rateQualityLabel')}
             </span>
             <StarRating
               value={resolvedSelectedScore}
               onChange={handleSelectStar}
               disabled={ratingState.submitting}
-              ariaLabel="Rate this content"
+              ariaLabel={t('ai.feedback.rateAriaLabel')}
               size={compact ? 'sm' : 'md'}
             />
             {resolvedSavedScore !== null && (
@@ -749,7 +756,11 @@ function AIFeedbackInner({
                 data-testid="ai-feedback-score"
                 className="font-mono text-xs font-medium leading-none tabular-nums text-slate-500 dark:text-slate-400"
               >
-                ({resolvedSavedScore})
+                (
+                {formatNumber(resolvedSavedScore, locale, {
+                  useGrouping: false,
+                })}
+                )
               </span>
             )}
           </div>
@@ -769,7 +780,7 @@ function AIFeedbackInner({
                 className="inline-flex h-9 min-h-9 items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium leading-none text-red-700 dark:border-red-800/70 dark:bg-red-950/50 dark:text-red-300"
               >
                 <FlagIcon className="h-3.5 w-3.5 text-red-600 dark:text-red-400" />
-                <span>Reported</span>
+                <span>{t('ai.feedback.reportedBadge')}</span>
               </span>
             ) : (
               <Button
@@ -781,7 +792,7 @@ function AIFeedbackInner({
                 className="inline-flex !h-9 min-h-9 items-center gap-1.5 text-slate-600 hover:border-rose-200 hover:text-rose-700 dark:text-slate-300 dark:hover:border-rose-800 dark:hover:text-rose-300"
               >
                 <FlagIcon />
-                <span>Report issue</span>
+                <span>{t('ai.feedback.reportIssueButton')}</span>
               </Button>
             )}
           </div>
@@ -801,7 +812,7 @@ function AIFeedbackInner({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                  Your review
+                  {t('ai.feedback.yourReviewHeading')}
                 </span>
                 <button
                   type="button"
@@ -809,7 +820,7 @@ function AIFeedbackInner({
                   className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm font-medium text-teal-700 transition-colors hover:text-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 dark:text-teal-300 dark:hover:text-teal-200"
                 >
                   <PencilIcon />
-                  <span>Edit</span>
+                  <span>{t('ai.feedback.editButton')}</span>
                 </button>
               </div>
               <p
@@ -834,11 +845,11 @@ function AIFeedbackInner({
                 className="flex flex-col rounded-xl border border-red-200/80 bg-red-50/45 px-3.5 py-2.5 shadow-2xs dark:border-red-900/60 dark:bg-red-950/30"
               >
                 <p className="text-sm font-medium text-red-700 dark:text-red-300">
-                  Your report
+                  {t('ai.feedback.yourReportHeading')}
                 </p>
                 {resolvedSubmittedReason && (
                   <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
-                    {getReportReasonLabel(resolvedSubmittedReason)}
+                    {getReportReasonCopy(resolvedSubmittedReason).label}
                   </p>
                 )}
                 {reportComment && (
@@ -868,7 +879,7 @@ function AIFeedbackInner({
                 htmlFor={ratingCommentId}
                 className="text-xs font-medium text-slate-600 dark:text-slate-300"
               >
-                Rating comment (optional)
+                {t('ai.feedback.ratingCommentLabel')}
               </label>
               <span
                 className={cn(
@@ -878,7 +889,13 @@ function AIFeedbackInner({
                     : 'text-slate-500 dark:text-slate-400',
                 )}
               >
-                {ratingCodePoints} / {MAX_RATING_COMMENT_CODEPOINTS}
+                {formatNumber(ratingCodePoints, locale, {
+                  useGrouping: false,
+                })}{' '}
+                /{' '}
+                {formatNumber(MAX_RATING_COMMENT_CODEPOINTS, locale, {
+                  useGrouping: false,
+                })}
               </span>
             </div>
             <textarea
@@ -897,7 +914,7 @@ function AIFeedbackInner({
                   error: null,
                 }));
               }}
-              placeholder="Share optional feedback on usefulness or clarity..."
+              placeholder={t('ai.feedback.ratingCommentPlaceholder')}
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
             />
             {ratingOverLimit && (
@@ -905,8 +922,11 @@ function AIFeedbackInner({
                 role="alert"
                 className="text-xs font-medium text-rose-600 dark:text-rose-400"
               >
-                Comment must be {MAX_RATING_COMMENT_CODEPOINTS} characters or
-                fewer.
+                {t('ai.feedback.commentOverLimit', {
+                  max: formatNumber(MAX_RATING_COMMENT_CODEPOINTS, locale, {
+                    useGrouping: false,
+                  }),
+                })}
               </p>
             )}
           </div>
@@ -923,14 +943,14 @@ function AIFeedbackInner({
               variant="primary"
               size="sm"
               loading={ratingState.submitting}
-              loadingText="Saving..."
+              loadingText={t('ai.feedback.saving')}
               disabled={!canSubmitRating}
               className="inline-flex min-h-11 items-center gap-1.5"
             >
               <span>
                 {resolvedSavedScore !== null
-                  ? 'Update rating'
-                  : 'Submit rating'}
+                  ? t('ai.feedback.updateRating')
+                  : t('ai.feedback.submitRating')}
               </span>
             </Button>
             {(compact || resolvedSavedScore !== null) && (
@@ -951,7 +971,7 @@ function AIFeedbackInner({
                 }}
                 className="min-h-11"
               >
-                <span>Cancel</span>
+                <span>{t('ai.feedback.cancel')}</span>
               </Button>
             )}
           </div>
@@ -974,11 +994,9 @@ function AIFeedbackInner({
           >
             <Modal.Header>
               <div className="min-w-0">
-                <Modal.Title>Report content issue</Modal.Title>
+                <Modal.Title>{t('ai.feedback.reportModalTitle')}</Modal.Title>
                 <Modal.Description>
-                  Select the primary reason for reporting this item. Reports
-                  from independent learners help identify content that needs
-                  review or regeneration.
+                  {t('ai.feedback.reportModalDescription')}
                 </Modal.Description>
               </div>
               <Modal.Close disabled={reportState.submitting} />
@@ -990,18 +1008,19 @@ function AIFeedbackInner({
                 className="flex flex-col gap-2"
               >
                 <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-                  Reason for report
+                  {t('ai.feedback.reasonLegend')}
                 </legend>
                 <div
                   role="radiogroup"
-                  aria-label="Report reason"
+                  aria-label={t('ai.feedback.reasonGroupAria')}
                   className="flex flex-col gap-2"
                 >
-                  {REPORT_REASON_OPTIONS.map((opt) => {
-                    const checked = reportState.reason === opt.value;
+                  {REPORT_REASON_VALUES.map((reasonValue) => {
+                    const checked = reportState.reason === reasonValue;
+                    const copy = getReportReasonCopy(reasonValue);
                     return (
                       <label
-                        key={opt.value}
+                        key={reasonValue}
                         className={cn(
                           'flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors',
                           checked
@@ -1012,12 +1031,12 @@ function AIFeedbackInner({
                         <input
                           type="radio"
                           name={`${uid}-report-reason`}
-                          value={opt.value}
+                          value={reasonValue}
                           checked={checked}
                           onChange={() =>
                             setReportState((prev) => ({
                               ...prev,
-                              reason: opt.value,
+                              reason: reasonValue,
                               error: null,
                             }))
                           }
@@ -1025,10 +1044,10 @@ function AIFeedbackInner({
                         />
                         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                           <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                            {opt.label}
+                            {copy.label}
                           </span>
                           <span className="text-xs text-slate-500 dark:text-slate-400">
-                            {opt.hint}
+                            {copy.hint}
                           </span>
                         </span>
                       </label>
@@ -1043,7 +1062,7 @@ function AIFeedbackInner({
                     htmlFor={reportCommentId}
                     className="text-xs font-medium text-slate-700 dark:text-slate-300"
                   >
-                    Additional details (optional)
+                    {t('ai.feedback.additionalDetailsLabel')}
                   </label>
                   <span
                     className={cn(
@@ -1053,7 +1072,13 @@ function AIFeedbackInner({
                         : 'text-slate-500 dark:text-slate-400',
                     )}
                   >
-                    {reportCodePoints} / {MAX_REPORT_COMMENT_CODEPOINTS}
+                    {formatNumber(reportCodePoints, locale, {
+                      useGrouping: false,
+                    })}{' '}
+                    /{' '}
+                    {formatNumber(MAX_REPORT_COMMENT_CODEPOINTS, locale, {
+                      useGrouping: false,
+                    })}
                   </span>
                 </div>
                 <textarea
@@ -1070,7 +1095,7 @@ function AIFeedbackInner({
                       error: null,
                     }));
                   }}
-                  placeholder="Describe what was inaccurate, unclear, or unfairly scored..."
+                  placeholder={t('ai.feedback.additionalDetailsPlaceholder')}
                   className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
                 {reportOverLimit && (
@@ -1078,8 +1103,11 @@ function AIFeedbackInner({
                     role="alert"
                     className="text-xs font-medium text-rose-600 dark:text-rose-400"
                   >
-                    Comment must be {MAX_REPORT_COMMENT_CODEPOINTS} characters
-                    or fewer.
+                    {t('ai.feedback.commentOverLimit', {
+                      max: formatNumber(MAX_REPORT_COMMENT_CODEPOINTS, locale, {
+                        useGrouping: false,
+                      }),
+                    })}
                   </p>
                 )}
               </div>
@@ -1099,18 +1127,18 @@ function AIFeedbackInner({
                 onClick={handleCloseReportModal}
                 className="min-h-11"
               >
-                <span>Cancel</span>
+                <span>{t('ai.feedback.cancel')}</span>
               </Button>
               <Button
                 type="submit"
                 variant="primary"
                 loading={reportState.submitting}
-                loadingText="Submitting..."
+                loadingText={t('ai.feedback.submitting')}
                 disabled={!canSubmitReport}
                 className="inline-flex min-h-11 items-center gap-1.5"
               >
                 <FlagIcon />
-                <span>Submit report</span>
+                <span>{t('ai.feedback.submitReport')}</span>
               </Button>
             </Modal.Footer>
           </form>

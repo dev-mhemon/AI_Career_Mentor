@@ -15,6 +15,12 @@ import {
   type RejectRoadmapMergeResultDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  formatNumber,
+  useI18n,
+  type Locale,
+  type TranslateFn,
+} from '@/lib/i18n';
 import { AIFeedbackComponent } from '@/components/feedback/ai-feedback-component';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -57,28 +63,28 @@ export type RoadmapDiffViewerProps = {
   onClose?: () => void;
 };
 
-const LEVEL_LABELS: Record<CareerLevel, string> = {
-  junior: 'Junior',
-  mid: 'Mid-Level',
-  senior: 'Senior',
+const LEVEL_LABEL_KEYS: Record<CareerLevel, `roadmap.levels.${CareerLevel}`> = {
+  junior: 'roadmap.levels.junior',
+  mid: 'roadmap.levels.mid',
+  senior: 'roadmap.levels.senior',
 };
 
 const ORIGIN_META: Record<
   MergeOrigin,
-  { label: string; badgeClass: string }
+  { labelKey: `roadmap.mergeOrigins.${MergeOrigin}`; badgeClass: string }
 > = {
   user_request: {
-    label: 'User Request',
+    labelKey: 'roadmap.mergeOrigins.user_request',
     badgeClass:
       'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-800/80 dark:bg-teal-950/50 dark:text-teal-200',
   },
   level_change: {
-    label: 'Career Level Change',
+    labelKey: 'roadmap.mergeOrigins.level_change',
     badgeClass:
       'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-200',
   },
   ai_proposal: {
-    label: 'AI Proposal',
+    labelKey: 'roadmap.mergeOrigins.ai_proposal',
     badgeClass:
       'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-200',
   },
@@ -86,79 +92,82 @@ const ORIGIN_META: Record<
 
 const STATUS_META: Record<
   MergeStatus,
-  { label: string; badgeClass: string }
+  { labelKey: `roadmap.mergeStatuses.${MergeStatus}`; badgeClass: string }
 > = {
   proposed: {
-    label: 'Pending Review',
+    labelKey: 'roadmap.mergeStatuses.proposed',
     badgeClass:
       'border-feedback-info-border bg-feedback-info-background text-feedback-info-text',
   },
   accepted: {
-    label: 'Accepted',
+    labelKey: 'roadmap.mergeStatuses.accepted',
     badgeClass:
       'border-feedback-success-border bg-feedback-success-background text-feedback-success-text',
   },
   rejected: {
-    label: 'Rejected',
+    labelKey: 'roadmap.mergeStatuses.rejected',
     badgeClass:
       'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
   },
   undone: {
-    label: 'Undone',
+    labelKey: 'roadmap.mergeStatuses.undone',
     badgeClass:
       'border-feedback-warning-border bg-feedback-warning-background text-feedback-warning-text',
   },
   superseded: {
-    label: 'Superseded',
+    labelKey: 'roadmap.mergeStatuses.superseded',
     badgeClass:
       'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400',
   },
 };
 
-const PRIORITY_LABELS: Record<ItemPriority, string> = {
-  core: 'Core',
-  supporting: 'Supporting',
-  optional: 'Optional',
+const PRIORITY_LABEL_KEYS: Record<
+  ItemPriority,
+  `roadmap.priorities.${ItemPriority}`
+> = {
+  core: 'roadmap.priorities.core',
+  supporting: 'roadmap.priorities.supporting',
+  optional: 'roadmap.priorities.optional',
 };
 
 const OP_META: Record<
   MergeOp,
   {
-    label: string;
+    labelKey: `roadmap.mergeOps.${MergeOp}`;
     rowClass: string;
     badgeClass: string;
   }
 > = {
   add_topic: {
-    label: 'Added',
+    labelKey: 'roadmap.mergeOps.add_topic',
     rowClass:
       'border-emerald-200/90 bg-emerald-50/40 dark:border-emerald-900/70 dark:bg-emerald-950/20',
     badgeClass:
       'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200',
   },
   update_topic: {
-    label: 'Updated',
+    labelKey: 'roadmap.mergeOps.update_topic',
     rowClass:
       'border-sky-200/90 bg-sky-50/40 dark:border-sky-900/70 dark:bg-sky-950/20',
     badgeClass:
       'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200',
   },
   reprioritize: {
-    label: 'Reprioritized',
+    labelKey: 'roadmap.mergeOps.reprioritize',
     rowClass:
       'border-indigo-200/90 bg-indigo-50/40 dark:border-indigo-900/70 dark:bg-indigo-950/20',
     badgeClass:
       'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200',
   },
   reclassify: {
-    label: 'Reclassified',
+    labelKey: 'roadmap.mergeOps.reclassify',
     rowClass:
       'border-amber-200/90 bg-amber-50/40 dark:border-amber-900/70 dark:bg-amber-950/20',
     badgeClass:
       'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200',
   },
   retire_topic: {
-    label: 'Retired',
+    labelKey: 'roadmap.mergeOps.retire_topic',
     rowClass:
       'border-rose-200/90 bg-rose-50/40 dark:border-rose-900/70 dark:bg-rose-950/20',
     badgeClass:
@@ -257,26 +266,46 @@ function OpIcon({ op }: { op: MergeOp }) {
   );
 }
 
-function formatOperationMetadata(op: MergeOperationDTO): string[] {
+function formatOperationMetadata(
+  op: MergeOperationDTO,
+  locale: Locale,
+  t: TranslateFn,
+): string[] {
   const notes: string[] = [];
   const payload = op.payload ?? {};
   if (typeof payload.phase_no === 'number' && Number.isFinite(payload.phase_no)) {
-    notes.push(`Phase ${payload.phase_no}`);
+    notes.push(
+      t('roadmap.common.phaseLabel', {
+        phaseNo: formatNumber(payload.phase_no, locale, { useGrouping: false }),
+      }),
+    );
   }
   if (typeof payload.gap_type === 'string' && payload.gap_type.trim()) {
-    notes.push(`Classification: ${payload.gap_type.trim()}`);
+    notes.push(
+      t('roadmap.diff.metaClassification', {
+        classification: payload.gap_type.trim(),
+      }),
+    );
   }
   if (
     typeof payload.required_depth === 'string' &&
     payload.required_depth.trim()
   ) {
-    notes.push(`Depth: ${payload.required_depth.trim()}`);
+    notes.push(
+      t('roadmap.common.depthPrefix', {
+        depth: payload.required_depth.trim(),
+      }),
+    );
   }
   if (
     typeof payload.estimated_effort_hours === 'number' &&
     Number.isFinite(payload.estimated_effort_hours)
   ) {
-    notes.push(`~${payload.estimated_effort_hours} hrs guidance`);
+    notes.push(
+      t('roadmap.diff.metaHoursGuidance', {
+        hours: formatNumber(payload.estimated_effort_hours, locale),
+      }),
+    );
   }
   return notes;
 }
@@ -306,6 +335,7 @@ export function RoadmapDiffViewer({
   onReloadRequested,
   onClose,
 }: RoadmapDiffViewerProps) {
+  const { locale, t } = useI18n();
   const scopeKey = `${roadmapId}:${merge.id}:${merge.status}`;
   const scopeRef = useRef(scopeKey);
   const mountedRef = useRef(true);
@@ -366,7 +396,8 @@ export function RoadmapDiffViewer({
       ? merge.size_impact.delta
       : merge.size_impact.active_topics_after -
         merge.size_impact.active_topics_before;
-  const deltaLabel = delta > 0 ? `+${delta}` : String(delta);
+  const deltaLabel =
+    delta > 0 ? `+${formatNumber(delta, locale)}` : formatNumber(delta, locale);
 
   const handleAccept = async () => {
     if (acceptDisabled) {
@@ -465,7 +496,7 @@ export function RoadmapDiffViewer({
 
   return (
     <section
-      aria-label="Roadmap merge proposal diff"
+      aria-label={t('roadmap.diff.sectionAria')}
       className={cn(
         'flex flex-col',
         embedded
@@ -476,7 +507,7 @@ export function RoadmapDiffViewer({
       {embedded ? (
         merge.instruction ? (
           <p className="text-caption text-text-muted" dir="auto">
-            Request: “{merge.instruction}”
+            {t('roadmap.diff.requestQuote', { instruction: merge.instruction })}
           </p>
         ) : null
       ) : (
@@ -489,7 +520,7 @@ export function RoadmapDiffViewer({
                   originMeta.badgeClass,
                 )}
               >
-                {originMeta.label}
+                {t(originMeta.labelKey)}
               </span>
               <span
                 className={cn(
@@ -497,16 +528,23 @@ export function RoadmapDiffViewer({
                   statusMeta.badgeClass,
                 )}
               >
-                {statusMeta.label}
+                {t(statusMeta.labelKey)}
               </span>
               {merge.target_level && (
                 <span className="inline-flex items-center justify-center rounded-full border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-caption font-medium leading-none text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-200">
-                  Target:{' '}
-                  {LEVEL_LABELS[merge.target_level] ?? merge.target_level}
+                  {t('roadmap.diff.targetLevelBadge', {
+                    level: LEVEL_LABEL_KEYS[merge.target_level]
+                      ? t(LEVEL_LABEL_KEYS[merge.target_level])
+                      : merge.target_level,
+                  })}
                 </span>
               )}
               <span className="inline-flex items-center justify-center rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption font-mono leading-none text-text-secondary">
-                Base v{merge.base_version_no}
+                {t('roadmap.common.baseVersionBadge', {
+                  version: formatNumber(merge.base_version_no, locale, {
+                    useGrouping: false,
+                  }),
+                })}
               </span>
             </div>
 
@@ -517,7 +555,9 @@ export function RoadmapDiffViewer({
             )}
             {merge.instruction && (
               <p className="text-caption text-text-muted" dir="auto">
-                Request: “{merge.instruction}”
+                {t('roadmap.diff.requestQuote', {
+                  instruction: merge.instruction,
+                })}
               </p>
             )}
           </div>
@@ -525,7 +565,7 @@ export function RoadmapDiffViewer({
           {onClose && (
             <button
               type="button"
-              aria-label="Close diff preview"
+              aria-label={t('roadmap.diff.closePreviewAria')}
               disabled={submitting !== null}
               onClick={onClose}
               className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
@@ -543,16 +583,24 @@ export function RoadmapDiffViewer({
         <Alert
           variant="warning"
           role="status"
-          title="Roadmap version updated"
+          title={t('roadmap.diff.staleBaseTitle')}
           action={
             onReloadRequested
-              ? { label: 'Reload roadmap', onClick: onReloadRequested }
+              ? {
+                  label: t('roadmap.diff.reloadRoadmap'),
+                  onClick: onReloadRequested,
+                }
               : undefined
           }
         >
-          This proposal was computed against v{merge.base_version_no}, while the
-          locked roadmap is now at v{currentVersionNo}. Accepting will require
-          the latest version.
+          {t('roadmap.diff.staleBaseBody', {
+            baseVersion: formatNumber(merge.base_version_no, locale, {
+              useGrouping: false,
+            }),
+            currentVersion: formatNumber(currentVersionNo, locale, {
+              useGrouping: false,
+            }),
+          })}
         </Alert>
       )}
 
@@ -569,7 +617,10 @@ export function RoadmapDiffViewer({
           retryAfterSeconds={actionError.retryAfterSeconds}
           action={
             showReloadAction && onReloadRequested
-              ? { label: 'Reload latest version', onClick: onReloadRequested }
+              ? {
+                  label: t('roadmap.diff.reloadLatestVersion'),
+                  onClick: onReloadRequested,
+                }
               : undefined
           }
         >
@@ -588,14 +639,17 @@ export function RoadmapDiffViewer({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-caption font-semibold uppercase tracking-wide text-text-muted">
-              Roadmap Size Impact
+              {t('roadmap.diff.sizeImpactHeading')}
             </p>
             <span className="inline-flex items-center justify-center rounded-full border border-border-default bg-surface-raised px-2 py-0.5 text-2xs font-mono font-medium leading-none text-text-primary">
-              {merge.size_impact.before} → {merge.size_impact.after} ({deltaLabel})
+              {formatNumber(merge.size_impact.before, locale)} →{' '}
+              {formatNumber(merge.size_impact.after, locale)} ({deltaLabel})
             </span>
           </div>
           <p className="mt-1.5 text-body-sm text-text-secondary">
-            Recommended soft limit: {merge.size_impact.soft_limit} active topics.
+            {t('roadmap.diff.softLimitDescription', {
+              limit: formatNumber(merge.size_impact.soft_limit, locale),
+            })}
           </p>
           {merge.size_impact.warning && (
             <p
@@ -613,7 +667,7 @@ export function RoadmapDiffViewer({
 
         <div className="rounded-lg border border-border-subtle bg-surface-subtle p-4">
           <p className="text-caption font-semibold uppercase tracking-wide text-text-muted">
-            Daily Plan Impact
+            {t('roadmap.diff.dailyPlanImpactHeading')}
           </p>
           {merge.daily_plan_impact.has_active_plan ? (
             <div className="mt-2 space-y-1 text-body-sm text-text-secondary">
@@ -623,26 +677,40 @@ export function RoadmapDiffViewer({
                   aria-hidden="true"
                 />
                 <span>
-                  {merge.daily_plan_impact.completed_days_unchanged} completed{' '}
                   {merge.daily_plan_impact.completed_days_unchanged === 1
-                    ? 'day'
-                    : 'days'}{' '}
-                  unchanged
+                    ? t('roadmap.diff.completedDaysSingular', {
+                        count: formatNumber(
+                          merge.daily_plan_impact.completed_days_unchanged,
+                          locale,
+                        ),
+                      })
+                    : t('roadmap.diff.completedDaysPlural', {
+                        count: formatNumber(
+                          merge.daily_plan_impact.completed_days_unchanged,
+                          locale,
+                        ),
+                      })}
                 </span>
               </p>
               <p>
-                {merge.daily_plan_impact.future_days_affected} future incomplete{' '}
                 {merge.daily_plan_impact.future_days_affected === 1
-                  ? 'day'
-                  : 'days'}{' '}
-                may be reconciled after acceptance. This count is an estimate
-                until acceptance.
+                  ? t('roadmap.diff.futureDaysSingular', {
+                      count: formatNumber(
+                        merge.daily_plan_impact.future_days_affected,
+                        locale,
+                      ),
+                    })
+                  : t('roadmap.diff.futureDaysPlural', {
+                      count: formatNumber(
+                        merge.daily_plan_impact.future_days_affected,
+                        locale,
+                      ),
+                    })}
               </p>
             </div>
           ) : (
             <p className="mt-2 text-body-sm text-text-secondary">
-              No active Daily Plan yet. Accepting updates your locked roadmap
-              without modifying prior progress or skill evidence.
+              {t('roadmap.diff.noActiveDailyPlan')}
             </p>
           )}
         </div>
@@ -651,23 +719,28 @@ export function RoadmapDiffViewer({
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-label-lg font-semibold text-text-primary">
-            Proposed Operations
+            {t('roadmap.diff.proposedOperationsHeading')}
           </h3>
           <span className="text-caption text-text-muted">
-            {merge.operations.length}{' '}
-            {merge.operations.length === 1 ? 'change' : 'changes'}
+            {merge.operations.length === 1
+              ? t('roadmap.diff.changesCountSingular', {
+                  count: formatNumber(merge.operations.length, locale),
+                })
+              : t('roadmap.diff.changesCountPlural', {
+                  count: formatNumber(merge.operations.length, locale),
+                })}
           </span>
         </div>
 
         {merge.operations.length === 0 ? (
           <p className="rounded-lg border border-border-subtle bg-surface-subtle p-4 text-body-sm text-text-secondary">
-            No item-level operations recorded for this proposal.
+            {t('roadmap.diff.noOperations')}
           </p>
         ) : (
           <ol className="flex flex-col gap-2.5">
             {merge.operations.map((op) => {
               const meta = OP_META[op.op] ?? OP_META.update_topic;
-              const notes = formatOperationMetadata(op);
+              const notes = formatOperationMetadata(op, locale, t);
               return (
                 <li
                   key={op.id}
@@ -686,19 +759,25 @@ export function RoadmapDiffViewer({
                         )}
                       >
                         <OpIcon op={op.op} />
-                        <span className="leading-none">{meta.label}</span>
+                        <span className="leading-none">
+                          {t(meta.labelKey)}
+                        </span>
                       </span>
                       <span
                         className="text-label font-semibold text-text-primary"
                         dir="auto"
                       >
-                        {op.title ?? 'Roadmap topic'}
+                        {op.title ?? t('roadmap.diff.defaultTopicTitle')}
                       </span>
                     </div>
 
                     {op.priority && (
                       <span className="inline-flex items-center justify-center rounded-full border border-border-default bg-surface-raised px-2 py-0.5 text-2xs font-medium leading-none text-text-secondary">
-                        Priority: {PRIORITY_LABELS[op.priority] ?? op.priority}
+                        {t('roadmap.diff.priorityBadge', {
+                          priority: PRIORITY_LABEL_KEYS[op.priority]
+                            ? t(PRIORITY_LABEL_KEYS[op.priority])
+                            : op.priority,
+                        })}
                       </span>
                     )}
                   </div>
@@ -747,14 +826,16 @@ export function RoadmapDiffViewer({
               onClearExternalError?.();
             }
           }}
-          label={`I acknowledge this merge expands the roadmap to ${merge.size_impact.after} active topics (above the recommended soft limit of ${merge.size_impact.soft_limit}).`}
+          label={t('roadmap.diff.ackLargeExpansion', {
+            after: formatNumber(merge.size_impact.after, locale),
+            softLimit: formatNumber(merge.size_impact.soft_limit, locale),
+          })}
         />
       )}
 
       {isPending && !roadmapGeneratorEnabled && (
         <Alert variant="info" role="status">
-          Roadmap updates are currently disabled for your account. You can still
-          review this diff or reject the proposal.
+          {t('roadmap.diff.generatorDisabledAlert')}
         </Alert>
       )}
 
@@ -779,22 +860,22 @@ export function RoadmapDiffViewer({
             variant="secondary"
             size="sm"
             loading={submitting === 'reject'}
-            loadingText="Rejecting..."
+            loadingText={t('roadmap.diff.rejecting')}
             disabled={rejectDisabled}
             onClick={() => void handleReject()}
           >
-            Reject Proposal
+            {t('roadmap.diff.rejectProposal')}
           </Button>
           <Button
             type="button"
             variant="primary"
             size="sm"
             loading={submitting === 'accept'}
-            loadingText="Applying merge..."
+            loadingText={t('roadmap.diff.applyingMerge')}
             disabled={acceptDisabled}
             onClick={() => void handleAccept()}
           >
-            Accept Merge
+            {t('roadmap.diff.acceptMerge')}
           </Button>
         </div>
       )}

@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 import { logoutAction } from '@/lib/auth/actions';
 import { getAuthenticatedShellUser } from '@/lib/auth/shell-user';
 import { getAppSessionStateResult } from '@/lib/auth/user';
+import { getServerTranslations } from '@/lib/i18n/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { RoadmapDraftView } from '@/components/roadmap/roadmap-draft-view';
 import { Alert } from '@/components/ui/alert';
@@ -28,6 +29,7 @@ export default async function RoadmapDraftPage({
   }
 
   if (result.status === 'transient_error') {
+    const { t } = await getServerTranslations();
     return (
       <>
         <AppShellSync disabled />
@@ -35,21 +37,21 @@ export default async function RoadmapDraftPage({
           <main className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center">
             <div className="flex flex-col gap-5 rounded-xl border border-border-default bg-surface-raised p-6 shadow-md sm:p-8">
               <h1 className="text-heading-lg text-text-primary">
-                Service Temporarily Unavailable
+                {t('roadmap.serverError.title')}
               </h1>
               <Alert variant="error_retryable" role="alert">
-                We could not load this roadmap draft right now. Please try again in a moment.
+                {t('roadmap.serverError.draftMessage')}
               </Alert>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link
                   href={`/roadmaps/${encodeURIComponent(id)}/draft`}
                   className={primaryLinkClass}
                 >
-                  Try Again
+                  {t('roadmap.common.tryAgain')}
                 </Link>
                 <form action={logoutAction}>
                   <Button type="submit" variant="secondary" size="md">
-                    Sign Out
+                    {t('nav.signOut')}
                   </Button>
                 </form>
               </div>

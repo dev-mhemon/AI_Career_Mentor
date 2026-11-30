@@ -6,6 +6,7 @@ import type {
   ReviewDimensionScore,
   ReviewStatus,
 } from '@/lib/api/client';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { AIFeedbackComponent } from '@/components/feedback/ai-feedback-component';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -41,25 +42,32 @@ export interface PracticeReviewCardProps {
 
 const STATUS_BADGE: Record<
   ReviewStatus,
-  { label: string; className: string }
+  {
+    labelKey:
+      | 'quiz.review.status.pending'
+      | 'quiz.review.status.reviewed'
+      | 'quiz.review.status.not_evidence'
+      | 'quiz.review.status.failed';
+    className: string;
+  }
 > = {
   pending: {
-    label: 'AI Review Pending',
+    labelKey: 'quiz.review.status.pending',
     className:
       'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200',
   },
   reviewed: {
-    label: 'AI Reviewed',
+    labelKey: 'quiz.review.status.reviewed',
     className:
       'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-200',
   },
   not_evidence: {
-    label: 'Not Counted as Evidence',
+    labelKey: 'quiz.review.status.not_evidence',
     className:
       'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
   },
   failed: {
-    label: 'Review Unavailable',
+    labelKey: 'quiz.review.status.failed',
     className:
       'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200',
   },
@@ -67,15 +75,20 @@ const STATUS_BADGE: Record<
 
 const PERFORMANCE_LABELS: Record<
   PerformanceLevel,
-  { label: string; className: string }
+  {
+    labelKey:
+      | 'quiz.review.performance.good'
+      | 'quiz.review.performance.needs_work';
+    className: string;
+  }
 > = {
   good: {
-    label: 'Solid Understanding',
+    labelKey: 'quiz.review.performance.good',
     className:
       'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-200',
   },
   needs_work: {
-    label: 'Needs Practice',
+    labelKey: 'quiz.review.performance.needs_work',
     className:
       'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200',
   },
@@ -83,18 +96,24 @@ const PERFORMANCE_LABELS: Record<
 
 const DIMENSION_SCORE_META: Record<
   ReviewDimensionScore,
-  { label: string; className: string }
+  {
+    labelKey:
+      | 'quiz.review.dimensionScore.good'
+      | 'quiz.review.dimensionScore.partial'
+      | 'quiz.review.dimensionScore.weak';
+    className: string;
+  }
 > = {
   good: {
-    label: 'Strong',
+    labelKey: 'quiz.review.dimensionScore.good',
     className: 'text-emerald-700 dark:text-emerald-300',
   },
   partial: {
-    label: 'Developing',
+    labelKey: 'quiz.review.dimensionScore.partial',
     className: 'text-amber-700 dark:text-amber-300',
   },
   weak: {
-    label: 'Needs Focus',
+    labelKey: 'quiz.review.dimensionScore.weak',
     className: 'text-rose-700 dark:text-rose-300',
   },
 };
@@ -125,6 +144,7 @@ export function PracticeReviewCard({
   onRetryFeedbackLoad,
   className,
 }: PracticeReviewCardProps) {
+  const { locale, t } = useI18n();
   const effectiveStatus = feedback?.review_status ?? reviewStatus;
   const statusMeta = STATUS_BADGE[effectiveStatus] ?? STATUS_BADGE.pending;
   const perfLevel = feedback?.performance_level ?? null;
@@ -150,7 +170,11 @@ export function PracticeReviewCard({
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center justify-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold leading-none text-indigo-800 dark:border-indigo-800/70 dark:bg-indigo-950/60 dark:text-indigo-200">
             <SparklesIcon className="block h-3.5 w-3.5 shrink-0" />
-            <span>Free Response #{questionNumber}</span>
+            <span>
+              {t('quiz.review.freeResponseBadge', {
+                number: formatNumber(questionNumber, locale),
+              })}
+            </span>
           </span>
           <span
             className={cn(
@@ -167,7 +191,7 @@ export function PracticeReviewCard({
             {effectiveStatus === 'failed' && (
               <AlertCircleIcon className="block h-3.5 w-3.5 shrink-0" />
             )}
-            <span>{statusMeta.label}</span>
+            <span>{t(statusMeta.labelKey)}</span>
           </span>
         </div>
 
@@ -178,7 +202,7 @@ export function PracticeReviewCard({
               perfMeta.className,
             )}
           >
-            {perfMeta.label}
+            {t(perfMeta.labelKey)}
           </span>
         )}
       </div>
@@ -195,14 +219,12 @@ export function PracticeReviewCard({
       {(isRawTextExpired || hasSubmittedAnswer || userAnswer === null) && (
         <div className="flex flex-col gap-1.5">
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Your Submitted Answer
+            {t('quiz.review.submittedAnswerHeading')}
           </p>
           {isRawTextExpired ? (
             <div className="flex items-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50/80 px-3.5 py-2.5 text-sm font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900/50 dark:text-slate-300">
               <InfoIcon className="block h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
-              <span>
-                Submitted answer expired after the 90-day retention period.
-              </span>
+              <span>{t('quiz.review.answerExpired')}</span>
             </div>
           ) : hasSubmittedAnswer ? (
             <pre
@@ -214,7 +236,7 @@ export function PracticeReviewCard({
           ) : (
             <div className="flex items-center gap-2 rounded-xl border border-dashed border-amber-300 bg-amber-50/70 px-3.5 py-2.5 text-sm font-medium text-amber-900 dark:border-amber-700/80 dark:bg-amber-950/40 dark:text-amber-200">
               <AlertCircleIcon className="block h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              <span>No response submitted (Skipped)</span>
+              <span>{t('quiz.review.noResponseSkipped')}</span>
             </div>
           )}
         </div>
@@ -228,10 +250,7 @@ export function PracticeReviewCard({
           className="flex items-center gap-3 rounded-xl border border-sky-200/80 bg-sky-50/60 p-4 text-body-sm text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-200"
         >
           <SpinnerIcon className="block h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
-          <span>
-            Evaluating your free-response answer against the topic rubric.
-            Feedback will appear here automatically once ready.
-          </span>
+          <span>{t('quiz.review.pendingMessage')}</span>
         </div>
       )}
 
@@ -240,7 +259,7 @@ export function PracticeReviewCard({
         <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-body-sm text-slate-600 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-300">
           <div className="flex items-start gap-2">
             <InfoIcon className="mt-0.5 block h-4 w-4 shrink-0 text-slate-500" />
-            <p>This answer was not counted toward skill mastery evidence.</p>
+            <p>{t('quiz.review.notEvidenceMessage')}</p>
           </div>
           {feedback?.improvement_recommendations &&
             feedback.improvement_recommendations.length > 0 && (
@@ -260,11 +279,10 @@ export function PracticeReviewCard({
         <div className="flex flex-col gap-3 rounded-xl border border-amber-200/80 bg-amber-50/60 p-4 dark:border-amber-900/60 dark:bg-amber-950/30">
           <p className="text-body-sm text-amber-900 dark:text-amber-200">
             {isRawTextExpired
-              ? 'The original free-response text has expired under the 90-day privacy retention policy and can no longer be re-evaluated.'
+              ? t('quiz.review.failedExpiredMessage')
               : !aiPracticeReviewEnabled
-                ? 'AI Practice Review is currently paused. Your quiz submission and Daily Plan progress were saved.'
-                : (retryErrorMessage ??
-                  'AI review could not complete for this response. Your answer is saved and you can retry the review.')}
+                ? t('quiz.review.failedPausedMessage')
+                : (retryErrorMessage ?? t('quiz.review.failedGenericMessage'))}
           </p>
           {reviewId && onRetryReview && (
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -273,7 +291,7 @@ export function PracticeReviewCard({
                 size="sm"
                 variant="secondary"
                 loading={retrying}
-                loadingText="Retrying AI Review..."
+                loadingText={t('quiz.review.retryingReview')}
                 disabled={
                   retrying || !aiPracticeReviewEnabled || isRawTextExpired
                 }
@@ -281,7 +299,7 @@ export function PracticeReviewCard({
                 className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
               >
                 <RefreshCwIcon className="block h-3.5 w-3.5 shrink-0" />
-                <span>Retry AI Review</span>
+                <span>{t('quiz.review.retryAiReview')}</span>
               </Button>
             </div>
           )}
@@ -309,7 +327,7 @@ export function PracticeReviewCard({
                 className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
               >
                 <RefreshCwIcon className="block h-3.5 w-3.5 shrink-0" />
-                <span>Retry feedback</span>
+                <span>{t('quiz.review.retryFeedback')}</span>
               </Button>
             </div>
           </div>
@@ -322,16 +340,28 @@ export function PracticeReviewCard({
             <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-950/40">
               {(
                 [
-                  ['Correctness', feedback.dimensions.correctness],
-                  ['Understanding', feedback.dimensions.understanding],
-                  ['Reasoning', feedback.dimensions.reasoning],
+                  [
+                    'correctness',
+                    t('quiz.review.dimensions.correctness'),
+                    feedback.dimensions.correctness,
+                  ],
+                  [
+                    'understanding',
+                    t('quiz.review.dimensions.understanding'),
+                    feedback.dimensions.understanding,
+                  ],
+                  [
+                    'reasoning',
+                    t('quiz.review.dimensions.reasoning'),
+                    feedback.dimensions.reasoning,
+                  ],
                 ] as const
-              ).map(([dimLabel, score]) => {
+              ).map(([dimKey, dimLabel, score]) => {
                 const dimMeta =
                   DIMENSION_SCORE_META[score] ?? DIMENSION_SCORE_META.partial;
                 return (
                   <div
-                    key={dimLabel}
+                    key={dimKey}
                     className="flex items-center justify-between gap-2 sm:flex-col sm:items-start sm:gap-1"
                   >
                     <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -340,7 +370,7 @@ export function PracticeReviewCard({
                     <span
                       className={cn('text-xs font-semibold', dimMeta.className)}
                     >
-                      {dimMeta.label}
+                      {t(dimMeta.labelKey)}
                     </span>
                   </div>
                 );
@@ -351,7 +381,7 @@ export function PracticeReviewCard({
           {(feedback.mistakes.length > 0 || feedback.weaknesses.length > 0) && (
             <div className="space-y-1.5 rounded-xl border border-rose-200/80 bg-rose-50/50 p-3.5 dark:border-rose-900/60 dark:bg-rose-950/30">
               <p className="text-xs font-semibold uppercase tracking-wider text-rose-700 dark:text-rose-300">
-                Mistakes &amp; Corrections
+                {t('quiz.review.mistakesHeading')}
               </p>
               <ul className="list-disc space-y-1 pl-5 text-body-sm text-rose-950 dark:text-rose-200">
                 {[...feedback.mistakes, ...feedback.weaknesses].map(
@@ -368,7 +398,7 @@ export function PracticeReviewCard({
           {feedback.strengths.length > 0 && (
             <div className="space-y-1.5 rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3.5 dark:border-emerald-900/60 dark:bg-emerald-950/30">
               <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
-                Strengths
+                {t('quiz.review.strengthsHeading')}
               </p>
               <ul className="list-disc space-y-1 pl-5 text-body-sm text-emerald-950 dark:text-emerald-200">
                 {feedback.strengths.map((item, idx) => (
@@ -383,7 +413,7 @@ export function PracticeReviewCard({
           {feedback.improvement_recommendations.length > 0 && (
             <div className="space-y-1.5 rounded-xl border border-amber-200/80 bg-amber-50/40 p-3.5 dark:border-amber-900/60 dark:bg-amber-950/25">
               <p className="text-xs font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300">
-                How to Improve
+                {t('quiz.review.howToImproveHeading')}
               </p>
               <ul className="list-disc space-y-1 pl-5 text-body-sm text-slate-700 dark:text-slate-300">
                 {feedback.improvement_recommendations.map((item, idx) => (
@@ -398,8 +428,8 @@ export function PracticeReviewCard({
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
             <span>
               {feedback.evidence_eligible
-                ? 'Recorded as level-scoped learning evidence'
-                : 'Formative feedback (not recorded as mastery evidence)'}
+                ? t('quiz.review.evidenceRecorded')
+                : t('quiz.review.formativeFeedback')}
             </span>
           </div>
         </div>
@@ -411,7 +441,7 @@ export function PracticeReviewCard({
           <InfoIcon className="mt-0.5 block h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold uppercase tracking-wider text-teal-800 dark:text-teal-300">
-              Reference Answer &amp; Explanation
+              {t('quiz.review.referenceAnswerHeading')}
             </p>
             <p dir="auto" className="mt-1 whitespace-pre-line leading-relaxed">
               {explanation!.trim()}

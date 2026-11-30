@@ -7,6 +7,7 @@ import {
   type SkillProgressDetailDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatDate, formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -36,26 +37,16 @@ export interface SkillDetailDrawerProps {
   onClose: () => void;
 }
 
-const LEVEL_LABELS: Record<CareerLevel, string> = {
-  junior: 'Junior Level',
-  mid: 'Mid-Level',
-  senior: 'Senior Level',
+const LEVEL_LABEL_KEYS: Record<
+  CareerLevel,
+  | 'progress.detail.levels.junior'
+  | 'progress.detail.levels.mid'
+  | 'progress.detail.levels.senior'
+> = {
+  junior: 'progress.detail.levels.junior',
+  mid: 'progress.detail.levels.mid',
+  senior: 'progress.detail.levels.senior',
 };
-
-function formatDate(iso: string | null): string {
-  if (!iso) {
-    return 'No practice evidence yet';
-  }
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) {
-    return iso;
-  }
-  return d.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
 
 /**
  * Accessible skill detail dialog (`EP-G02`, `R29`):
@@ -72,6 +63,7 @@ export function SkillDetailDrawer({
   roadmapNamesById,
   onClose,
 }: SkillDetailDrawerProps) {
+  const { locale, t } = useI18n();
   const [reloadTick, setReloadTick] = useState(0);
   const [detailState, setDetailState] = useState<{
     key: string;
@@ -123,14 +115,26 @@ export function SkillDetailDrawer({
     errorState && errorState.key === requestKey ? errorState.error : null;
   const isLoading = open && Boolean(skillId) && !activeDetail && !activeError;
 
+  const formatEvidenceDate = (iso: string | null): string => {
+    if (!iso) {
+      return t('progress.detail.noPracticeEvidenceYet');
+    }
+    return formatDate(iso, locale, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  };
+
   return (
     <Modal open={open} onClose={onClose} size="lg">
       <ModalHeader>
         <div className="space-y-1">
-          <ModalTitle>{activeDetail?.name ?? skillName ?? 'Skill Mastery Detail'}</ModalTitle>
+          <ModalTitle>
+            {activeDetail?.name ?? skillName ?? t('progress.detail.fallbackTitle')}
+          </ModalTitle>
           <ModalDescription>
-            Level-scoped practice evidence and mastery progression across your
-            career roadmaps.
+            {t('progress.detail.description')}
           </ModalDescription>
         </div>
         <ModalClose />
@@ -140,7 +144,7 @@ export function SkillDetailDrawer({
         {isLoading && (
           <div
             aria-busy="true"
-            aria-label="Loading skill progress detail"
+            aria-label={t('progress.detail.loadingAria')}
             className="flex flex-col gap-3 py-2"
           >
             <div className="h-20 rounded-xl bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
@@ -161,7 +165,7 @@ export function SkillDetailDrawer({
                 className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
               >
                 <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-                <span>Try Again</span>
+                <span>{t('progress.detail.tryAgain')}</span>
               </Button>
             </div>
           </div>
@@ -169,109 +173,133 @@ export function SkillDetailDrawer({
 
         {!isLoading && activeDetail && activeDetail.levels.length === 0 && (
           <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-5 text-body-sm text-slate-600 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-300">
-            No level-scoped evidence has been recorded for this skill yet.
-            Complete a topic Practice Quiz to begin building mastery evidence.
+            {t('progress.detail.emptyLevels')}
           </div>
         )}
 
         {!isLoading &&
           activeDetail &&
-          activeDetail.levels.map((lvl) => (
-            <section
-              key={lvl.career_level}
-              aria-label={`${LEVEL_LABELS[lvl.career_level]} mastery`}
-              className="flex flex-col gap-3.5 rounded-xl border border-slate-200/90 bg-slate-50/60 p-4 dark:border-slate-800 dark:bg-slate-950/40"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h4 className="inline-flex items-center text-body-md font-semibold leading-none text-slate-900 dark:text-slate-100">
-                    {LEVEL_LABELS[lvl.career_level] ?? lvl.career_level}
-                  </h4>
-                  <SkillProgressBadge state={lvl.learning_state} />
+          activeDetail.levels.map((lvl) => {
+            const levelLabel =
+              lvl.career_level in LEVEL_LABEL_KEYS
+                ? t(LEVEL_LABEL_KEYS[lvl.career_level])
+                : lvl.career_level;
+            return (
+              <section
+                key={lvl.career_level}
+                aria-label={t('progress.detail.levelMasteryAria', {
+                  level: levelLabel,
+                })}
+                className="flex flex-col gap-3.5 rounded-xl border border-slate-200/90 bg-slate-50/60 p-4 dark:border-slate-800 dark:bg-slate-950/40"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="inline-flex items-center text-body-md font-semibold leading-none text-slate-900 dark:text-slate-100">
+                      {levelLabel}
+                    </h4>
+                    <SkillProgressBadge state={lvl.learning_state} />
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 text-xs leading-none text-slate-500 dark:text-slate-400">
+                    <ClockIcon className="block h-3.5 w-3.5 shrink-0" />
+                    <span>{formatEvidenceDate(lvl.last_evidence_at)}</span>
+                  </span>
                 </div>
-                <span className="inline-flex items-center gap-1.5 text-xs leading-none text-slate-500 dark:text-slate-400">
-                  <ClockIcon className="block h-3.5 w-3.5 shrink-0" />
-                  <span>{formatDate(lvl.last_evidence_at)}</span>
-                </span>
-              </div>
 
-              {lvl.state_reason && (
-                <p
-                  dir="auto"
-                  className="text-body-sm leading-relaxed text-slate-700 dark:text-slate-300"
-                >
-                  {lvl.state_reason}
-                </p>
-              )}
+                {lvl.state_reason && (
+                  <p
+                    dir="auto"
+                    className="text-body-sm leading-relaxed text-slate-700 dark:text-slate-300"
+                  >
+                    {lvl.state_reason}
+                  </p>
+                )}
 
-              {/* Evidence Summary Strip */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
-                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    Total Evidence
-                  </span>
-                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                    {lvl.evidence_summary.count}{' '}
-                    {lvl.evidence_summary.count === 1 ? 'record' : 'records'}
-                  </p>
+                {/* Evidence Summary Strip */}
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {t('progress.detail.totalEvidence')}
+                    </span>
+                    <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                      {t(
+                        lvl.evidence_summary.count === 1
+                          ? 'progress.detail.recordSingular'
+                          : 'progress.detail.recordPlural',
+                        {
+                          count: formatNumber(
+                            lvl.evidence_summary.count,
+                            locale,
+                          ),
+                        },
+                      )}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {t('progress.detail.quizAndAiReviews')}
+                    </span>
+                    <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                      {t('progress.detail.quizAndReviewCounts', {
+                        quizzes: formatNumber(
+                          lvl.evidence_summary.quiz_attempts,
+                          locale,
+                        ),
+                        reviews: formatNumber(
+                          lvl.evidence_summary.practice_reviews,
+                          locale,
+                        ),
+                      })}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {t('progress.detail.retrySignal')}
+                    </span>
+                    <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold leading-none text-slate-900 dark:text-slate-100">
+                      {lvl.evidence_summary.retry_improved === true ? (
+                        <>
+                          <CheckCircleIcon className="block h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                          <span>{t('progress.detail.improvedOnRetry')}</span>
+                        </>
+                      ) : (
+                        <span>{t('progress.detail.standardProgression')}</span>
+                      )}
+                    </p>
+                  </div>
                 </div>
-                <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
-                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    Quiz &amp; AI Reviews
-                  </span>
-                  <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                    {lvl.evidence_summary.quiz_attempts} quiz ·{' '}
-                    {lvl.evidence_summary.practice_reviews} review
-                  </p>
-                </div>
-                <div className="rounded-lg border border-slate-200/80 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
-                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    Retry Signal
-                  </span>
-                  <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold leading-none text-slate-900 dark:text-slate-100">
-                    {lvl.evidence_summary.retry_improved === true ? (
-                      <>
-                        <CheckCircleIcon className="block h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                        <span>Improved on retry</span>
-                      </>
-                    ) : (
-                      <span>Standard progression</span>
-                    )}
-                  </p>
-                </div>
-              </div>
 
-              {/* Roadmap Requirements */}
-              {lvl.roadmap_requirements.length > 0 && (
-                <div className="space-y-1.5 border-t border-slate-200/70 pt-2.5 dark:border-slate-800">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Roadmap Depth Requirements
-                  </span>
-                  <ul className="flex flex-col gap-1.5">
-                    {lvl.roadmap_requirements.map((req, idx) => (
-                      <li
-                        key={`${req.roadmap_id}-${idx}`}
-                        className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 dark:text-slate-300"
-                      >
-                        <span className="inline-flex items-center gap-1.5 font-medium leading-none">
-                          <CompassIcon className="block h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
-                          <span>
-                            {roadmapNamesById?.get(req.roadmap_id) ??
-                              'Active Career Roadmap'}
+                {/* Roadmap Requirements */}
+                {lvl.roadmap_requirements.length > 0 && (
+                  <div className="space-y-1.5 border-t border-slate-200/70 pt-2.5 dark:border-slate-800">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {t('progress.detail.roadmapDepthRequirements')}
+                    </span>
+                    <ul className="flex flex-col gap-1.5">
+                      {lvl.roadmap_requirements.map((req, idx) => (
+                        <li
+                          key={`${req.roadmap_id}-${idx}`}
+                          className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 dark:text-slate-300"
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-medium leading-none">
+                            <CompassIcon className="block h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                            <span>
+                              {roadmapNamesById?.get(req.roadmap_id) ??
+                                t('progress.detail.activeCareerRoadmap')}
+                            </span>
                           </span>
-                        </span>
-                        {req.required_depth && (
-                          <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium leading-none text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-                            {req.required_depth}
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </section>
-          ))}
+                          {req.required_depth && (
+                            <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium leading-none text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                              {req.required_depth}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </section>
+            );
+          })}
       </ModalBody>
 
       <ModalFooter>
@@ -281,7 +309,7 @@ export function SkillDetailDrawer({
           onClick={onClose}
           className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
         >
-          <span>Close</span>
+          <span>{t('progress.detail.close')}</span>
         </Button>
       </ModalFooter>
     </Modal>

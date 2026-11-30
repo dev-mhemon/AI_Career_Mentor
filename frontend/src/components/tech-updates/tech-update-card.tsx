@@ -6,6 +6,7 @@ import type {
   TechnologyRelevanceLevel,
   TechnologyUpdateDTO,
 } from '@/lib/api/client';
+import { formatDate, useI18n, type Locale } from '@/lib/i18n';
 import { AIFeedbackComponent } from '@/components/feedback/ai-feedback-component';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -114,16 +115,19 @@ export function getSafeExternalHttpUrl(rawUrl: string): string | null {
   }
 }
 
-export function formatTechUpdateTimestamp(isoString: string): string {
+export function formatTechUpdateTimestamp(
+  isoString: string,
+  locale?: Locale,
+): string {
   const parsed = new Date(isoString);
   if (Number.isNaN(parsed.getTime())) {
     return isoString;
   }
-  return new Intl.DateTimeFormat('en-US', {
+  return formatDate(parsed, locale, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
-  }).format(parsed);
+  });
 }
 
 /**
@@ -142,8 +146,35 @@ export function TechUpdateCard({
   onMarkViewed,
   className,
 }: TechUpdateCardProps) {
+  const { locale, t } = useI18n();
   const safeSourceUrl = getSafeExternalHttpUrl(update.source_url);
-  const formattedFetchedAt = formatTechUpdateTimestamp(update.fetched_at);
+  const formattedFetchedAt = formatTechUpdateTimestamp(
+    update.fetched_at,
+    locale,
+  );
+
+  const releaseStatusLabel =
+    update.release_status === 'released'
+      ? t('techUpdates.releaseStatus.released')
+      : update.release_status === 'announced'
+        ? t('techUpdates.releaseStatus.announced')
+        : update.release_status === 'planned'
+          ? t('techUpdates.releaseStatus.planned')
+          : t('techUpdates.releaseStatus.experimental');
+
+  const relevanceLabel =
+    update.relevance === 'high'
+      ? t('techUpdates.relevance.high')
+      : update.relevance === 'medium'
+        ? t('techUpdates.relevance.medium')
+        : t('techUpdates.relevance.low');
+
+  const actionTimingLabel =
+    update.action_timing === 'act_now'
+      ? t('techUpdates.actionTiming.act_now')
+      : update.action_timing === 'learn_later'
+        ? t('techUpdates.actionTiming.learn_later')
+        : t('techUpdates.actionTiming.awareness_only');
 
   return (
     <article
@@ -162,7 +193,7 @@ export function TechUpdateCard({
           {isTodayHighlight && (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-semibold leading-none text-teal-800 dark:border-teal-800/70 dark:bg-teal-950/70 dark:text-teal-200">
               <RadioIcon className="block h-3.5 w-3.5 shrink-0" />
-              <span>Today&apos;s Update</span>
+              <span>{t('techUpdates.card.todaysUpdate')}</span>
             </span>
           )}
           <span
@@ -171,7 +202,7 @@ export function TechUpdateCard({
               getReleaseStatusChipClass(update.release_status),
             )}
           >
-            {RELEASE_STATUS_LABELS[update.release_status]}
+            {releaseStatusLabel}
           </span>
           <span
             className={cn(
@@ -179,7 +210,7 @@ export function TechUpdateCard({
               getRelevanceChipClass(update.relevance),
             )}
           >
-            {RELEVANCE_LEVEL_LABELS[update.relevance]}
+            {relevanceLabel}
           </span>
           <span
             className={cn(
@@ -187,7 +218,7 @@ export function TechUpdateCard({
               getActionTimingChipClass(update.action_timing),
             )}
           >
-            {ACTION_TIMING_LABELS[update.action_timing]}
+            {actionTimingLabel}
           </span>
         </div>
 
@@ -203,7 +234,11 @@ export function TechUpdateCard({
             {update.viewed && (
               <CheckCircleIcon className="block h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
             )}
-            <span>{update.viewed ? 'Read' : 'Unread'}</span>
+            <span>
+              {update.viewed
+                ? t('techUpdates.card.read')
+                : t('techUpdates.card.unread')}
+            </span>
           </span>
           <span className="font-mono text-xs font-medium tabular-nums text-slate-500 dark:text-slate-400">
             {update.local_date}
@@ -225,7 +260,7 @@ export function TechUpdateCard({
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div className="flex flex-col gap-1.5 rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-slate-800/80 dark:bg-slate-950/40">
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            What Changed
+            {t('techUpdates.card.whatChanged')}
           </p>
           <p
             className="text-body-sm leading-relaxed text-slate-700 dark:text-slate-300"
@@ -237,7 +272,7 @@ export function TechUpdateCard({
 
         <div className="flex flex-col gap-1.5 rounded-xl border border-teal-100/80 bg-teal-50/40 p-4 dark:border-teal-900/50 dark:bg-teal-950/20">
           <p className="text-xs font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-300">
-            Why It Matters to You
+            {t('techUpdates.card.whyItMatters')}
           </p>
           <p
             className="text-body-sm leading-relaxed text-slate-700 dark:text-slate-300"
@@ -254,7 +289,7 @@ export function TechUpdateCard({
           <CompassIcon className="mt-0.5 block h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
           <div className="min-w-0 flex-1">
             <span className="font-semibold text-slate-900 dark:text-slate-100">
-              Roadmap Relevance:{' '}
+              {t('techUpdates.card.roadmapRelevancePrefix')}{' '}
             </span>
             <span dir="auto">{update.roadmap_relation}</span>
           </div>
@@ -265,11 +300,13 @@ export function TechUpdateCard({
       <div className="flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
           <span className="font-medium text-slate-700 dark:text-slate-300">
-            Source: {update.publisher}
+            {t('techUpdates.card.source', { publisher: update.publisher })}
           </span>
           <span className="inline-flex items-center gap-1">
             <ClockIcon className="block h-3.5 w-3.5 shrink-0" />
-            <span>Fetched {formattedFetchedAt}</span>
+            <span>
+              {t('techUpdates.card.fetched', { date: formattedFetchedAt })}
+            </span>
           </span>
           {safeSourceUrl && (
             <a
@@ -278,7 +315,7 @@ export function TechUpdateCard({
               rel="noopener noreferrer"
               className="inline-flex min-h-9 items-center gap-1 font-semibold text-teal-700 transition-colors hover:text-teal-800 hover:underline dark:text-teal-300"
             >
-              <span>Official Reference</span>
+              <span>{t('techUpdates.card.officialReference')}</span>
               <ExternalLinkIcon className="block h-3.5 w-3.5 shrink-0" />
             </a>
           )}
@@ -294,7 +331,7 @@ export function TechUpdateCard({
               className="min-h-11"
             >
               <EyeIcon className="block h-4 w-4 shrink-0" />
-              <span>View Details</span>
+              <span>{t('techUpdates.card.viewDetails')}</span>
             </Button>
           )}
           {onMarkViewed && !update.viewed && (
@@ -308,7 +345,7 @@ export function TechUpdateCard({
               className="min-h-11"
             >
               <CheckCircleIcon className="block h-4 w-4 shrink-0" />
-              <span>Mark as Read</span>
+              <span>{t('techUpdates.card.markAsRead')}</span>
             </Button>
           )}
         </div>

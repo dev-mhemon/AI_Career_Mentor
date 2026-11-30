@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { type MouseEvent, useEffect, useRef, useState } from 'react';
+import { useI18n } from '@/lib/i18n';
 import { cn } from '@/components/ui/cn';
 import { Button } from '@/components/ui/button';
 import { InfoIcon, SparklesIcon } from '@/components/ui/icons';
@@ -23,9 +24,6 @@ export type AIRecommendationCardProps = {
   className?: string;
 };
 
-const DEFAULT_DISCLAIMER =
-  'AI learning guidance only — does not guarantee employment or silently edit locked roadmaps.';
-
 /**
  * Component 26 — `AIRecommendationCard` (`C09 §2.7`).
  * Frames grounded AI roadmap rationale and optional merge suggestions with clear
@@ -35,14 +33,19 @@ export function AIRecommendationCard({
   title,
   rationale,
   variant = 'roadmap_summary',
-  sourceLabel = 'AI Recommendation',
+  sourceLabel,
   actionLabel,
   actionHref,
   onAction,
   dismissible = false,
-  disclaimer = DEFAULT_DISCLAIMER,
+  disclaimer,
   className,
 }: AIRecommendationCardProps) {
+  const { t } = useI18n();
+  const resolvedSourceLabel =
+    sourceLabel ?? t('ai.recommendation.defaultSourceLabel');
+  const resolvedDisclaimer =
+    disclaimer ?? t('ai.recommendation.defaultDisclaimer');
   const [dismissed, setDismissed] = useState(false);
   const dismissBtnRef = useRef<HTMLButtonElement>(null);
   const restoreBtnRef = useRef<HTMLButtonElement>(null);
@@ -83,14 +86,14 @@ export function AIRecommendationCard({
           className,
         )}
       >
-        <span>AI suggestion dismissed</span>
+        <span>{t('ai.recommendation.dismissedLabel')}</span>
         <button
           ref={restoreBtnRef}
           type="button"
           onClick={handleRestore}
           className="font-medium text-indigo-700 underline-offset-2 hover:underline focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 dark:text-indigo-300"
         >
-          Restore
+          {t('ai.recommendation.restore')}
         </button>
       </div>
     );
@@ -109,7 +112,7 @@ export function AIRecommendationCard({
         <div className="min-w-0 flex-1">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-white/90 px-2.5 py-0.5 text-xs font-medium text-indigo-800 dark:border-indigo-800 dark:bg-slate-900 dark:text-indigo-200">
             <SparklesIcon className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-            <span>{sourceLabel}</span>
+            <span>{resolvedSourceLabel}</span>
           </span>
           <h3
             dir="auto"
@@ -126,7 +129,7 @@ export function AIRecommendationCard({
             onClick={handleDismiss}
             className="inline-flex min-h-11 items-center rounded-lg px-2.5 text-xs font-medium text-slate-500 transition-colors hover:bg-white/70 hover:text-slate-800 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
-            Dismiss
+            {t('ai.recommendation.dismiss')}
           </button>
         )}
       </div>
@@ -141,7 +144,7 @@ export function AIRecommendationCard({
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <p className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
           <InfoIcon className="h-3.5 w-3.5 shrink-0" />
-          <span>{disclaimer}</span>
+          <span>{resolvedDisclaimer}</span>
         </p>
 
         {actionLabel && actionHref && (

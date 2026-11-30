@@ -23,6 +23,7 @@ import {
   type SavedQuizAnswerDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { SkillProgressBadge } from '@/components/progress/skill-progress-badge';
 import { AILoadingState } from '@/components/ui/ai-loading-state';
 import { Alert } from '@/components/ui/alert';
@@ -76,6 +77,12 @@ const DETERMINISTIC_CLEAR_CODES = new Set([
  * - Supports `EP-PR03` individual review retry (handling `200`, `202`, `409`, and `410 RAW_RESPONSE_EXPIRED`).
  * - Supports `EP-Q07` single quiz retry (`H-IDEM`) when `retry_available === true`.
  */
+const CAREER_LEVEL_LABEL_KEYS = {
+  junior: 'quiz.careerLevelLabel.junior',
+  mid: 'quiz.careerLevelLabel.mid',
+  senior: 'quiz.careerLevelLabel.senior',
+} as const;
+
 export function QuizResultView({
   accessToken,
   attemptId,
@@ -88,6 +95,7 @@ export function QuizResultView({
   aiPracticeReviewEnabled = true,
   onNavigateAttempt,
 }: QuizResultViewProps) {
+  const { locale, t } = useI18n();
   const router = useRouter();
   const [reloadTick, setReloadTick] = useState(0);
   const [fetchState, setFetchState] = useState<
@@ -580,7 +588,7 @@ export function QuizResultView({
     return (
       <section
         aria-busy="true"
-        aria-label="Loading quiz results"
+        aria-label={t('quiz.result.loadingAria')}
         className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900"
       >
         <div className="h-6 w-1/3 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
@@ -603,7 +611,7 @@ export function QuizResultView({
             className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
           >
             <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-            <span>Retry Loading Results</span>
+            <span>{t('quiz.result.retryLoadingResults')}</span>
           </Button>
         </div>
       </section>
@@ -624,11 +632,22 @@ export function QuizResultView({
     (q): q is QuizResultMcqQuestionDTO => q.type === 'mcq',
   );
 
+  const progressCareerLevelLabel = activeResult.progress_change
+    ? activeResult.progress_change.career_level in CAREER_LEVEL_LABEL_KEYS
+      ? t(
+          CAREER_LEVEL_LABEL_KEYS[
+            activeResult.progress_change
+              .career_level as keyof typeof CAREER_LEVEL_LABEL_KEYS
+          ],
+        )
+      : activeResult.progress_change.career_level
+    : '';
+
   return (
     <div className="flex flex-col gap-6">
       {/* Top Summary Hero */}
       <section
-        aria-label="Quiz completion summary"
+        aria-label={t('quiz.result.summaryAria')}
         className="flex flex-col gap-5 rounded-2xl border border-teal-200/80 bg-white p-5 shadow-xs sm:p-6 dark:border-teal-900/60 dark:bg-slate-900"
       >
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -636,42 +655,48 @@ export function QuizResultView({
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center justify-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold leading-none text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-200">
                 <CheckCircleIcon className="block h-3.5 w-3.5 shrink-0" />
-                <span>Attempt #{activeResult.attempt_no} Submitted</span>
+                <span>
+                  {t('quiz.result.attemptSubmitted', {
+                    attemptNo: formatNumber(activeResult.attempt_no, locale),
+                  })}
+                </span>
               </span>
               {planDayUnlocked && (
                 <span className="inline-flex items-center justify-center rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-semibold leading-none text-teal-800 dark:border-teal-800/70 dark:bg-teal-950/60 dark:text-teal-200">
                   {nextPlanDayNo !== null
-                    ? `Day ${nextPlanDayNo} Unlocked`
-                    : 'Daily Plan Day Completed'}
+                    ? t('quiz.result.dayUnlocked', {
+                        day: formatNumber(nextPlanDayNo, locale),
+                      })
+                    : t('quiz.result.dailyPlanDayCompleted')}
                 </span>
               )}
               {activeResult.performance_level && (
                 <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium leading-none text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
                   {activeResult.performance_level === 'good'
-                    ? 'Strong Practice Signal'
-                    : 'Concepts to Reinforce'}
+                    ? t('quiz.result.performanceGood')
+                    : t('quiz.result.performanceNeedsWork')}
                 </span>
               )}
             </div>
             <h2 className="text-heading-lg font-semibold text-slate-900 dark:text-slate-100">
-              Practice Quiz Summary
+              {t('quiz.result.summaryHeading')}
             </h2>
             <p className="text-body-sm text-slate-600 dark:text-slate-400">
-              Your Daily Plan progress is saved. Review the explanations and
-              rubric feedback below to strengthen your understanding.
+              {t('quiz.result.summaryDescription')}
             </p>
           </div>
 
           {/* MCQ Score Box (Formative indicator only — never a pass/fail threshold) */}
           <div className="flex shrink-0 flex-col items-start rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 sm:items-end dark:border-slate-800 dark:bg-slate-950/50">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Multiple Choice
+              {t('quiz.result.multipleChoiceLabel')}
             </span>
             <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-              {activeResult.mcq_score.correct} / {activeResult.mcq_score.total}
+              {formatNumber(activeResult.mcq_score.correct, locale)} /{' '}
+              {formatNumber(activeResult.mcq_score.total, locale)}
             </p>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              Questions answered correctly
+              {t('quiz.result.questionsAnsweredCorrectly')}
             </span>
           </div>
         </div>
@@ -682,7 +707,9 @@ export function QuizResultView({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold uppercase tracking-wider text-teal-800 dark:text-teal-300">
-                  Skill Mastery Updated ({activeResult.progress_change.career_level})
+                  {t('quiz.result.skillMasteryUpdated', {
+                    level: progressCareerLevelLabel,
+                  })}
                 </span>
                 <SkillProgressBadge state={activeResult.progress_change.from} />
                 <ChevronRightIcon className="block h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -694,7 +721,7 @@ export function QuizResultView({
             </div>
             <Link href="/progress" className={masteryPrimaryLinkClass}>
               <TargetIcon className="block h-4 w-4 shrink-0" />
-              <span>Skill Mastery</span>
+              <span>{t('quiz.result.skillMasteryLink')}</span>
             </Link>
           </div>
         )}
@@ -703,7 +730,7 @@ export function QuizResultView({
         {activeResult.improvement_recommendations.length > 0 && (
           <div className="space-y-1.5 border-t border-slate-100 pt-4 dark:border-slate-800">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Recommended Study Focus
+              {t('quiz.result.recommendedStudyFocus')}
             </h3>
             <ul className="list-disc space-y-1 pl-5 text-body-sm text-slate-700 dark:text-slate-300">
               {activeResult.improvement_recommendations.map((rec, idx) => (
@@ -730,7 +757,7 @@ export function QuizResultView({
         {retryQuizJob && (
           <AILoadingState
             job={retryQuizJob}
-            title="Preparing retry quiz variant"
+            title={t('quiz.result.preparingRetryTitle')}
             variant="inline_banner"
             accessToken={accessToken}
             pollJobStatus={pollRetryQuizJob}
@@ -752,7 +779,9 @@ export function QuizResultView({
           <Link href="/today" className={primaryLinkClass}>
             <BookOpenIcon className="block h-4 w-4 shrink-0" />
             <span>
-              {planDayUnlocked ? 'Continue to Next Day' : "Today's Learning"}
+              {planDayUnlocked
+                ? t('quiz.result.continueToNextDay')
+                : t('quiz.result.todaysLearning')}
             </span>
           </Link>
 
@@ -761,7 +790,7 @@ export function QuizResultView({
               type="button"
               variant="secondary"
               loading={retryingQuiz}
-              loadingText="Starting Retry..."
+              loadingText={t('quiz.result.startingRetry')}
               disabled={
                 retryingQuiz ||
                 !quizPracticeEnabled ||
@@ -773,8 +802,10 @@ export function QuizResultView({
               <RefreshCwIcon className="block h-4 w-4 shrink-0" />
               <span>
                 {cooldownRemainingSeconds > 0
-                  ? `Retry Quiz (${cooldownRemainingSeconds}s)`
-                  : 'Retry Quiz (1 Retry Available)'}
+                  ? t('quiz.result.retryQuizCooldown', {
+                      seconds: formatNumber(cooldownRemainingSeconds, locale),
+                    })
+                  : t('quiz.result.retryQuizAvailable')}
               </span>
             </Button>
           )}
@@ -793,11 +824,11 @@ export function QuizResultView({
               className="inline-flex items-center gap-2 text-heading-md font-semibold text-slate-900 dark:text-slate-100"
             >
               <SparklesIcon className="block h-5 w-5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-              <span>AI Practice Review Feedback</span>
+              <span>{t('quiz.result.aiPracticeReviewHeading')}</span>
             </h3>
             {hasPendingReviews && (
               <span className="text-xs font-medium text-sky-700 dark:text-sky-300">
-                Auto-refreshing pending reviews...
+                {t('quiz.result.autoRefreshingPending')}
               </span>
             )}
           </div>
@@ -821,7 +852,10 @@ export function QuizResultView({
                   key={fr.question_id}
                   questionNumber={idx + 1}
                   questionPrompt={
-                    qMeta?.prompt ?? `Free-Response Question #${idx + 1}`
+                    qMeta?.prompt ??
+                    t('quiz.result.freeResponseFallbackPrompt', {
+                      number: formatNumber(idx + 1, locale),
+                    })
                   }
                   userAnswer={resolvedUserAnswer}
                   explanation={fr.explanation ?? null}
@@ -861,7 +895,9 @@ export function QuizResultView({
             id="mcq-review-heading"
             className="text-heading-md font-semibold text-slate-900 dark:text-slate-100"
           >
-            Multiple-Choice Review ({mcqResults.length})
+            {t('quiz.result.mcqReviewHeading', {
+              count: formatNumber(mcqResults.length, locale),
+            })}
           </h3>
           <div className="flex flex-col gap-4">
             {mcqResults.map((mcq, idx) => {
@@ -869,11 +905,15 @@ export function QuizResultView({
                 question_id: mcq.question_id,
                 type: 'mcq' as const,
                 difficulty: 'application' as const,
-                prompt: `Question ${idx + 1}`,
+                prompt: t('quiz.result.questionFallbackPrompt', {
+                  number: formatNumber(idx + 1, locale),
+                }),
                 options: [
                   {
                     option_id: mcq.correct_answer,
-                    text: `Option ${mcq.correct_answer.toUpperCase()}`,
+                    text: t('quiz.result.optionFallbackLabel', {
+                      option: mcq.correct_answer.toUpperCase(),
+                    }),
                   },
                 ],
                 response_hint: null,

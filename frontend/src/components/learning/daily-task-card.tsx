@@ -1,9 +1,12 @@
+'use client';
+
 import type { ReactNode } from 'react';
 import type {
   CareerLevel,
   PlanDayStatus,
   PlanDayTopicDTO,
 } from '@/lib/api/client';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { cn } from '@/components/ui/cn';
 import {
   BookOpenIcon,
@@ -31,41 +34,31 @@ export interface DailyTaskCardProps {
   className?: string;
 }
 
-const STATUS_META: Record<
+const STATUS_CLASSES: Record<
   PlanDayStatus,
   {
-    label: string;
     badgeClass: string;
     dayChipClass: string;
   }
 > = {
   completed: {
-    label: 'Completed',
     badgeClass:
       'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-200',
     dayChipClass:
       'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300',
   },
   in_progress: {
-    label: 'In Progress',
     badgeClass:
       'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-200',
     dayChipClass:
       'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300',
   },
   pending: {
-    label: 'Upcoming',
     badgeClass:
       'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
     dayChipClass:
       'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
   },
-};
-
-const LEVEL_LABELS: Record<CareerLevel, string> = {
-  junior: 'Junior',
-  mid: 'Mid-Level',
-  senior: 'Senior',
 };
 
 /**
@@ -87,7 +80,22 @@ export function DailyTaskCard({
   children,
   className,
 }: DailyTaskCardProps) {
-  const meta = STATUS_META[status];
+  const { locale, t } = useI18n();
+  const meta = STATUS_CLASSES[status];
+  const statusLabel =
+    status === 'completed'
+      ? t('dailyPlan.taskCard.status.completed')
+      : status === 'in_progress'
+        ? t('dailyPlan.taskCard.status.in_progress')
+        : t('dailyPlan.taskCard.status.pending');
+  const levelLabel =
+    careerLevel === 'junior'
+      ? t('dailyPlan.taskCard.levels.junior')
+      : careerLevel === 'mid'
+        ? t('dailyPlan.taskCard.levels.mid')
+        : careerLevel === 'senior'
+          ? t('dailyPlan.taskCard.levels.senior')
+          : null;
 
   return (
     <article
@@ -112,7 +120,9 @@ export function DailyTaskCard({
                   : meta.dayChipClass,
               )}
             >
-              Day {dayNo}
+              {t('dailyPlan.taskCard.dayBadge', {
+                dayNo: formatNumber(dayNo, locale),
+              })}
             </span>
 
             {isActiveDay && status !== 'completed' && (
@@ -125,7 +135,11 @@ export function DailyTaskCard({
                 )}
               >
                 <BookOpenIcon className="block h-3.5 w-3.5 shrink-0" />
-                <span>{isFocusRoadmap ? 'Today' : 'Current Day'}</span>
+                <span>
+                  {isFocusRoadmap
+                    ? t('dailyPlan.taskCard.todayBadge')
+                    : t('dailyPlan.taskCard.currentDayBadge')}
+                </span>
               </span>
             )}
 
@@ -143,13 +157,13 @@ export function DailyTaskCard({
                 ) : (
                   <ClockIcon className="block h-3.5 w-3.5 shrink-0" />
                 )}
-                <span>{meta.label}</span>
+                <span>{statusLabel}</span>
               </span>
             )}
 
-            {careerLevel && (
+            {levelLabel && (
               <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium leading-none text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                {LEVEL_LABELS[careerLevel]}
+                {levelLabel}
               </span>
             )}
 
@@ -164,7 +178,11 @@ export function DailyTaskCard({
               effortHours > 0 && (
                 <span className="inline-flex items-center justify-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs font-medium leading-none tabular-nums text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                   <ClockIcon className="block h-3 w-3 shrink-0" />
-                  <span>{effortHours}h</span>
+                  <span>
+                    {t('dailyPlan.taskCard.effortHours', {
+                      hours: formatNumber(effortHours, locale),
+                    })}
+                  </span>
                 </span>
               )}
           </div>
@@ -208,11 +226,13 @@ export function DailyTaskCard({
               className="inline-flex shrink-0 cursor-not-allowed items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2 text-sm font-medium leading-none text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
             >
               <LockIcon className="block h-3.5 w-3.5 shrink-0" />
-              <span>Locked</span>
+              <span>{t('dailyPlan.taskCard.locked')}</span>
             </button>
             {dayNo > 1 && (
               <span className="text-xs text-slate-500 sm:text-right dark:text-slate-400">
-                Complete Day {dayNo - 1} to unlock
+                {t('dailyPlan.taskCard.unlockHint', {
+                  dayNo: formatNumber(dayNo - 1, locale),
+                })}
               </span>
             )}
           </div>

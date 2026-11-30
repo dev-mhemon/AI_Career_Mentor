@@ -14,6 +14,7 @@ import {
   type JobStatusDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { useI18n } from '@/lib/i18n';
 import { AILoadingState } from '@/components/ui/ai-loading-state';
 import { Alert } from '@/components/ui/alert';
 import { Button, type ButtonSize } from '@/components/ui/button';
@@ -69,7 +70,7 @@ export function RoadmapGenerateHandoff({
   levelConfirmed = true,
   featureEnabled = true,
   disabled = false,
-  buttonLabel = 'Generate Roadmap Draft',
+  buttonLabel,
   buttonSize = 'md',
   onGenerateRoadmap,
   onNavigateToDraft,
@@ -77,7 +78,9 @@ export function RoadmapGenerateHandoff({
   renderLayout,
   className,
 }: RoadmapGenerateHandoffProps) {
+  const { t } = useI18n();
   const router = useRouter();
+  const resolvedButtonLabel = buttonLabel ?? t('roadmap.generate.buttonLabel');
   const [submitting, setSubmitting] = useState(false);
   const [acceptedJob, setAcceptedJob] = useState<JobAcceptedDTO | null>(null);
   const [jobTerminated, setJobTerminated] = useState(false);
@@ -160,7 +163,7 @@ export function RoadmapGenerateHandoff({
     const roadmapId = resultRef?.id?.trim();
     if (!roadmapId) {
       setMappedError({
-        message: 'Your roadmap was generated, but its identifier was missing. Open Roadmaps to view it.',
+        message: t('roadmap.generate.missingIdError'),
         tone: 'warning',
         status: null,
         fieldErrors: {},
@@ -200,8 +203,12 @@ export function RoadmapGenerateHandoff({
   const statusSlot = hasStatusContent ? (
     <>
       {!featureEnabled && (
-        <Alert variant="info" role="status" title="Roadmap generation paused">
-          New roadmap generation is currently disabled. Your existing roadmaps, versions, and learning progress remain accessible.
+        <Alert
+          variant="info"
+          role="status"
+          title={t('roadmap.generate.pausedTitle')}
+        >
+          {t('roadmap.generate.pausedMessage')}
         </Alert>
       )}
 
@@ -216,7 +223,7 @@ export function RoadmapGenerateHandoff({
               ? () => void startGeneration(false)
               : undefined
           }
-          retryLabel="Try Again"
+          retryLabel={t('roadmap.common.tryAgain')}
         >
           {mappedError.message}
         </Alert>
@@ -225,7 +232,7 @@ export function RoadmapGenerateHandoff({
       {acceptedJob ? (
         <AILoadingState
           job={acceptedJob}
-          title="Generating your roadmap draft"
+          title={t('roadmap.generate.loadingTitle')}
           variant="full_section_skeleton"
           accessToken={accessToken}
           pollJobStatus={wrappedPollJobStatus}
@@ -242,7 +249,7 @@ export function RoadmapGenerateHandoff({
       variant="primary"
       size={buttonSize}
       loading={submitting}
-      loadingText="Starting generation..."
+      loadingText={t('roadmap.generate.startingLoading')}
       disabled={
         !featureEnabled ||
         disabled ||
@@ -263,7 +270,7 @@ export function RoadmapGenerateHandoff({
         aria-hidden="true"
         data-icon="sparkles"
       />
-      <span>{buttonLabel}</span>
+      <span>{resolvedButtonLabel}</span>
     </Button>
   );
 

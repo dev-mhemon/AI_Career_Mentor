@@ -44,6 +44,7 @@ import {
   type UserMergeOrigin,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n, type TranslateFn } from '@/lib/i18n';
 import { AccordionItem } from '@/components/ui/accordion';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -91,18 +92,24 @@ type MergesFetchState =
     }
   | { key: string; status: 'error'; error: MappedError };
 
-const MERGE_ORIGIN_LABELS: Record<MergeOrigin, string> = {
-  user_request: 'User Request',
-  level_change: 'Career Level Change',
-  ai_proposal: 'AI Proposal',
+const MERGE_ORIGIN_LABEL_KEYS: Record<
+  MergeOrigin,
+  `roadmap.mergeOrigins.${MergeOrigin}`
+> = {
+  user_request: 'roadmap.mergeOrigins.user_request',
+  level_change: 'roadmap.mergeOrigins.level_change',
+  ai_proposal: 'roadmap.mergeOrigins.ai_proposal',
 };
 
-const MERGE_STATUS_LABELS: Record<MergeStatus, string> = {
-  proposed: 'Pending Review',
-  accepted: 'Accepted',
-  rejected: 'Rejected',
-  undone: 'Undone',
-  superseded: 'Superseded',
+const MERGE_STATUS_LABEL_KEYS: Record<
+  MergeStatus,
+  `roadmap.mergeStatuses.${MergeStatus}`
+> = {
+  proposed: 'roadmap.mergeStatuses.proposed',
+  accepted: 'roadmap.mergeStatuses.accepted',
+  rejected: 'roadmap.mergeStatuses.rejected',
+  undone: 'roadmap.mergeStatuses.undone',
+  superseded: 'roadmap.mergeStatuses.superseded',
 };
 
 type MergeCardStyle = {
@@ -223,46 +230,55 @@ function EditPencilIcon({ className }: { className?: string }) {
 }
 
 type VersionStateMeta = {
-  label: string;
+  labelKey:
+    | 'roadmap.versionStates.locked'
+    | 'roadmap.versionStates.superseded'
+    | 'roadmap.versionStates.restored'
+    | 'roadmap.versionStates.draft';
   badgeClass: string;
 };
 
 const VERSION_STATE_META: Record<string, VersionStateMeta> = {
   locked: {
-    label: 'Locked',
+    labelKey: 'roadmap.versionStates.locked',
     badgeClass:
       'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
   },
   superseded: {
-    label: 'Superseded',
+    labelKey: 'roadmap.versionStates.superseded',
     badgeClass:
       'border-slate-200/90 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
   },
   restored: {
-    label: 'Restored',
+    labelKey: 'roadmap.versionStates.restored',
     badgeClass:
       'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300',
   },
   draft: {
-    label: 'Draft',
+    labelKey: 'roadmap.versionStates.draft',
     badgeClass:
       'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
   },
 };
 
 function VersionStateBadge({ state }: { state: string }) {
+  const { t } = useI18n();
   const key = state.trim().toLowerCase();
-  const meta = VERSION_STATE_META[key] ?? {
-    label: key ? `${key[0].toUpperCase()}${key.slice(1)}` : state,
-    badgeClass:
-      'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
-  };
+  const meta = VERSION_STATE_META[key];
+  const label = meta
+    ? t(meta.labelKey)
+    : key
+      ? `${key[0].toUpperCase()}${key.slice(1)}`
+      : state;
+  const badgeClass =
+    meta?.badgeClass ??
+    'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300';
 
   return (
     <span
       className={cn(
         'inline-flex items-center justify-center gap-1.5 rounded-full border px-2.5 py-1 text-2xs font-medium leading-none',
-        meta.badgeClass,
+        badgeClass,
       )}
     >
       {key === 'locked' && (
@@ -277,7 +293,7 @@ function VersionStateBadge({ state }: { state: string }) {
       {key === 'draft' && (
         <EditPencilIcon className="block h-3.5 w-3.5 shrink-0" />
       )}
-      <span>{meta.label}</span>
+      <span>{label}</span>
     </span>
   );
 }
@@ -381,16 +397,19 @@ type ArchiveToast = {
   message: string;
 } | null;
 
-const LEVEL_LABELS: Record<CareerLevel, string> = {
-  junior: 'Junior',
-  mid: 'Mid-Level',
-  senior: 'Senior',
+const LEVEL_LABEL_KEYS: Record<CareerLevel, `roadmap.levels.${CareerLevel}`> = {
+  junior: 'roadmap.levels.junior',
+  mid: 'roadmap.levels.mid',
+  senior: 'roadmap.levels.senior',
 };
 
-const STATUS_LABELS: Record<RoadmapStatus, string> = {
-  draft: 'Draft',
-  locked: 'Locked',
-  archived: 'Archived',
+const STATUS_LABEL_KEYS: Record<
+  RoadmapStatus,
+  `roadmap.statuses.${RoadmapStatus}`
+> = {
+  draft: 'roadmap.statuses.draft',
+  locked: 'roadmap.statuses.locked',
+  archived: 'roadmap.statuses.archived',
 };
 
 const STATUS_BADGE_CLASSES: Record<RoadmapStatus, string> = {
@@ -402,11 +421,14 @@ const STATUS_BADGE_CLASSES: Record<RoadmapStatus, string> = {
     'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
 };
 
-const ORIGIN_LABELS: Record<RoadmapVersionOrigin, string> = {
-  ai: 'AI Generated',
-  user_request: 'User Revision',
-  merge: 'Merge Accepted',
-  undo: 'Merge Undo',
+const ORIGIN_LABEL_KEYS: Record<
+  RoadmapVersionOrigin,
+  `roadmap.versionOrigins.${RoadmapVersionOrigin}`
+> = {
+  ai: 'roadmap.versionOrigins.ai',
+  user_request: 'roadmap.versionOrigins.user_request',
+  merge: 'roadmap.versionOrigins.merge',
+  undo: 'roadmap.versionOrigins.undo',
 };
 
 const PRIORITY_BADGE_CLASSES: Record<ItemPriority, string> = {
@@ -417,10 +439,13 @@ const PRIORITY_BADGE_CLASSES: Record<ItemPriority, string> = {
     'border-priority-optional-border bg-priority-optional-background text-priority-optional-text',
 };
 
-const PRIORITY_LABELS: Record<ItemPriority, string> = {
-  core: 'Core',
-  supporting: 'Supporting',
-  optional: 'Optional',
+const PRIORITY_LABEL_KEYS: Record<
+  ItemPriority,
+  `roadmap.priorities.${ItemPriority}`
+> = {
+  core: 'roadmap.priorities.core',
+  supporting: 'roadmap.priorities.supporting',
+  optional: 'roadmap.priorities.optional',
 };
 
 const GAP_BADGE_CLASSES: Record<SkillGapType, string> = {
@@ -436,12 +461,12 @@ const GAP_BADGE_CLASSES: Record<SkillGapType, string> = {
     'border-gap-missing-border bg-gap-missing-background text-gap-missing-text',
 };
 
-const GAP_LABELS: Record<SkillGapType, string> = {
-  existing: 'Existing Skill',
-  transferable: 'Transferable',
-  refresh: 'Refresh',
-  strengthen: 'Strengthen',
-  missing: 'New Skill',
+const GAP_LABEL_KEYS: Record<SkillGapType, `roadmap.gaps.${SkillGapType}`> = {
+  existing: 'roadmap.gaps.existing',
+  transferable: 'roadmap.gaps.transferable',
+  refresh: 'roadmap.gaps.refresh',
+  strengthen: 'roadmap.gaps.strengthen',
+  missing: 'roadmap.gaps.missing',
 };
 
 const FOCUSABLE =
@@ -584,6 +609,7 @@ function resolvePrerequisites(
 function formatFocusFeedback(
   res: FocusSwitchResponseDTO,
   onOpenHoursModal: () => void,
+  t: TranslateFn,
 ): NonNullable<DetailFeedback> {
   if (
     res.daily_plan.state === 'missing' &&
@@ -591,48 +617,44 @@ function formatFocusFeedback(
   ) {
     return {
       variant: 'warning',
-      title: 'Focus Roadmap updated — set your daily learning hours',
-      message:
-        'This roadmap is now your Focus Roadmap. Choose your preferred daily study hours to create its Daily Plan.',
-      actionLabel: 'Create Daily Plan',
+      title: t('roadmap.detail.focusHoursNeededTitle'),
+      message: t('roadmap.detail.focusHoursNeededMessage'),
+      actionLabel: t('roadmap.common.createDailyPlan'),
       onAction: onOpenHoursModal,
     };
   }
   if (res.daily_plan.state === 'missing') {
     return {
       variant: 'info',
-      title: 'Focus Roadmap updated',
-      message:
-        'This roadmap is now your Focus Roadmap. Create a Daily Plan to begin sequential daily lessons.',
-      actionLabel: 'Create Daily Plan',
+      title: t('roadmap.common.focusUpdatedTitle'),
+      message: t('roadmap.detail.focusMissingPlanMessage'),
+      actionLabel: t('roadmap.common.createDailyPlan'),
       onAction: onOpenHoursModal,
     };
   }
   return {
     variant: 'success',
-    title: 'Focus Roadmap updated',
-    message:
-      'This roadmap is now your Focus Roadmap, and its existing Daily Plan is active and ready.',
+    title: t('roadmap.common.focusUpdatedTitle'),
+    message: t('roadmap.detail.focusExistingPlanMessage'),
     href: '/today',
-    hrefLabel: 'Open Today',
+    hrefLabel: t('roadmap.common.openToday'),
   };
 }
 
 function formatArchiveFeedback(
   res: ArchiveRoadmapResponseDTO,
   wasFocused: boolean,
+  t: TranslateFn,
 ): NonNullable<ArchiveToast> {
   if (wasFocused && res.new_focus_roadmap_id) {
     return {
-      title: 'Roadmap archived',
-      message:
-        'All learning progress, shared skill evidence, and daily plans are preserved. Focus automatically reassigned to another active locked roadmap.',
+      title: t('roadmap.common.archivedToastTitle'),
+      message: t('roadmap.common.archivedToastReassignedMessage'),
     };
   }
   return {
-    title: 'Roadmap archived',
-    message:
-      'All learning progress, shared skill evidence, and daily plans are preserved.',
+    title: t('roadmap.common.archivedToastTitle'),
+    message: t('roadmap.common.archivedToastMessage'),
   };
 }
 
@@ -651,6 +673,7 @@ export function RoadmapDetailView({
   initialTab,
   roadmapGeneratorEnabled = true,
 }: RoadmapDetailViewProps) {
+  const { locale, t } = useI18n();
   const router = useRouter();
   const drawerTitleId = useId();
   const detailTabListId = useId();
@@ -1326,7 +1349,7 @@ export function RoadmapDetailView({
             ? null
             : preferredDailyHours,
         });
-      setFeedback(formatFocusFeedback(res, openHoursModal));
+      setFeedback(formatFocusFeedback(res, openHoursModal, t));
       if (res.daily_plan.state === 'missing') {
         openHoursModal();
       }
@@ -1522,15 +1545,25 @@ export function RoadmapDetailView({
         if (!mountedRef.current || scopeKeyRef.current !== startScope) {
           return res;
         }
-        const levelSuffix =
+        const formattedNewVersion = formatNumber(res.new_version_no, locale, {
+          useGrouping: false,
+        });
+        const message =
           proposal.origin === 'level_change' && proposal.target_level
-            ? ` Target level: ${LEVEL_LABELS[proposal.target_level] ?? proposal.target_level}.`
-            : '';
+            ? t('roadmap.detail.mergeAcceptedWithLevel', {
+                version: formattedNewVersion,
+                level: LEVEL_LABEL_KEYS[proposal.target_level]
+                  ? t(LEVEL_LABEL_KEYS[proposal.target_level])
+                  : proposal.target_level,
+              })
+            : t('roadmap.detail.mergeAcceptedMessage', {
+                version: formattedNewVersion,
+              });
         refreshAllAfterMergeMutation();
         setActiveTab('active');
         setArchiveToast({
-          title: 'Merge accepted',
-          message: `Merge accepted — roadmap updated to v${res.new_version_no}.${levelSuffix}`,
+          title: t('roadmap.detail.mergeAcceptedTitle'),
+          message,
         });
         return res;
       } catch (err) {
@@ -1554,7 +1587,7 @@ export function RoadmapDetailView({
         }
       }
     },
-    [accessToken, refreshAllAfterMergeMutation, roadmapId],
+    [accessToken, locale, refreshAllAfterMergeMutation, roadmapId, t],
   );
 
   const handleRejectMergeProposal = useCallback(
@@ -1586,8 +1619,8 @@ export function RoadmapDetailView({
         setMergeDetailsCache({ roadmapId, byId: {} });
         setMergesReloadTick((prev) => prev + 1);
         setArchiveToast({
-          title: 'Proposal rejected',
-          message: 'Proposal rejected. Roadmap unchanged.',
+          title: t('roadmap.detail.mergeRejectedTitle'),
+          message: t('roadmap.detail.mergeRejectedMessage'),
         });
         return res;
       } catch (err) {
@@ -1611,7 +1644,7 @@ export function RoadmapDetailView({
         }
       }
     },
-    [accessToken, collapseMergeAccordion, roadmapId],
+    [accessToken, collapseMergeAccordion, roadmapId, t],
   );
 
   const handleConfirmUndo = async () => {
@@ -1637,8 +1670,12 @@ export function RoadmapDetailView({
       refreshAllAfterMergeMutation();
       setActiveTab('active');
       setArchiveToast({
-        title: 'Last merge undone',
-        message: `Last merge undone — restored v${res.restored_version_no}.`,
+        title: t('roadmap.detail.undoSuccessTitle'),
+        message: t('roadmap.detail.undoSuccessMessage', {
+          version: formatNumber(res.restored_version_no, locale, {
+            useGrouping: false,
+          }),
+        }),
       });
     } catch (err) {
       if (!mountedRef.current || scopeKeyRef.current !== startScope) {
@@ -1711,7 +1748,7 @@ export function RoadmapDetailView({
         );
       }
       setArchiveToast(
-        formatArchiveFeedback(res, Boolean(startRoadmap.is_focus)),
+        formatArchiveFeedback(res, Boolean(startRoadmap.is_focus), t),
       );
       setArchiveModalOpen(false);
     } catch (err) {
@@ -1736,7 +1773,7 @@ export function RoadmapDetailView({
           aria-live="polite"
           className="flex flex-col gap-4 rounded-xl border border-border-default bg-surface-raised p-6"
         >
-          <span className="sr-only">Loading roadmap...</span>
+          <span className="sr-only">{t('roadmap.detail.loadingSr')}</span>
           <div className="h-7 w-1/2 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
           <div className="h-4 w-2/3 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
           <div className="h-24 w-full rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
@@ -1751,7 +1788,7 @@ export function RoadmapDetailView({
         <Alert
           variant="error_retryable"
           role="alert"
-          title="Roadmap unavailable"
+          title={t('roadmap.detail.unavailableTitle')}
           retryAfterSeconds={loadError?.retryAfterSeconds ?? null}
           onRetry={
             loadError?.retryable
@@ -1759,11 +1796,11 @@ export function RoadmapDetailView({
               : undefined
           }
         >
-          {loadError?.message ?? 'Could not load this roadmap.'}
+          {loadError?.message ?? t('roadmap.detail.loadErrorFallback')}
         </Alert>
         <div>
           <Link href="/roadmaps" className={secondaryLinkClass}>
-            Back to Roadmaps
+            {t('roadmap.common.backToRoadmaps')}
           </Link>
         </div>
       </main>
@@ -1774,9 +1811,9 @@ export function RoadmapDetailView({
     new Set(displayedRoadmap.warnings.filter(Boolean)),
   );
   const mergeActionsDisabledReason = !roadmapGeneratorEnabled
-    ? 'Roadmap generation is currently disabled for your account.'
+    ? t('roadmap.detail.mergeDisabledGeneratorOff')
     : hasOpenMerge
-      ? 'Accept or reject the open merge proposal before creating a new one.'
+      ? t('roadmap.detail.mergeDisabledOpenMerge')
       : undefined;
   const mergeButtonsDisabled =
     !roadmapGeneratorEnabled ||
@@ -1795,12 +1832,12 @@ export function RoadmapDetailView({
           id="detail-summary-heading"
           className="text-heading-md font-semibold text-text-primary"
         >
-          Roadmap Summary
+          {t('roadmap.detail.summaryHeading')}
         </h2>
         <dl className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="rounded-lg border border-border-subtle bg-surface-subtle p-4">
             <dt className="text-caption font-semibold uppercase tracking-wide text-text-muted">
-              Current Situation
+              {t('roadmap.common.currentSituation')}
             </dt>
             <dd className="mt-1.5 text-body-sm text-text-primary" dir="auto">
               {displayedRoadmap.summary.current_situation}
@@ -1808,7 +1845,7 @@ export function RoadmapDetailView({
           </div>
           <div className="rounded-lg border border-border-subtle bg-surface-subtle p-4">
             <dt className="text-caption font-semibold uppercase tracking-wide text-text-muted">
-              Target Interpretation
+              {t('roadmap.common.targetInterpretation')}
             </dt>
             <dd className="mt-1.5 text-body-sm text-text-primary" dir="auto">
               {displayedRoadmap.summary.target_interpretation}
@@ -1816,7 +1853,7 @@ export function RoadmapDetailView({
           </div>
           <div className="rounded-lg border border-border-subtle bg-surface-subtle p-4">
             <dt className="text-caption font-semibold uppercase tracking-wide text-text-muted">
-              Expected Career Impact
+              {t('roadmap.common.expectedCareerImpact')}
             </dt>
             <dd className="mt-1.5 text-body-sm text-text-primary" dir="auto">
               {displayedRoadmap.summary.expected_career_impact}
@@ -1826,7 +1863,7 @@ export function RoadmapDetailView({
         {displayedRoadmap.summary.next_steps.length > 0 && (
           <div className="mt-4 border-t border-border-subtle pt-4">
             <p className="text-caption font-semibold uppercase tracking-wide text-text-muted">
-              Next Steps
+              {t('roadmap.detail.nextStepsHeading')}
             </p>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-body-sm text-text-secondary">
               {displayedRoadmap.summary.next_steps.map((step, idx) => (
@@ -1857,10 +1894,15 @@ export function RoadmapDetailView({
             id="detail-phases-heading"
             className="text-heading-md font-semibold text-text-primary"
           >
-            Phases &amp; Curriculum
+            {t('roadmap.detail.phasesHeading')}
           </h2>
           <span className="text-caption text-text-muted">
-            {displayedRoadmap.size_guardrail.active_topic_count} active topics
+            {t('roadmap.detail.activeTopicsCount', {
+              count: formatNumber(
+                displayedRoadmap.size_guardrail.active_topic_count,
+                locale,
+              ),
+            })}
           </span>
         </div>
 
@@ -1874,11 +1916,21 @@ export function RoadmapDetailView({
                 className="text-heading-sm font-semibold text-text-primary"
                 dir="auto"
               >
-                Phase {phase.phase_no}: {phase.title}
+                {t('roadmap.common.phaseHeading', {
+                  phaseNo: formatNumber(phase.phase_no, locale, {
+                    useGrouping: false,
+                  }),
+                  title: phase.title,
+                })}
               </h3>
               <span className="text-caption text-text-muted">
-                {phase.items.length}{' '}
-                {phase.items.length === 1 ? 'topic' : 'topics'}
+                {phase.items.length === 1
+                  ? t('roadmap.common.topicCountSingular', {
+                      count: formatNumber(phase.items.length, locale),
+                    })
+                  : t('roadmap.common.topicCountPlural', {
+                      count: formatNumber(phase.items.length, locale),
+                    })}
               </span>
             </div>
 
@@ -1890,7 +1942,7 @@ export function RoadmapDetailView({
                     className="inline-flex items-center rounded-md border border-border-default bg-surface-subtle px-2.5 py-1 text-caption font-medium text-text-secondary"
                     dir="auto"
                   >
-                    Milestone: {m.title}
+                    {t('roadmap.common.milestonePrefix', { title: m.title })}
                   </span>
                 ))}
               </div>
@@ -1907,7 +1959,9 @@ export function RoadmapDetailView({
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-caption font-mono text-text-muted">
-                          #{item.sequence_no}
+                          #{formatNumber(item.sequence_no, locale, {
+                            useGrouping: false,
+                          })}
                         </span>
                         <h4
                           className="text-label-lg font-semibold text-text-primary"
@@ -1923,7 +1977,7 @@ export function RoadmapDetailView({
                             PRIORITY_BADGE_CLASSES[item.priority],
                           )}
                         >
-                          {PRIORITY_LABELS[item.priority]}
+                          {t(PRIORITY_LABEL_KEYS[item.priority])}
                         </span>
                         <span
                           className={cn(
@@ -1931,11 +1985,16 @@ export function RoadmapDetailView({
                             GAP_BADGE_CLASSES[item.gap_type],
                           )}
                         >
-                          {GAP_LABELS[item.gap_type]}
+                          {t(GAP_LABEL_KEYS[item.gap_type])}
                         </span>
                         {item.estimated_effort_hours !== null && (
                           <span className="inline-flex items-center justify-center rounded-full border border-border-default bg-surface-subtle px-2 py-1 text-2xs leading-none text-text-secondary">
-                            {item.estimated_effort_hours} hrs
+                            {t('roadmap.common.hoursShort', {
+                              hours: formatNumber(
+                                item.estimated_effort_hours,
+                                locale,
+                              ),
+                            })}
                           </span>
                         )}
                         {!item.retired &&
@@ -1943,11 +2002,14 @@ export function RoadmapDetailView({
                           currentActiveTopicIds.has(item.topic_id) && (
                             <Link
                               href={`/mentor?context=topic&topicId=${encodeURIComponent(item.topic_id)}`}
-                              aria-label={`Ask Mentor about ${item.title}`}
+                              aria-label={t(
+                                'roadmap.detail.askMentorAboutTopicAria',
+                                { title: item.title },
+                              )}
                               className="inline-flex items-center justify-center gap-1.5 rounded-full border border-teal-200/80 bg-teal-50/70 px-2.5 py-1 text-2xs font-medium leading-none text-teal-800 transition-colors hover:bg-teal-100/80 dark:border-teal-800/70 dark:bg-teal-950/40 dark:text-teal-200 dark:hover:bg-teal-950/70"
                             >
                               <MessageSquareIcon className="block h-3 w-3 shrink-0" />
-                              <span>Ask Mentor</span>
+                              <span>{t('roadmap.detail.askMentor')}</span>
                             </Link>
                           )}
                       </div>
@@ -1958,7 +2020,9 @@ export function RoadmapDetailView({
                         className="mt-1.5 text-caption text-text-muted"
                         dir="auto"
                       >
-                        Depth: {item.required_depth}
+                        {t('roadmap.common.depthPrefix', {
+                          depth: item.required_depth,
+                        })}
                       </p>
                     )}
 
@@ -1976,7 +2040,9 @@ export function RoadmapDetailView({
                         className="mt-2 text-caption text-text-muted"
                         dir="auto"
                       >
-                        Prerequisites: {prereqs.join(', ')}
+                        {t('roadmap.common.prerequisitesPrefix', {
+                          list: prereqs.join(', '),
+                        })}
                       </p>
                     )}
 
@@ -2019,7 +2085,7 @@ export function RoadmapDetailView({
           id="detail-level-outline-heading"
           className="text-heading-md font-semibold text-text-primary"
         >
-          Career Level Outline
+          {t('roadmap.common.careerLevelOutline')}
         </h2>
         {currentRoadmap.status === 'locked' && (
           <Button
@@ -2033,14 +2099,14 @@ export function RoadmapDetailView({
             }
           >
             <LevelUpIcon className="block h-4 w-4 shrink-0" />
-            <span>Change Career Level</span>
+            <span>{t('roadmap.common.changeCareerLevel')}</span>
           </Button>
         )}
       </div>
 
       {displayedRoadmap.level_outline.length === 0 ? (
         <p className="mt-4 text-body-sm text-text-secondary">
-          No cross-level progression outline recorded for this version.
+          {t('roadmap.detail.emptyLevelOutline')}
         </p>
       ) : (
         <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -2056,11 +2122,13 @@ export function RoadmapDetailView({
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="text-label font-semibold text-text-primary">
-                  {LEVEL_LABELS[level.career_level] ?? level.career_level}
+                  {LEVEL_LABEL_KEYS[level.career_level]
+                    ? t(LEVEL_LABEL_KEYS[level.career_level])
+                    : level.career_level}
                 </p>
                 {level.career_level === displayedRoadmap.target_level && (
                   <span className="inline-flex items-center justify-center rounded-full border border-feedback-success-border bg-feedback-success-background px-2 py-0.5 text-2xs font-semibold leading-none text-feedback-success-text">
-                    Current Level
+                    {t('roadmap.detail.currentLevelBadge')}
                   </span>
                 )}
               </div>
@@ -2088,11 +2156,10 @@ export function RoadmapDetailView({
           id="detail-merges-heading"
           className="text-heading-md font-semibold text-text-primary"
         >
-          Merge Proposals
+          {t('roadmap.detail.mergesHeading')}
         </h2>
         <p className="mt-0.5 text-body-sm text-text-secondary">
-          Review proposed updates, Career Level transitions, and AI
-          suggestions before applying changes to your locked roadmap.
+          {t('roadmap.detail.mergesSubtitle')}
         </p>
       </div>
 
@@ -2108,7 +2175,7 @@ export function RoadmapDetailView({
           aria-busy="true"
           className="space-y-3 rounded-xl border border-border-default bg-surface-raised p-6"
         >
-          <span className="sr-only">Loading merge proposals...</span>
+          <span className="sr-only">{t('roadmap.detail.loadingMergesSr')}</span>
           {[0, 1].map((idx) => (
             <div
               key={idx}
@@ -2127,7 +2194,7 @@ export function RoadmapDetailView({
         </Alert>
       ) : activeMerges.items.length === 0 ? (
         <div className="rounded-xl border border-border-default bg-surface-raised p-6 text-body-sm text-text-secondary">
-          No merge proposals yet for this roadmap.
+          {t('roadmap.detail.emptyMerges')}
         </div>
       ) : (
         <div className="flex flex-col gap-3">
@@ -2145,10 +2212,10 @@ export function RoadmapDetailView({
               const isLoadingItem =
                 loadingMergeId === mergeItem.id && !loadedDetail;
               const triggerLabel = isOpen
-                ? 'Hide Changes'
+                ? t('roadmap.detail.hideChanges')
                 : mergeItem.status === 'proposed'
-                  ? 'Review Changes'
-                  : 'View Changes';
+                  ? t('roadmap.detail.reviewChanges')
+                  : t('roadmap.detail.viewChanges');
 
               return (
                 <li key={mergeItem.id} data-merge-status={mergeItem.status}>
@@ -2173,8 +2240,9 @@ export function RoadmapDetailView({
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="inline-flex items-center justify-center rounded-full border border-border-default bg-surface-subtle px-2.5 py-0.5 text-2xs font-semibold leading-none text-text-primary">
-                            {MERGE_ORIGIN_LABELS[mergeItem.origin] ??
-                              mergeItem.origin}
+                            {MERGE_ORIGIN_LABEL_KEYS[mergeItem.origin]
+                              ? t(MERGE_ORIGIN_LABEL_KEYS[mergeItem.origin])
+                              : mergeItem.origin}
                           </span>
                           <span
                             className={cn(
@@ -2184,22 +2252,32 @@ export function RoadmapDetailView({
                           >
                             <MergeStatusIcon status={mergeItem.status} />
                             <span>
-                              {MERGE_STATUS_LABELS[mergeItem.status] ??
-                                mergeItem.status}
+                              {MERGE_STATUS_LABEL_KEYS[mergeItem.status]
+                                ? t(MERGE_STATUS_LABEL_KEYS[mergeItem.status])
+                                : mergeItem.status}
                             </span>
                           </span>
                           {mergeItem.target_level && (
                             <span className="inline-flex items-center justify-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-2xs font-medium leading-none text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-200">
-                              → {LEVEL_LABELS[mergeItem.target_level]}
+                              →{' '}
+                              {LEVEL_LABEL_KEYS[mergeItem.target_level]
+                                ? t(LEVEL_LABEL_KEYS[mergeItem.target_level])
+                                : mergeItem.target_level}
                             </span>
                           )}
                           {mergeItem.materially_large && (
                             <span className="inline-flex items-center justify-center rounded-full border border-feedback-warning-border bg-feedback-warning-background px-2 py-0.5 text-2xs font-medium leading-none text-feedback-warning-text">
-                              Large expansion
+                              {t('roadmap.detail.largeExpansionBadge')}
                             </span>
                           )}
                           <span className="inline-flex items-center justify-center rounded-full border border-border-subtle bg-surface-subtle px-2 py-0.5 text-2xs font-mono leading-none text-text-muted">
-                            Base v{mergeItem.base_version_no}
+                            {t('roadmap.common.baseVersionBadge', {
+                              version: formatNumber(
+                                mergeItem.base_version_no,
+                                locale,
+                                { useGrouping: false },
+                              ),
+                            })}
                           </span>
                         </div>
                         {mergeItem.reason && (
@@ -2220,7 +2298,7 @@ export function RoadmapDetailView({
                         className="space-y-3 py-1"
                       >
                         <p className="text-caption font-medium text-text-secondary">
-                          Loading merge diff preview...
+                          {t('roadmap.detail.loadingMergeDiff')}
                         </p>
                         <div className="space-y-2.5" aria-hidden="true">
                           <div className="h-16 rounded-lg bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
@@ -2243,7 +2321,7 @@ export function RoadmapDetailView({
                             size="sm"
                             onClick={() => void fetchMergeDetail(mergeItem.id)}
                           >
-                            Try Again
+                            {t('roadmap.common.tryAgain')}
                           </Button>
                         </div>
                       </div>
@@ -2303,11 +2381,11 @@ export function RoadmapDetailView({
                 variant="secondary"
                 size="sm"
                 loading={loadingMoreMerges}
-                loadingText="Loading more..."
+                loadingText={t('roadmap.common.loadingMore')}
                 disabled={loadingMoreMerges}
                 onClick={() => void handleLoadMoreMerges()}
               >
-                Load more proposals
+                {t('roadmap.detail.loadMoreMerges')}
               </Button>
             </div>
           )}
@@ -2326,10 +2404,14 @@ export function RoadmapDetailView({
           id="detail-versions-tab-heading"
           className="text-heading-md font-semibold text-text-primary"
         >
-          Immutable Version History
+          {t('roadmap.detail.versionHistoryTabHeading')}
         </h2>
         <span className="text-caption text-text-muted">
-          Current active: v{currentRoadmap.version_no}
+          {t('roadmap.detail.currentActiveVersion', {
+            version: formatNumber(currentRoadmap.version_no, locale, {
+              useGrouping: false,
+            }),
+          })}
         </span>
       </div>
 
@@ -2351,7 +2433,9 @@ export function RoadmapDetailView({
 
       {activeVersions === null ? (
         <div role="status" aria-busy="true" className="space-y-3">
-          <span className="sr-only">Loading version history...</span>
+          <span className="sr-only">
+            {t('roadmap.detail.loadingVersionsSr')}
+          </span>
           {[0, 1, 2].map((idx) => (
             <div
               key={idx}
@@ -2373,7 +2457,7 @@ export function RoadmapDetailView({
         </Alert>
       ) : activeVersions.items.length === 0 ? (
         <p className="text-body-sm text-text-secondary">
-          No versions found for this roadmap.
+          {t('roadmap.detail.emptyVersions')}
         </p>
       ) : (
         <>
@@ -2404,29 +2488,38 @@ export function RoadmapDetailView({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-label font-semibold text-text-primary">
-                        Version v{version.version_no}
+                        {t('roadmap.detail.versionItemTitle', {
+                          version: formatNumber(version.version_no, locale, {
+                            useGrouping: false,
+                          }),
+                        })}
                       </span>
                       <div className="inline-flex flex-wrap items-center gap-1.5">
                         <VersionStateBadge state={version.state} />
                         {isCurrentVersion && (
                           <span className="inline-flex items-center justify-center rounded-full border border-feedback-success-border bg-feedback-success-background px-2 py-1 text-2xs font-semibold leading-none text-feedback-success-text">
-                            Current
+                            {t('roadmap.detail.currentBadge')}
                           </span>
                         )}
                         {version.stale && (
                           <span className="inline-flex items-center justify-center rounded-full border border-feedback-warning-border bg-feedback-warning-background px-2 py-1 text-2xs font-medium leading-none text-feedback-warning-text">
-                            Stale
+                            {t('roadmap.detail.staleBadge')}
                           </span>
                         )}
                       </div>
                     </div>
                     <p className="text-caption text-text-muted">
-                      {ORIGIN_LABELS[version.created_by] ?? version.created_by}{' '}
-                      · {LEVEL_LABELS[version.target_level] ?? version.target_level}
+                      {ORIGIN_LABEL_KEYS[version.created_by]
+                        ? t(ORIGIN_LABEL_KEYS[version.created_by])
+                        : version.created_by}{' '}
+                      ·{' '}
+                      {LEVEL_LABEL_KEYS[version.target_level]
+                        ? t(LEVEL_LABEL_KEYS[version.target_level])
+                        : version.target_level}
                     </p>
                     {loadingSnapshotVersion === version.version_no && (
                       <span className="text-caption text-text-brand">
-                        Loading snapshot...
+                        {t('roadmap.detail.loadingSnapshot')}
                       </span>
                     )}
                   </button>
@@ -2444,7 +2537,7 @@ export function RoadmapDetailView({
                 disabled={loadingMoreVersions || refreshingVersions}
                 onClick={() => void handleLoadMoreVersions()}
               >
-                Load older versions
+                {t('roadmap.detail.loadOlderVersions')}
               </Button>
             </div>
           )}
@@ -2456,7 +2549,7 @@ export function RoadmapDetailView({
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-4 pb-6 pt-2 sm:px-6 lg:px-8 lg:pb-8 lg:pt-3">
       <header className="sticky top-16 z-20 -mx-4 border-b border-slate-200/80 bg-slate-50/95 px-4 py-3 backdrop-blur-sm sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8 dark:border-slate-800 dark:bg-slate-950/95">
-        <nav aria-label="Breadcrumb" className="mb-2">
+        <nav aria-label={t('roadmap.common.breadcrumbAria')} className="mb-2">
           <ol className="flex flex-wrap items-center gap-1.5 text-sm leading-none">
             <li className="inline-flex items-center gap-1.5 leading-none">
               <Link
@@ -2464,7 +2557,7 @@ export function RoadmapDetailView({
                 className="inline-flex items-center gap-1.5 leading-none font-medium text-teal-700 transition-colors hover:text-teal-800 hover:underline dark:text-teal-400 dark:hover:text-teal-300"
               >
                 <ArrowLeftIcon className="h-3.5 w-3.5 shrink-0" />
-                <span>Roadmaps</span>
+                <span>{t('roadmap.common.roadmapsBreadcrumb')}</span>
               </Link>
             </li>
             <li
@@ -2505,7 +2598,7 @@ export function RoadmapDetailView({
                 {currentRoadmap.status === 'archived' && (
                   <ArchiveIcon className="block h-3.5 w-3.5 shrink-0" />
                 )}
-                <span>{STATUS_LABELS[currentRoadmap.status]}</span>
+                <span>{t(STATUS_LABEL_KEYS[currentRoadmap.status])}</span>
               </span>
 
               {currentRoadmap.is_focus && !isViewingHistorical && (
@@ -2514,7 +2607,7 @@ export function RoadmapDetailView({
                     className="block h-3.5 w-3.5 shrink-0 text-feedback-success-icon"
                     aria-hidden="true"
                   />
-                  <span>Focused Roadmap</span>
+                  <span>{t('roadmap.common.focusedRoadmap')}</span>
                 </span>
               )}
 
@@ -2526,17 +2619,22 @@ export function RoadmapDetailView({
                       className="block h-3.5 w-3.5 shrink-0"
                       aria-hidden="true"
                     />
-                    <span>Non-Focus</span>
+                    <span>{t('roadmap.detail.nonFocusBadge')}</span>
                   </span>
                 )}
 
               <span className="inline-flex items-center justify-center rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption font-medium leading-none text-text-secondary">
-                {LEVEL_LABELS[displayedRoadmap.target_level] ??
-                  displayedRoadmap.target_level}
+                {LEVEL_LABEL_KEYS[displayedRoadmap.target_level]
+                  ? t(LEVEL_LABEL_KEYS[displayedRoadmap.target_level])
+                  : displayedRoadmap.target_level}
               </span>
 
               <span className="inline-flex items-center justify-center rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption font-mono leading-none text-text-secondary">
-                v{displayedRoadmap.version_no}
+                {t('roadmap.common.versionShort', {
+                  version: formatNumber(displayedRoadmap.version_no, locale, {
+                    useGrouping: false,
+                  }),
+                })}
               </span>
             </div>
           </div>
@@ -2561,7 +2659,7 @@ export function RoadmapDetailView({
                     className="block h-4 w-4 shrink-0"
                     aria-hidden="true"
                   />
-                  <span>Daily Plan</span>
+                  <span>{t('roadmap.detail.dailyPlanLink')}</span>
                 </Link>
 
                 <Button
@@ -2576,7 +2674,7 @@ export function RoadmapDetailView({
                   className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-slate-200 bg-white px-3.5 py-2 text-sm font-medium leading-none whitespace-nowrap text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <SparkleEditIcon className="block h-4 w-4 shrink-0" />
-                  <span>Request Change</span>
+                  <span>{t('roadmap.common.requestChange')}</span>
                 </Button>
 
                 <Button
@@ -2591,7 +2689,7 @@ export function RoadmapDetailView({
                   className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-slate-200 bg-white px-3.5 py-2 text-sm font-medium leading-none whitespace-nowrap text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <LevelUpIcon className="block h-4 w-4 shrink-0" />
-                  <span>Change Career Level</span>
+                  <span>{t('roadmap.common.changeCareerLevel')}</span>
                 </Button>
               </>
             )}
@@ -2607,7 +2705,7 @@ export function RoadmapDetailView({
                 className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-slate-200 bg-white px-3.5 py-2 text-sm font-medium leading-none whitespace-nowrap text-slate-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-rose-800 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
               >
                 <ArchiveIcon className="block h-4 w-4 shrink-0" />
-                <span>Archive Roadmap</span>
+                <span>{t('roadmap.common.archiveRoadmap')}</span>
               </Button>
             )}
 
@@ -2620,7 +2718,7 @@ export function RoadmapDetailView({
               className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-slate-200 bg-white px-3.5 py-2 text-sm font-medium leading-none whitespace-nowrap text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <ClockIcon className="block h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Version History</span>
+              <span>{t('roadmap.detail.versionHistory')}</span>
             </Button>
 
             {currentRoadmap.status === 'locked' && !currentRoadmap.is_focus && (
@@ -2629,7 +2727,7 @@ export function RoadmapDetailView({
                 variant="primary"
                 size="sm"
                 loading={switchingFocus}
-                loadingText="Switching focus..."
+                loadingText={t('roadmap.detail.switchingFocus')}
                 disabled={switchingFocus || archiving || undoing}
                 onClick={() => void handleFocusSwitch()}
                 className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium leading-none whitespace-nowrap"
@@ -2638,7 +2736,7 @@ export function RoadmapDetailView({
                   className="block h-4 w-4 shrink-0"
                   aria-hidden="true"
                 />
-                <span>Set as Focus Roadmap</span>
+                <span>{t('roadmap.detail.setAsFocusRoadmap')}</span>
               </Button>
             )}
 
@@ -2647,7 +2745,7 @@ export function RoadmapDetailView({
                 href={`/roadmaps/${encodeURIComponent(roadmapId)}/draft`}
                 className={primaryLinkClass}
               >
-                <span>Open Draft Review</span>
+                <span>{t('roadmap.detail.openDraftReview')}</span>
                 <ArrowRightIcon className="block h-4 w-4 shrink-0" />
               </Link>
             )}
@@ -2658,7 +2756,7 @@ export function RoadmapDetailView({
                 className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/70 px-3.5 py-2 text-sm font-medium leading-none whitespace-nowrap text-teal-800 transition-colors hover:bg-teal-100/80 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-200 dark:hover:bg-teal-950/80"
               >
                 <MessageSquareIcon className="block h-4 w-4 shrink-0" />
-                <span>Ask Mentor</span>
+                <span>{t('roadmap.detail.askMentor')}</span>
               </Link>
             )}
           </div>
@@ -2667,9 +2765,7 @@ export function RoadmapDetailView({
 
       {currentRoadmap.status === 'locked' && !roadmapGeneratorEnabled && (
         <Alert variant="info" role="status">
-          Roadmap generation is currently disabled for your account. You can
-          continue viewing your locked roadmap, reviewing or rejecting merge
-          proposals, undoing an eligible merge, and browsing Version History.
+          {t('roadmap.detail.lockedGeneratorDisabled')}
         </Alert>
       )}
 
@@ -2679,10 +2775,11 @@ export function RoadmapDetailView({
           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-feedback-warning-border bg-feedback-warning-background/70 px-4 py-3 text-body-sm text-feedback-warning-text"
         >
           <div className="min-w-0 flex-1">
-            <p className="font-semibold">Undo available for last merge</p>
+            <p className="font-semibold">
+              {t('roadmap.detail.undoBannerTitle')}
+            </p>
             <p className="mt-0.5 text-caption">
-              You can restore your previous locked roadmap and future incomplete
-              Daily Plan until you start a quiz on a post-merge study day.
+              {t('roadmap.detail.undoBannerMessage')}
             </p>
           </div>
           <Button
@@ -2690,13 +2787,13 @@ export function RoadmapDetailView({
             variant="secondary"
             size="sm"
             loading={undoing}
-            loadingText="Undoing..."
+            loadingText={t('roadmap.detail.undoing')}
             disabled={undoing || archiving || switchingFocus}
             onClick={() => setUndoModalVersionNo(currentRoadmap.version_no)}
             className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 leading-none whitespace-nowrap"
           >
             <UndoIcon className="block h-4 w-4 shrink-0" />
-            <span>Undo Last Merge</span>
+            <span>{t('roadmap.detail.undoLastMerge')}</span>
           </Button>
         </div>
       )}
@@ -2707,9 +2804,7 @@ export function RoadmapDetailView({
           className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300"
         >
           <ArchiveIcon className="block h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
-          <span>
-            This roadmap is archived and read-only. Your learning progress and skill evidence remain preserved.
-          </span>
+          <span>{t('roadmap.detail.archivedBanner')}</span>
         </div>
       )}
 
@@ -2717,13 +2812,24 @@ export function RoadmapDetailView({
         <Alert
           variant="info"
           role="status"
-          title={`Viewing Version v${historicalSnapshot.version_no} (Read-Only)`}
+          title={t('roadmap.detail.historicalBannerTitle', {
+            version: formatNumber(historicalSnapshot.version_no, locale, {
+              useGrouping: false,
+            }),
+          })}
           action={{
-            label: 'Return to Current',
+            label: t('roadmap.detail.returnToCurrent'),
             onClick: () => setHistoricalSnapshot(null),
           }}
         >
-          You are inspecting immutable snapshot v{historicalSnapshot.version_no}. Switch back to see the active current version (v{currentRoadmap.version_no}).
+          {t('roadmap.detail.historicalBannerBody', {
+            version: formatNumber(historicalSnapshot.version_no, locale, {
+              useGrouping: false,
+            }),
+            currentVersion: formatNumber(currentRoadmap.version_no, locale, {
+              useGrouping: false,
+            }),
+          })}
         </Alert>
       )}
 
@@ -2761,7 +2867,11 @@ export function RoadmapDetailView({
       )}
 
       {uniqueWarnings.length > 0 && (
-        <Alert variant="warning" role="status" title="Roadmap notes">
+        <Alert
+          variant="warning"
+          role="status"
+          title={t('roadmap.detail.roadmapNotesTitle')}
+        >
           <ul className="list-disc space-y-1 pl-4">
             {uniqueWarnings.map((warning) => (
               <li key={warning} dir="auto">
@@ -2774,20 +2884,24 @@ export function RoadmapDetailView({
 
       <div className="flex flex-col gap-4">
         <SegmentedTabs
-          label="Roadmap Sections"
-          ariaLabel="Roadmap detail views"
+          label={t('roadmap.detail.tabsLabel')}
+          ariaLabel={t('roadmap.detail.tabsAria')}
           idPrefix={detailTabListId}
           panelId={`${detailTabListId}-panel`}
           activeId={activeTab}
           onChange={(id) => setActiveTab(id as RoadmapDetailTab)}
           items={[
-            { id: 'active', label: 'Active Roadmap' },
-            { id: 'outline', label: 'Level Outline' },
+            { id: 'active', label: t('roadmap.detail.tabActive') },
+            { id: 'outline', label: t('roadmap.detail.tabOutline') },
             {
               id: 'merges',
-              label: hasOpenMerge ? 'Merge Proposals (1)' : 'Merge Proposals',
+              label: hasOpenMerge
+                ? t('roadmap.detail.tabMergesWithCount', {
+                    count: formatNumber(1, locale),
+                  })
+                : t('roadmap.detail.tabMerges'),
             },
-            { id: 'versions', label: 'Version History' },
+            { id: 'versions', label: t('roadmap.detail.versionHistory') },
           ]}
         />
 
@@ -2840,11 +2954,11 @@ export function RoadmapDetailView({
         >
           <div className="flex items-center justify-between border-b border-border-default px-5 py-4">
             <h2 id={drawerTitleId} className="text-heading-sm font-semibold">
-              Version History
+              {t('roadmap.detail.versionHistory')}
             </h2>
             <button
               type="button"
-              aria-label="Close version history"
+              aria-label={t('roadmap.detail.closeVersionHistoryAria')}
               onClick={closeDrawer}
               className="inline-flex h-9 w-9 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-subtle hover:text-text-primary"
             >
@@ -2876,7 +2990,9 @@ export function RoadmapDetailView({
                   aria-live="polite"
                   className="space-y-3"
                 >
-                  <span className="sr-only">Loading version history...</span>
+                  <span className="sr-only">
+                    {t('roadmap.detail.loadingVersionsSr')}
+                  </span>
                   {[0, 1, 2].map((idx) => (
                     <div
                       key={idx}
@@ -2899,7 +3015,7 @@ export function RoadmapDetailView({
               </Alert>
             ) : activeVersions.items.length === 0 ? (
               <p className="text-body-sm text-text-secondary">
-                No versions found for this roadmap.
+                {t('roadmap.detail.emptyVersions')}
               </p>
             ) : (
               <>
@@ -2926,29 +3042,40 @@ export function RoadmapDetailView({
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-label font-semibold text-text-primary">
-                              Version v{version.version_no}
+                              {t('roadmap.detail.versionItemTitle', {
+                                version: formatNumber(
+                                  version.version_no,
+                                  locale,
+                                  { useGrouping: false },
+                                ),
+                              })}
                             </span>
                             <div className="inline-flex flex-wrap items-center gap-1.5">
                               <VersionStateBadge state={version.state} />
                               {isCurrentVersion && (
                                 <span className="inline-flex items-center justify-center rounded-full border border-feedback-success-border bg-feedback-success-background px-2 py-1 text-2xs font-semibold leading-none text-feedback-success-text">
-                                  Current
+                                  {t('roadmap.detail.currentBadge')}
                                 </span>
                               )}
                               {version.stale && (
                                 <span className="inline-flex items-center justify-center rounded-full border border-feedback-warning-border bg-feedback-warning-background px-2 py-1 text-2xs font-medium leading-none text-feedback-warning-text">
-                                  Stale
+                                  {t('roadmap.detail.staleBadge')}
                                 </span>
                               )}
                             </div>
                           </div>
                           <p className="text-caption text-text-muted">
-                            {ORIGIN_LABELS[version.created_by] ?? version.created_by} ·{' '}
-                            {LEVEL_LABELS[version.target_level] ?? version.target_level}
+                            {ORIGIN_LABEL_KEYS[version.created_by]
+                              ? t(ORIGIN_LABEL_KEYS[version.created_by])
+                              : version.created_by}{' '}
+                            ·{' '}
+                            {LEVEL_LABEL_KEYS[version.target_level]
+                              ? t(LEVEL_LABEL_KEYS[version.target_level])
+                              : version.target_level}
                           </p>
                           {loadingSnapshotVersion === version.version_no && (
                             <span className="text-caption text-text-brand">
-                              Loading snapshot...
+                              {t('roadmap.detail.loadingSnapshot')}
                             </span>
                           )}
                         </button>
@@ -2966,7 +3093,7 @@ export function RoadmapDetailView({
                     disabled={loadingMoreVersions || refreshingVersions}
                     onClick={() => void handleLoadMoreVersions()}
                   >
-                    Load older versions
+                    {t('roadmap.detail.loadOlderVersions')}
                   </Button>
                 )}
               </>
@@ -2991,13 +3118,15 @@ export function RoadmapDetailView({
         open={archiveModalOpen}
         onClose={() => setArchiveModalOpen(false)}
         variant="confirm"
-        title={`Archive "${currentRoadmap.role_name}"?`}
+        title={t('roadmap.common.archiveModalTitle', {
+          roleName: currentRoadmap.role_name,
+        })}
         description={
           currentRoadmap.status === 'locked'
-            ? 'Archiving this roadmap also discontinues its linked career goal. For topic updates or Career Level changes on the same goal, use Request Change or Change Career Level (Merge) instead of archiving. Archiving preserves all learning progress, shared skill evidence, and daily plans. If this is your Focus Roadmap, focus will automatically reassign to another active locked roadmap if available.'
-            : 'Archiving this draft roadmap also discontinues its linked career goal. Archiving preserves all learning progress, shared skill evidence, and daily plans.'
+            ? t('roadmap.detail.archiveLockedDescription')
+            : t('roadmap.common.archiveDraftDescription')
         }
-        confirmLabel="Archive Roadmap"
+        confirmLabel={t('roadmap.common.archiveRoadmap')}
         loading={archiving}
         onConfirm={() => void handleConfirmArchive()}
       />
@@ -3006,9 +3135,9 @@ export function RoadmapDetailView({
         open={undoModalOpen}
         onClose={() => setUndoModalVersionNo(null)}
         variant="confirm"
-        title="Undo last accepted merge?"
-        description="This restores your immediately previous locked roadmap version and future incomplete Daily Plan days. Completed learning days and evidence are never rewritten. Once you start a quiz on a post-merge study day, undo closes permanently."
-        confirmLabel="Confirm Undo"
+        title={t('roadmap.detail.undoModalTitle')}
+        description={t('roadmap.detail.undoModalDescription')}
+        confirmLabel={t('roadmap.detail.confirmUndo')}
         loading={undoing}
         onConfirm={() => void handleConfirmUndo()}
       />

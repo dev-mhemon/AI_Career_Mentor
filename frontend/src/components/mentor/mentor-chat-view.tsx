@@ -21,6 +21,7 @@ import {
   type ServerTimeAnchor,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { trackEvent } from '@/lib/telemetry/telemetry';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -134,8 +135,16 @@ type ConversationGroup = {
   items: ConversationDTO[];
 };
 
+type ConversationGroupLabels = {
+  focusRoadmap: string;
+  topicChatFallback: string;
+  topicChatsGroup: string;
+  general: string;
+};
+
 function groupConversationsByContext(
   conversations: readonly ConversationDTO[],
+  labels: ConversationGroupLabels,
 ): ConversationGroup[] {
   const focusItems: ConversationDTO[] = [];
   const topicItems: ConversationDTO[] = [];
@@ -155,7 +164,7 @@ function groupConversationsByContext(
   if (focusItems.length > 0) {
     groups.push({
       key: 'focus_roadmap',
-      label: 'Focus Roadmap',
+      label: labels.focusRoadmap,
       items: focusItems,
     });
   }
@@ -172,7 +181,7 @@ function groupConversationsByContext(
         existing.items.push(conv);
       } else {
         topicBuckets.set(bucketKey, {
-          label: conv.title?.trim() || 'Topic Chat',
+          label: conv.title?.trim() || labels.topicChatFallback,
           items: [conv],
         });
       }
@@ -181,7 +190,7 @@ function groupConversationsByContext(
     if (topicBuckets.size <= 1) {
       groups.push({
         key: 'topic',
-        label: 'Topic Chats',
+        label: labels.topicChatsGroup,
         items: topicItems,
       });
     } else {
@@ -198,19 +207,13 @@ function groupConversationsByContext(
   if (generalItems.length > 0) {
     groups.push({
       key: 'general',
-      label: 'General',
+      label: labels.general,
       items: generalItems,
     });
   }
 
   return groups;
 }
-
-const CONTEXT_LABELS: Record<MentorContextType, string> = {
-  focus_roadmap: 'Focus Roadmap',
-  topic: 'Topic',
-  general: 'General',
-};
 
 const CONTEXT_BADGE_CLASSES: Record<MentorContextType, string> = {
   focus_roadmap:
@@ -244,10 +247,6 @@ function toChatItem(msg: MessageDTO): ChatMessageItem {
     created_at: msg.created_at,
     deliveryState: 'sent',
   };
-}
-
-function formatCount(value: number): string {
-  return value.toLocaleString('en-US');
 }
 
 function extractTokenSubject(token: string): string | null {
@@ -416,6 +415,15 @@ export function MentorChatView({
   initialContext,
   initialTopicId,
 }: MentorChatViewProps) {
+  const { locale, t } = useI18n();
+  const contextLabels = useMemo<Record<MentorContextType, string>>(
+    () => ({
+      focus_roadmap: t('mentor.chat.context.focusRoadmap'),
+      topic: t('mentor.chat.context.topic'),
+      general: t('mentor.chat.context.general'),
+    }),
+    [t],
+  );
   const sessionScopeKey = useMemo(
     () => extractTokenSubject(accessToken) ?? accessToken,
     [accessToken],
@@ -968,8 +976,7 @@ export function MentorChatView({
           ...item,
           deliveryState: 'failed_retryable' as const,
           errorMessage:
-            item.errorMessage ??
-            'Your session refreshed while sending. Tap Retry to safely complete this message.',
+            item.errorMessage ?? t('mentor.chat.sessionRefreshedError'),
         };
       }
       return item;
@@ -1008,6 +1015,7 @@ export function MentorChatView({
     nowMs,
     monotonicNowMs,
     serverTimeAnchor,
+    t,
   ]);
 
   const newestMessage =
@@ -1525,14 +1533,16 @@ export function MentorChatView({
     if (trimmed.length === 0) {
       setComposerErrorByScope((prev) => ({
         ...prev,
-        [scopeConvKey]: 'Write a question before sending.',
+        [scopeConvKey]: t('mentor.chat.composerEmptyError'),
       }));
       return;
     }
     if (Array.from(trimmed).length > MAX_MESSAGE_CHARS) {
       setComposerErrorByScope((prev) => ({
         ...prev,
-        [scopeConvKey]: `Messages must be ${formatCount(MAX_MESSAGE_CHARS)} characters or fewer.`,
+        [scopeConvKey]: t('mentor.chat.composerOverLimitError', {
+          max: formatNumber(MAX_MESSAGE_CHARS, locale),
+        }),
       }));
       return;
     }
@@ -1564,7 +1574,9 @@ export function MentorChatView({
     aiMentorEnabled,
     dispatchMessageTurn,
     isSending,
+    locale,
     setScopedDraft,
+    t,
   ]);
 
   const handleRetryFailedMessage = useCallback(
@@ -1640,8 +1652,14 @@ export function MentorChatView({
   }, []);
 
   const conversationGroups = useMemo(
-    () => groupConversationsByContext(conversations),
-    [conversations],
+    () =>
+      groupConversationsByContext(conversations, {
+        focusRoadmap: t('mentor.chat.context.focusRoadmap'),
+        topicChatFallback: t('mentor.chat.context.topicChatFallback'),
+        topicChatsGroup: t('mentor.chat.context.topicChatsGroup'),
+        general: t('mentor.chat.context.general'),
+      }),
+    [conversations, t],
   );
 
   const trimmedCharCount = Array.from(composerText.trim()).length;
@@ -1660,7 +1678,7 @@ export function MentorChatView({
           <Alert
             variant="info"
             role="status"
-            title="No Focus Roadmap selected"
+            title={t('mentor.chat.noFocusRoadmapTitle')}
           >
             <div className="flex flex-col gap-2">
               <p>{createError.message}</p>
@@ -1671,7 +1689,7 @@ export function MentorChatView({
                 >
                   <CompassIcon className="block h-3.5 w-3.5 shrink-0 -translate-y-[0.5px]" />
                   <span className="translate-y-[0.5px] leading-tight">
-                    Open Roadmaps
+                    {t('mentor.chat.openRoadmaps')}
                   </span>
                 </Link>
                 <button
@@ -1681,7 +1699,7 @@ export function MentorChatView({
                   className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold leading-tight text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                 >
                   <span className="translate-y-[0.5px] leading-tight">
-                    Start General Chat
+                    {t('mentor.chat.startGeneralChat')}
                   </span>
                 </button>
               </div>
@@ -1701,7 +1719,7 @@ export function MentorChatView({
       <div className="shrink-0 border-b border-slate-100 p-4 dark:border-slate-800">
         <div className="flex flex-col gap-2">
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            New Conversation
+            {t('mentor.chat.newConversationHeading')}
           </p>
           <div className="flex flex-col gap-2">
             {initialTopicId && (
@@ -1712,7 +1730,7 @@ export function MentorChatView({
                 fullWidth
                 disabled={!aiMentorEnabled || creatingContext !== null}
                 loading={creatingContext === 'topic'}
-                loadingText="Starting topic chat..."
+                loadingText={t('mentor.chat.startingTopicChat')}
                 onClick={() =>
                   void handleCreateConversation('topic', initialTopicId)
                 }
@@ -1720,7 +1738,7 @@ export function MentorChatView({
               >
                 <SparklesIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />
                 <span className="translate-y-[0.5px] leading-tight">
-                  Start Current Topic Chat
+                  {t('mentor.chat.startTopicChat')}
                 </span>
               </Button>
             )}
@@ -1736,13 +1754,13 @@ export function MentorChatView({
               fullWidth
               disabled={!aiMentorEnabled || creatingContext !== null}
               loading={creatingContext === 'focus_roadmap'}
-              loadingText="Starting..."
+              loadingText={t('mentor.chat.starting')}
               onClick={() => void handleCreateConversation('focus_roadmap')}
               className="flex h-11 min-h-11 w-full items-center justify-center gap-2 leading-tight"
             >
               <CompassIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />
               <span className="translate-y-[0.5px] leading-tight">
-                Focus Roadmap Chat
+                {t('mentor.chat.focusRoadmapChat')}
               </span>
             </Button>
 
@@ -1753,13 +1771,13 @@ export function MentorChatView({
               fullWidth
               disabled={!aiMentorEnabled || creatingContext !== null}
               loading={creatingContext === 'general'}
-              loadingText="Starting..."
+              loadingText={t('mentor.chat.starting')}
               onClick={() => void handleCreateConversation('general')}
               className="flex h-11 min-h-11 w-full items-center justify-center gap-2 leading-tight"
             >
               <PlusIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />
               <span className="translate-y-[0.5px] leading-tight">
-                General Career Chat
+                {t('mentor.chat.generalCareerChat')}
               </span>
             </Button>
           </div>
@@ -1770,13 +1788,13 @@ export function MentorChatView({
 
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain p-4">
         <p className="shrink-0 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-          Conversations
+          {t('mentor.chat.conversationsHeading')}
         </p>
 
         {loadingConversations && conversations.length === 0 && (
           <div
             aria-busy="true"
-            aria-label="Loading conversations"
+            aria-label={t('mentor.chat.loadingConversationsAria')}
             className="flex flex-col gap-2"
           >
             <div className="h-10 rounded-lg bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
@@ -1796,11 +1814,13 @@ export function MentorChatView({
               type="button"
               variant="secondary"
               size="sm"
-              onClick={() => setConvReloadTick((t) => t + 1)}
+              onClick={() => setConvReloadTick((tick) => tick + 1)}
               className="inline-flex h-11 min-h-11 items-center justify-center gap-1.5 leading-tight"
             >
               <RefreshCwIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />
-              <span className="translate-y-[0.5px] leading-tight">Retry</span>
+              <span className="translate-y-[0.5px] leading-tight">
+                {t('mentor.chat.retry')}
+              </span>
             </Button>
           </div>
         )}
@@ -1809,15 +1829,14 @@ export function MentorChatView({
           !conversationsError &&
           conversations.length === 0 && (
             <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-center text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
-              No conversations yet. Start a Focus Roadmap or General chat above
-              to ask questions in Bangla, English, or Mixed language.
+              {t('mentor.chat.emptyConversations')}
             </div>
           )}
 
         {conversationGroups.length > 0 && (
           <div
             role="region"
-            aria-label="Mentor conversations"
+            aria-label={t('mentor.chat.conversationsRegionAria')}
             className="flex flex-col gap-2"
           >
             {conversationGroups.map((group) => {
@@ -1889,7 +1908,7 @@ export function MentorChatView({
                                   dir="auto"
                                 >
                                   {conv.title ||
-                                    CONTEXT_LABELS[conv.context_type]}
+                                    contextLabels[conv.context_type]}
                                 </span>
                               </button>
                             </li>
@@ -1912,11 +1931,13 @@ export function MentorChatView({
               size="sm"
               fullWidth
               loading={loadingMoreConvs}
-              loadingText="Loading..."
+              loadingText={t('mentor.chat.loading')}
               onClick={() => void handleLoadMoreConversations()}
               className="flex h-11 min-h-11 w-full items-center justify-center gap-2 leading-tight"
             >
-              <span className="translate-y-[0.5px] leading-tight">Load more</span>
+              <span className="translate-y-[0.5px] leading-tight">
+                {t('mentor.chat.loadMore')}
+              </span>
             </Button>
             {activeLoadMoreConvsError && (
               <p
@@ -1944,19 +1965,21 @@ export function MentorChatView({
     <button
       ref={mobileTriggerRef}
       type="button"
-      aria-label="Open conversations drawer"
+      aria-label={t('mentor.chat.openDrawerAria')}
       aria-expanded={mobileDrawerOpen}
       onClick={() => setMobileDrawerOpen((open) => !open)}
       className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium leading-tight text-slate-700 hover:bg-slate-50 lg:hidden dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
     >
       <MenuIcon className="block h-4 w-4 shrink-0" />
-      <span className="leading-snug">Conversations</span>
+      <span className="leading-snug">
+        {t('mentor.chat.conversationsHeading')}
+      </span>
     </button>
   );
 
   return (
     <main className="mx-auto flex h-[calc(100dvh-4rem)] min-h-[520px] w-full max-w-7xl flex-col gap-3 overflow-hidden px-4 py-4 sm:px-6 lg:px-6 lg:py-5">
-      <h1 className="sr-only">AI Career Mentor</h1>
+      <h1 className="sr-only">{t('mentor.chat.srTitle')}</h1>
 
       {!aiMentorEnabled && (
         <div
@@ -1967,11 +1990,9 @@ export function MentorChatView({
           <Alert
             variant="info"
             role="status"
-            title="AI Mentor is currently disabled"
+            title={t('mentor.chat.disabledBannerTitle')}
           >
-            Sending new messages and starting new conversations are temporarily
-            turned off for your account. Your existing conversations and 90-day
-            chat history remain readable.
+            {t('mentor.chat.disabledBannerBody')}
           </Alert>
         </div>
       )}
@@ -1987,18 +2008,20 @@ export function MentorChatView({
             ref={mobileDrawerRef}
             role="dialog"
             aria-modal="true"
-            aria-label="Conversations"
+            aria-label={t('mentor.chat.drawerAria')}
             className="relative z-10 flex h-full w-80 max-w-[85vw] flex-col overflow-hidden border-r border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900"
           >
             <div className="flex shrink-0 items-center justify-between border-b border-slate-200/80 px-4 py-3 dark:border-slate-800">
               <span className="inline-flex items-center justify-center gap-1.5 text-sm font-semibold leading-tight text-slate-900 dark:text-slate-100">
                 <MessageSquareIcon className="block h-4 w-4 shrink-0 text-teal-600" />
-                <span className="leading-snug">Mentor Conversations</span>
+                <span className="leading-snug">
+                  {t('mentor.chat.drawerTitle')}
+                </span>
               </span>
               <button
                 ref={mobileCloseBtnRef}
                 type="button"
-                aria-label="Close conversations drawer"
+                aria-label={t('mentor.chat.closeDrawerAria')}
                 onClick={() => setMobileDrawerOpen(false)}
                 className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
               >
@@ -2018,14 +2041,14 @@ export function MentorChatView({
         className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-hidden lg:grid-cols-[280px_minmax(0,1fr)]"
       >
         <aside
-          aria-label="Mentor conversations sidebar"
+          aria-label={t('mentor.chat.sidebarAria')}
           className="hidden h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs lg:flex dark:border-slate-800 dark:bg-slate-900"
         >
           {conversationListContent}
         </aside>
 
         <section
-          aria-label="Mentor chat thread"
+          aria-label={t('mentor.chat.threadSectionAria')}
           className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs dark:border-slate-800 dark:bg-slate-900"
         >
           {activeConversation ? (
@@ -2038,7 +2061,7 @@ export function MentorChatView({
                     dir="auto"
                   >
                     {activeConversation.title ||
-                      CONTEXT_LABELS[activeConversation.context_type]}
+                      contextLabels[activeConversation.context_type]}
                   </h2>
                   <span
                     data-testid="active-context-pill"
@@ -2049,19 +2072,19 @@ export function MentorChatView({
                   >
                     <SparklesIcon className="block h-3.5 w-3.5 shrink-0 -translate-y-[0.5px]" />
                     <span className="translate-y-[0.5px] leading-tight">
-                      {CONTEXT_LABELS[activeConversation.context_type]}
+                      {contextLabels[activeConversation.context_type]}
                     </span>
                   </span>
                 </div>
                 <span className="text-2xs text-slate-500 dark:text-slate-400">
-                  Messages retained up to 90 days
+                  {t('mentor.chat.retentionNote')}
                 </span>
               </div>
 
               <div
                 ref={messagesScrollRef}
                 role="log"
-                aria-label="Mentor conversation"
+                aria-label={t('mentor.chat.conversationLogAria')}
                 data-testid="mentor-messages-scroll"
                 className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5"
               >
@@ -2074,13 +2097,13 @@ export function MentorChatView({
                           variant="secondary"
                           size="sm"
                           loading={activeLoadingOlder}
-                          loadingText="Loading older messages..."
+                          loadingText={t('mentor.chat.loadingOlderMessages')}
                           onClick={() => void handleLoadOlderHistory()}
                           className="inline-flex h-11 min-h-11 items-center justify-center gap-1.5 leading-tight"
                         >
                           <ClockIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />
                           <span className="translate-y-[0.5px] leading-tight">
-                            Load older messages
+                            {t('mentor.chat.loadOlderMessages')}
                           </span>
                         </Button>
                         {activeOlderError && (
@@ -2098,7 +2121,7 @@ export function MentorChatView({
                   {loadingHistory && (
                     <div
                       aria-busy="true"
-                      aria-label="Loading conversation history"
+                      aria-label={t('mentor.chat.loadingHistoryAria')}
                       className="flex flex-col gap-3"
                     >
                       <div className="h-16 w-2/3 rounded-2xl bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
@@ -2129,7 +2152,7 @@ export function MentorChatView({
                       >
                         <RefreshCwIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />
                         <span className="translate-y-[0.5px] leading-tight">
-                          Retry loading history
+                          {t('mentor.chat.retryLoadingHistory')}
                         </span>
                       </Button>
                     </div>
@@ -2143,11 +2166,10 @@ export function MentorChatView({
                           <MessageSquareIcon className="block h-6 w-6 shrink-0" />
                         </span>
                         <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          Ask your AI Career Mentor
+                          {t('mentor.chat.emptyThreadTitle')}
                         </p>
                         <p className="max-w-md text-xs text-slate-600 dark:text-slate-400">
-                          Ask questions about your roadmap, technical topics, or
-                          learning path in Bangla, English, or Mixed language.
+                          {t('mentor.chat.emptyThreadBody')}
                         </p>
                       </div>
                     )}
@@ -2185,7 +2207,7 @@ export function MentorChatView({
                   )}
                 >
                   <label htmlFor="mentor-message-input" className="sr-only">
-                    Message AI Career Mentor
+                    {t('mentor.chat.composerLabel')}
                   </label>
                   <textarea
                     id="mentor-message-input"
@@ -2209,8 +2231,8 @@ export function MentorChatView({
                     onKeyDown={handleComposerKeyDown}
                     placeholder={
                       aiMentorEnabled
-                        ? 'Ask about your roadmap or topic in Bangla, English, or Mixed...'
-                        : 'AI Mentor is read-only while disabled for your account.'
+                        ? t('mentor.chat.composerPlaceholder')
+                        : t('mentor.chat.composerDisabledPlaceholder')
                     }
                     aria-invalid={isOverLimit || Boolean(composerError)}
                     className="block min-h-[48px] w-full resize-none bg-transparent text-sm leading-5 text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-500 dark:text-slate-100"
@@ -2227,13 +2249,13 @@ export function MentorChatView({
                           'font-semibold text-rose-600 dark:text-rose-400',
                       )}
                     >
-                      {formatCount(trimmedCharCount)} /{' '}
-                      {formatCount(MAX_MESSAGE_CHARS)}
+                      {formatNumber(trimmedCharCount, locale)} /{' '}
+                      {formatNumber(MAX_MESSAGE_CHARS, locale)}
                     </span>
 
                     <button
                       type="button"
-                      aria-label="Send message"
+                      aria-label={t('mentor.chat.sendMessageAria')}
                       disabled={
                         composerDisabled ||
                         trimmedCharCount === 0 ||
@@ -2248,7 +2270,7 @@ export function MentorChatView({
                         <SendIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />
                       )}
                       <span className="hidden translate-y-[0.5px] leading-tight sm:inline">
-                        Send
+                        {t('mentor.chat.send')}
                       </span>
                     </button>
                   </div>
@@ -2260,13 +2282,13 @@ export function MentorChatView({
               <div className="flex shrink-0 items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-3 lg:hidden dark:border-slate-800 dark:bg-slate-900/80">
                 {mobileConversationsToggle}
                 <span className="text-2xs text-slate-500 dark:text-slate-400">
-                  Messages retained up to 90 days
+                  {t('mentor.chat.retentionNote')}
                 </span>
               </div>
               {loadingConversations && hasRequestedContext ? (
                 <div
                   aria-busy="true"
-                  aria-label="Loading contextual conversation"
+                  aria-label={t('mentor.chat.loadingContextualAria')}
                   className="flex flex-1 flex-col gap-3 p-6"
                 >
                   <div className="h-6 w-48 rounded-lg bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
@@ -2291,27 +2313,27 @@ export function MentorChatView({
                   <div className="space-y-1.5">
                     <h2 className="text-heading-md font-semibold text-slate-900 dark:text-slate-100">
                       {requestedContext === 'topic'
-                        ? 'Start a Topic Conversation'
+                        ? t('mentor.chat.startTopicHeading')
                         : requestedContext === 'focus_roadmap'
-                          ? 'Start a Focus Roadmap Conversation'
+                          ? t('mentor.chat.startFocusHeading')
                           : requestedContext === 'general'
-                            ? 'Start a General Career Conversation'
-                            : 'Start a Mentor Conversation'}
+                            ? t('mentor.chat.startGeneralHeading')
+                            : t('mentor.chat.startDefaultHeading')}
                     </h2>
                     <p className="max-w-md text-body-sm text-slate-600 dark:text-slate-400">
                       {requestedContext === 'topic'
                         ? conversationsNextCursor
-                          ? 'No matching chat for this topic was found in the currently loaded conversations. Load more conversations to keep searching, or start a topic-scoped conversation below.'
-                          : 'No existing chat was found for this topic yet. Start a topic-scoped conversation below, or select a saved thread from Conversations.'
+                          ? t('mentor.chat.startTopicDescMore')
+                          : t('mentor.chat.startTopicDescEmpty')
                         : requestedContext === 'focus_roadmap'
                           ? conversationsNextCursor
-                            ? 'No matching Focus Roadmap chat was found in the currently loaded conversations. Load more conversations to keep searching, or start one grounded in your active roadmap below.'
-                            : 'No existing chat was found for your Focus Roadmap yet. Start one grounded in your active roadmap below, or select another saved thread.'
+                            ? t('mentor.chat.startFocusDescMore')
+                            : t('mentor.chat.startFocusDescEmpty')
                           : requestedContext === 'general'
                             ? conversationsNextCursor
-                              ? 'No matching General Career chat was found in the currently loaded conversations. Load more conversations to keep searching, or start one below.'
-                              : 'No existing chat was found for General Career yet. Start one below, or pick an existing thread from Conversations.'
-                            : 'Get guidance grounded in your Focus Roadmap, current learning topic, or general technology career path.'}
+                              ? t('mentor.chat.startGeneralDescMore')
+                              : t('mentor.chat.startGeneralDescEmpty')
+                            : t('mentor.chat.startDefaultDesc')}
                     </p>
                   </div>
                   {hasRequestedContext && conversationsNextCursor && (
@@ -2321,13 +2343,13 @@ export function MentorChatView({
                         variant="secondary"
                         size="sm"
                         loading={loadingMoreConvs}
-                        loadingText="Loading more conversations..."
+                        loadingText={t('mentor.chat.loadingMoreConversations')}
                         onClick={() => void handleLoadMoreConversations()}
                         className="inline-flex h-11 min-h-11 items-center justify-center gap-1.5 leading-tight"
                       >
                         <RefreshCwIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />
                         <span className="translate-y-[0.5px] leading-tight">
-                          Load more conversations
+                          {t('mentor.chat.loadMoreConversations')}
                         </span>
                       </Button>
                       {activeLoadMoreConvsError && (
@@ -2367,7 +2389,7 @@ export function MentorChatView({
                         >
                           <SparklesIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />
                           <span className="translate-y-[0.5px] leading-tight">
-                            Ask About Current Topic
+                            {t('mentor.chat.askCurrentTopic')}
                           </span>
                         </Button>
                       )}
@@ -2389,7 +2411,7 @@ export function MentorChatView({
                       >
                         <CompassIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />
                         <span className="translate-y-[0.5px] leading-tight">
-                          Focus Roadmap Chat
+                          {t('mentor.chat.focusRoadmapChat')}
                         </span>
                       </Button>
                       <Button
@@ -2407,7 +2429,7 @@ export function MentorChatView({
                       >
                         <PlusIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />
                         <span className="translate-y-[0.5px] leading-tight">
-                          General Career Chat
+                          {t('mentor.chat.generalCareerChat')}
                         </span>
                       </Button>
                     </div>

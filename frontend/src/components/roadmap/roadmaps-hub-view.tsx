@@ -15,6 +15,7 @@ import {
   type RoadmapSummaryDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n, type TranslateFn } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -212,16 +213,19 @@ type ArchiveToast = {
   message: string;
 } | null;
 
-const LEVEL_LABELS: Record<CareerLevel, string> = {
-  junior: 'Junior',
-  mid: 'Mid-Level',
-  senior: 'Senior',
+const LEVEL_LABEL_KEYS: Record<CareerLevel, `roadmap.levels.${CareerLevel}`> = {
+  junior: 'roadmap.levels.junior',
+  mid: 'roadmap.levels.mid',
+  senior: 'roadmap.levels.senior',
 };
 
-const STATUS_LABELS: Record<RoadmapStatus, string> = {
-  draft: 'Draft',
-  locked: 'Locked',
-  archived: 'Archived',
+const STATUS_LABEL_KEYS: Record<
+  RoadmapStatus,
+  `roadmap.statuses.${RoadmapStatus}`
+> = {
+  draft: 'roadmap.statuses.draft',
+  locked: 'roadmap.statuses.locked',
+  archived: 'roadmap.statuses.archived',
 };
 
 const STATUS_BADGE_CLASSES: Record<RoadmapStatus, string> = {
@@ -240,11 +244,18 @@ type SavedCountsState = {
   counts: FilterCounts;
 } | null;
 
-const FILTER_TABS: { id: HubFilter; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'locked', label: 'Locked' },
-  { id: 'draft', label: 'Draft' },
-  { id: 'archived', label: 'Archived' },
+const FILTER_TABS: {
+  id: HubFilter;
+  labelKey:
+    | 'roadmap.hub.filterAll'
+    | 'roadmap.statuses.locked'
+    | 'roadmap.statuses.draft'
+    | 'roadmap.statuses.archived';
+}[] = [
+  { id: 'all', labelKey: 'roadmap.hub.filterAll' },
+  { id: 'locked', labelKey: 'roadmap.statuses.locked' },
+  { id: 'draft', labelKey: 'roadmap.statuses.draft' },
+  { id: 'archived', labelKey: 'roadmap.statuses.archived' },
 ];
 
 function computeCountsFromAll(items: RoadmapSummaryDTO[]): FilterCounts {
@@ -279,6 +290,7 @@ const manageGoalsLinkClass =
 function formatFocusFeedback(
   res: FocusSwitchResponseDTO,
   onOpenHoursModal: () => void,
+  t: TranslateFn,
 ): NonNullable<HubFeedback> {
   if (
     res.daily_plan.state === 'missing' &&
@@ -286,48 +298,44 @@ function formatFocusFeedback(
   ) {
     return {
       variant: 'warning',
-      title: 'Focus Roadmap updated — daily learning hours needed',
-      message:
-        'Your Focus Roadmap is active. Choose your preferred daily learning hours to create its Daily Plan.',
-      actionLabel: 'Create Daily Plan',
+      title: t('roadmap.hub.focusHoursNeededTitle'),
+      message: t('roadmap.hub.focusHoursNeededMessage'),
+      actionLabel: t('roadmap.common.createDailyPlan'),
       onAction: onOpenHoursModal,
     };
   }
   if (res.daily_plan.state === 'missing') {
     return {
       variant: 'info',
-      title: 'Focus Roadmap updated',
-      message:
-        'This roadmap is now your Focus Roadmap. Create a Daily Plan when you are ready to start daily lessons.',
-      actionLabel: 'Create Daily Plan',
+      title: t('roadmap.common.focusUpdatedTitle'),
+      message: t('roadmap.hub.focusMissingPlanMessage'),
+      actionLabel: t('roadmap.common.createDailyPlan'),
       onAction: onOpenHoursModal,
     };
   }
   return {
     variant: 'success',
-    title: 'Focus Roadmap updated',
-    message:
-      'This roadmap is now your Focus Roadmap, and its existing Daily Plan remains active.',
+    title: t('roadmap.common.focusUpdatedTitle'),
+    message: t('roadmap.hub.focusExistingPlanMessage'),
     href: '/today',
-    hrefLabel: 'Open Today',
+    hrefLabel: t('roadmap.common.openToday'),
   };
 }
 
 function formatArchiveFeedback(
   res: ArchiveRoadmapResponseDTO,
   wasFocused: boolean,
+  t: TranslateFn,
 ): NonNullable<ArchiveToast> {
   if (wasFocused && res.new_focus_roadmap_id) {
     return {
-      title: 'Roadmap archived',
-      message:
-        'All learning progress, shared skill evidence, and daily plans are preserved. Focus automatically reassigned to another active locked roadmap.',
+      title: t('roadmap.common.archivedToastTitle'),
+      message: t('roadmap.common.archivedToastReassignedMessage'),
     };
   }
   return {
-    title: 'Roadmap archived',
-    message:
-      'All learning progress, shared skill evidence, and daily plans are preserved.',
+    title: t('roadmap.common.archivedToastTitle'),
+    message: t('roadmap.common.archivedToastMessage'),
   };
 }
 
@@ -342,6 +350,7 @@ export function RoadmapsHubView({
   preferredDailyHours = null,
   initialPage,
 }: RoadmapsHubViewProps) {
+  const { locale, t } = useI18n();
   const router = useRouter();
   const tabsUid = useId();
   const tabRefs = useRef<Record<HubFilter, HTMLButtonElement | null>>({
@@ -668,7 +677,7 @@ export function RoadmapsHubView({
             ? null
             : preferredDailyHours,
         });
-      setFeedback(formatFocusFeedback(result, openHoursModal));
+      setFeedback(formatFocusFeedback(result, openHoursModal, t));
       if (result.daily_plan.state === 'missing') {
         openHoursModal();
       }
@@ -751,7 +760,9 @@ export function RoadmapsHubView({
       } else {
         setReloadTick((prev) => prev + 1);
       }
-      setArchiveToast(formatArchiveFeedback(result, Boolean(target.is_focus)));
+      setArchiveToast(
+        formatArchiveFeedback(result, Boolean(target.is_focus), t),
+      );
       setArchiveTarget(null);
     } catch (err) {
       setActionError(mapApiError(err));
@@ -766,25 +777,29 @@ export function RoadmapsHubView({
       <header className="flex flex-col gap-3 border-b border-border-default pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-caption font-medium uppercase tracking-wider text-text-brand">
-            Learning Paths
+            {t('roadmap.hub.eyebrow')}
           </p>
           <h1 className="mt-1 text-heading-xl font-semibold text-text-primary">
-            Your Roadmaps
+            {t('roadmap.hub.title')}
           </h1>
           <p className="mt-1 text-body-sm text-text-secondary">
-            Review draft roadmaps, switch your active Focus Roadmap, or inspect archived career paths.
+            {t('roadmap.hub.subtitle')}
           </p>
         </div>
 
         <Link href="/career-profile" className={manageGoalsLinkClass}>
           <SlidersHorizontalIcon className="block h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
-          <span>Manage Goals &amp; Profile</span>
+          <span>{t('roadmap.hub.manageGoalsCta')}</span>
         </Link>
       </header>
 
       {!featureEnabled && (
-        <Alert variant="info" role="status" title="New roadmap generation is disabled">
-          Your existing locked, draft, and archived roadmaps remain viewable and manageable while generation is turned off.
+        <Alert
+          variant="info"
+          role="status"
+          title={t('roadmap.hub.generationDisabledTitle')}
+        >
+          {t('roadmap.hub.generationDisabledMessage')}
         </Alert>
       )}
 
@@ -821,11 +836,14 @@ export function RoadmapsHubView({
         </Alert>
       )}
 
-      <section aria-label="Roadmap filter and list" className="flex flex-col gap-5">
+      <section
+        aria-label={t('roadmap.hub.listSectionAria')}
+        className="flex flex-col gap-5"
+      >
         <div className="border-b border-border-default">
           <div
             role="tablist"
-            aria-label="Filter roadmaps by status"
+            aria-label={t('roadmap.hub.filterTabsAria')}
             onKeyDown={handleTabKeyDown}
             className="-mb-px flex flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden sm:gap-2"
           >
@@ -852,7 +870,7 @@ export function RoadmapsHubView({
                       : 'border-transparent text-text-secondary hover:text-text-primary',
                   )}
                 >
-                  <span>{tab.label}</span>
+                  <span>{t(tab.labelKey)}</span>
                   {count !== null && (
                     <span
                       data-testid={`filter-tab-count-${tab.id}`}
@@ -863,7 +881,7 @@ export function RoadmapsHubView({
                           : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
                       )}
                     >
-                      {count}
+                      {formatNumber(count, locale)}
                     </span>
                   )}
                 </button>
@@ -885,7 +903,7 @@ export function RoadmapsHubView({
             role="status"
             className="grid grid-cols-1 gap-4 md:grid-cols-2"
           >
-            <span className="sr-only">Loading roadmaps...</span>
+            <span className="sr-only">{t('roadmap.hub.loadingSr')}</span>
             {[0, 1].map((idx) => (
               <div
                 key={idx}
@@ -902,7 +920,7 @@ export function RoadmapsHubView({
           <Alert
             variant="error_retryable"
             role="alert"
-            title="Unable to load roadmaps"
+            title={t('roadmap.hub.loadErrorTitle')}
             retryAfterSeconds={loadError.retryAfterSeconds}
             onRetry={() => setReloadTick((prev) => prev + 1)}
           >
@@ -915,17 +933,21 @@ export function RoadmapsHubView({
             </span>
             <h2 className="text-heading-sm font-semibold text-text-primary">
               {filter === 'all'
-                ? 'No roadmaps yet'
-                : `No ${filter} roadmaps found`}
+                ? t('roadmap.hub.emptyAllTitle')
+                : filter === 'locked'
+                  ? t('roadmap.hub.emptyLockedTitle')
+                  : filter === 'draft'
+                    ? t('roadmap.hub.emptyDraftTitle')
+                    : t('roadmap.hub.emptyArchivedTitle')}
             </h2>
             <p className="text-body-sm text-text-secondary">
               {filter === 'all'
-                ? 'Complete your profile and confirm a career goal to generate your first personalized roadmap draft.'
-                : 'Switch status tabs to view roadmaps in another stage.'}
+                ? t('roadmap.hub.emptyAllDescription')
+                : t('roadmap.hub.emptyFilteredDescription')}
             </p>
             {filter === 'all' && (
               <Link href="/career-profile" className={primaryLinkClass}>
-                Manage Goals &amp; Profile
+                {t('roadmap.hub.manageGoalsCta')}
               </Link>
             )}
           </div>
@@ -940,24 +962,39 @@ export function RoadmapsHubView({
                   ? `/roadmaps/${encodeURIComponent(roadmap.id)}/draft`
                   : `/roadmaps/${encodeURIComponent(roadmap.id)}`;
                 const primaryLabel = isArchived
-                  ? 'View Archive'
+                  ? t('roadmap.hub.viewArchive')
                   : isDraft
-                    ? 'Review Draft'
-                    : 'View Roadmap';
+                    ? t('roadmap.hub.reviewDraft')
+                    : t('roadmap.common.viewRoadmap');
                 const hasStaleWarning =
                   !isArchived && (roadmap.stale || roadmap.stale_draft);
-                const versionPointer = `v${
-                  roadmap.current_version_no ?? roadmap.draft_version_no ?? 1
-                }`;
+                const versionPointer = t('roadmap.common.versionShort', {
+                  version: formatNumber(
+                    roadmap.current_version_no ?? roadmap.draft_version_no ?? 1,
+                    locale,
+                    { useGrouping: false },
+                  ),
+                });
                 const statusDescription = isArchived
-                  ? 'Archived · Read-only. Progress and skill evidence are preserved.'
+                  ? t('roadmap.hub.statusArchived')
                   : isDraft
-                    ? 'Pending review — revise with AI or lock when ready.'
+                    ? t('roadmap.hub.statusDraft')
                     : roadmap.has_open_draft && roadmap.draft_version_no !== null
-                      ? `Current v${roadmap.current_version_no ?? 1} · Open Draft v${roadmap.draft_version_no}`
+                      ? t('roadmap.hub.statusOpenDraft', {
+                          currentVersion: formatNumber(
+                            roadmap.current_version_no ?? 1,
+                            locale,
+                            { useGrouping: false },
+                          ),
+                          draftVersion: formatNumber(
+                            roadmap.draft_version_no,
+                            locale,
+                            { useGrouping: false },
+                          ),
+                        })
                       : roadmap.has_daily_plan
-                        ? 'Daily Plan active'
-                        : 'No Daily Plan created yet';
+                        ? t('roadmap.hub.statusDailyPlanActive')
+                        : t('roadmap.hub.statusNoDailyPlan');
 
                 return (
                   <li
@@ -986,12 +1023,13 @@ export function RoadmapsHubView({
                           )}
                           {isDraft && <FileEditIcon className="block h-3.5 w-3.5 shrink-0" />}
                           {isArchived && <ArchiveIcon className="block h-3.5 w-3.5 shrink-0" />}
-                          <span>{STATUS_LABELS[roadmap.status]}</span>
+                          <span>{t(STATUS_LABEL_KEYS[roadmap.status])}</span>
                         </span>
 
                         <span className="inline-flex items-center justify-center rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption font-medium leading-none text-text-secondary">
-                          {LEVEL_LABELS[roadmap.target_level] ??
-                            roadmap.target_level}
+                          {LEVEL_LABEL_KEYS[roadmap.target_level]
+                            ? t(LEVEL_LABEL_KEYS[roadmap.target_level])
+                            : roadmap.target_level}
                         </span>
 
                         <span className="inline-flex items-center justify-center rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption font-mono leading-none text-text-secondary">
@@ -1004,7 +1042,7 @@ export function RoadmapsHubView({
                               className="block h-3.5 w-3.5 shrink-0 text-feedback-success-icon"
                               aria-hidden="true"
                             />
-                            <span>Focused Roadmap</span>
+                            <span>{t('roadmap.common.focusedRoadmap')}</span>
                           </span>
                         )}
 
@@ -1014,7 +1052,7 @@ export function RoadmapsHubView({
                               className="block h-3.5 w-3.5 shrink-0 text-feedback-warning-icon"
                               aria-hidden="true"
                             />
-                            <span>Stale Draft</span>
+                            <span>{t('roadmap.hub.staleDraftBadge')}</span>
                           </span>
                         )}
 
@@ -1023,7 +1061,7 @@ export function RoadmapsHubView({
                             href={`/roadmaps/${encodeURIComponent(roadmap.id)}?tab=merges`}
                             className="inline-flex items-center justify-center rounded-full border border-feedback-info-border bg-feedback-info-background px-2.5 py-1 text-caption font-semibold leading-none text-feedback-info-text transition-colors hover:bg-feedback-info-background/80 hover:underline"
                           >
-                            Open Merge Proposal
+                            {t('roadmap.hub.openMergeProposal')}
                           </Link>
                         )}
                       </div>
@@ -1058,7 +1096,7 @@ export function RoadmapsHubView({
                         {isArchived ? (
                           <span className="inline-flex items-center gap-1.5 text-xs font-medium leading-none text-slate-500 dark:text-slate-400">
                             <EyeIcon className="block h-3.5 w-3.5 shrink-0" />
-                            <span>Read-only archive</span>
+                            <span>{t('roadmap.hub.readOnlyArchive')}</span>
                           </span>
                         ) : (
                           <>
@@ -1075,7 +1113,7 @@ export function RoadmapsHubView({
                               className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium leading-none text-slate-600 shadow-2xs transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-rose-800 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
                             >
                               <ArchiveIcon className="block h-4 w-4 shrink-0" />
-                              <span>Archive</span>
+                              <span>{t('roadmap.hub.archiveButton')}</span>
                             </Button>
 
                             {isLocked && !roadmap.is_focus && (
@@ -1084,7 +1122,7 @@ export function RoadmapsHubView({
                                 variant="secondary"
                                 size="sm"
                                 loading={focusingId === roadmap.id}
-                                loadingText="Updating..."
+                                loadingText={t('roadmap.hub.updatingFocus')}
                                 disabled={
                                   loadingMore ||
                                   Boolean(focusingId) ||
@@ -1097,7 +1135,7 @@ export function RoadmapsHubView({
                                   className="block h-4 w-4 shrink-0"
                                   aria-hidden="true"
                                 />
-                                <span>Set as Focus</span>
+                                <span>{t('roadmap.hub.setAsFocus')}</span>
                               </Button>
                             )}
 
@@ -1108,7 +1146,7 @@ export function RoadmapsHubView({
                                   href={`/roadmaps/${encodeURIComponent(roadmap.id)}/draft`}
                                   className={secondaryLinkClass}
                                 >
-                                  <span>Review Draft</span>
+                                  <span>{t('roadmap.hub.reviewDraft')}</span>
                                 </Link>
                               )}
                           </>
@@ -1138,13 +1176,13 @@ export function RoadmapsHubView({
                   variant="secondary"
                   size="md"
                   loading={loadingMore}
-                  loadingText="Loading more..."
+                  loadingText={t('roadmap.common.loadingMore')}
                   disabled={
                     loadingMore || Boolean(focusingId) || Boolean(archivingId)
                   }
                   onClick={() => void handleLoadMore()}
                 >
-                  Load more roadmaps
+                  {t('roadmap.hub.loadMore')}
                 </Button>
               </div>
             )}
@@ -1171,15 +1209,17 @@ export function RoadmapsHubView({
         variant="confirm"
         title={
           archiveTarget
-            ? `Archive "${archiveTarget.role_name}"?`
-            : 'Archive Roadmap?'
+            ? t('roadmap.common.archiveModalTitle', {
+                roleName: archiveTarget.role_name,
+              })
+            : t('roadmap.common.archiveModalTitleFallback')
         }
         description={
           archiveTarget?.status === 'locked'
-            ? 'Archiving this roadmap also discontinues its linked career goal. For topic updates or Career Level changes on the same goal, open the roadmap and use Request Change / Change Career Level (Merge) instead of archiving. Archiving preserves all learning progress, shared skill evidence, and daily plans. If this is your Focus Roadmap, focus will automatically reassign to another active locked roadmap if available.'
-            : 'Archiving this draft roadmap also discontinues its linked career goal. Archiving preserves all learning progress, shared skill evidence, and daily plans.'
+            ? t('roadmap.hub.archiveLockedDescription')
+            : t('roadmap.common.archiveDraftDescription')
         }
-        confirmLabel="Archive Roadmap"
+        confirmLabel={t('roadmap.common.archiveRoadmap')}
         loading={Boolean(archiveTarget && archivingId === archiveTarget.id)}
         onConfirm={() => void handleConfirmArchive()}
       />

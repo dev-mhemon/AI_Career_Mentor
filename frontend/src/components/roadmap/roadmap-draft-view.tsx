@@ -23,6 +23,7 @@ import {
   type SkillGapType,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { AILoadingState } from '@/components/ui/ai-loading-state';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -85,24 +86,27 @@ type ActiveDraftJob =
 const MAX_REVISION_CODEPOINTS = 2000;
 const DETERMINISTIC_HTTP_STATUSES = new Set([400, 403, 404, 409, 422]);
 
-const LEVEL_LABELS: Record<CareerLevel, string> = {
-  junior: 'Junior',
-  mid: 'Mid-Level',
-  senior: 'Senior',
+const LEVEL_LABEL_KEYS: Record<CareerLevel, `roadmap.levels.${CareerLevel}`> = {
+  junior: 'roadmap.levels.junior',
+  mid: 'roadmap.levels.mid',
+  senior: 'roadmap.levels.senior',
 };
 
-const PRIORITY_LABELS: Record<ItemPriority, string> = {
-  core: 'Core',
-  supporting: 'Supporting',
-  optional: 'Optional',
+const PRIORITY_LABEL_KEYS: Record<
+  ItemPriority,
+  `roadmap.priorities.${ItemPriority}`
+> = {
+  core: 'roadmap.priorities.core',
+  supporting: 'roadmap.priorities.supporting',
+  optional: 'roadmap.priorities.optional',
 };
 
-const GAP_LABELS: Record<SkillGapType, string> = {
-  existing: 'Existing Skill',
-  transferable: 'Transferable',
-  refresh: 'Refresh',
-  strengthen: 'Strengthen',
-  missing: 'New Skill',
+const GAP_LABEL_KEYS: Record<SkillGapType, `roadmap.gaps.${SkillGapType}`> = {
+  existing: 'roadmap.gaps.existing',
+  transferable: 'roadmap.gaps.transferable',
+  refresh: 'roadmap.gaps.refresh',
+  strengthen: 'roadmap.gaps.strengthen',
+  missing: 'roadmap.gaps.missing',
 };
 
 const secondaryLinkClass =
@@ -204,6 +208,7 @@ export function RoadmapDraftView({
   pollJobStatus,
   onLockedNavigate,
 }: RoadmapDraftViewProps) {
+  const { locale, t } = useI18n();
   const router = useRouter();
   const instructionId = useId();
   const instructionHelpId = useId();
@@ -363,13 +368,19 @@ export function RoadmapDraftView({
     }
   };
 
+  const formattedMaxRevision = formatNumber(MAX_REVISION_CODEPOINTS, locale, {
+    useGrouping: false,
+  });
+
   const handleRevisionSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!draft || draft.status !== 'draft') {
       return;
     }
     if (trimmedCodePointCount < 1) {
-      setInstructionError('Enter revision instructions between 1 and 2000 characters.');
+      setInstructionError(
+        t('roadmap.draft.validationEmpty', { max: formattedMaxRevision }),
+      );
       return;
     }
     if (
@@ -377,12 +388,12 @@ export function RoadmapDraftView({
       trimmedCodePointCount > MAX_REVISION_CODEPOINTS
     ) {
       setInstructionError(
-        `Revision instruction must not exceed ${MAX_REVISION_CODEPOINTS} characters.`,
+        t('roadmap.draft.validationMax', { max: formattedMaxRevision }),
       );
       return;
     }
     if (hasNulOrUnpairedSurrogate(instruction)) {
-      setInstructionError('Revision instruction contains unsupported control characters.');
+      setInstructionError(t('roadmap.draft.validationControlChars'));
       return;
     }
 
@@ -472,8 +483,7 @@ export function RoadmapDraftView({
           )
         : {
             message:
-              status.error?.message ||
-              'This draft update could not be completed. Refresh the draft or adjust your request and try again.',
+              status.error?.message || t('roadmap.draft.terminalJobFallback'),
             tone: 'error',
             status: null,
             fieldErrors: {},
@@ -568,7 +578,7 @@ export function RoadmapDraftView({
           aria-live="polite"
           className="flex flex-col gap-4 rounded-xl border border-border-default bg-surface-raised p-6"
         >
-          <span className="sr-only">Loading roadmap draft...</span>
+          <span className="sr-only">{t('roadmap.draft.loadingSr')}</span>
           <div className="h-7 w-1/2 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
           <div className="h-4 w-2/3 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
           <div className="h-24 w-full rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none" />
@@ -583,7 +593,7 @@ export function RoadmapDraftView({
         <Alert
           variant={loadError?.code === 'NO_OPEN_DRAFT' ? 'warning' : 'error_retryable'}
           role="alert"
-          title="Draft Roadmap unavailable"
+          title={t('roadmap.draft.unavailableTitle')}
           retryAfterSeconds={loadError?.retryAfterSeconds ?? null}
           onRetry={
             loadError?.retryable
@@ -591,17 +601,17 @@ export function RoadmapDraftView({
               : undefined
           }
         >
-          {loadError?.message ?? 'Could not load this roadmap draft.'}
+          {loadError?.message ?? t('roadmap.draft.loadErrorFallback')}
         </Alert>
         <div className="flex flex-wrap gap-3">
           <Link href="/roadmaps" className={secondaryLinkClass}>
-            Back to Roadmaps
+            {t('roadmap.common.backToRoadmaps')}
           </Link>
           <Link
             href={`/roadmaps/${encodeURIComponent(roadmapId)}`}
             className={secondaryLinkClass}
           >
-            View Roadmap
+            {t('roadmap.common.viewRoadmap')}
           </Link>
         </div>
       </main>
@@ -633,11 +643,23 @@ export function RoadmapDraftView({
   const isStaleVersionOrDraft =
     actionError?.code === 'STALE_VERSION' || actionError?.code === 'DRAFT_STALE';
 
+  const formattedDraftVersion = formatNumber(draft.version_no, locale, {
+    useGrouping: false,
+  });
+  const formattedActiveTopics = formatNumber(
+    draft.size_guardrail.active_topic_count,
+    locale,
+  );
+  const formattedSoftMaxTopics = formatNumber(
+    draft.size_guardrail.soft_max_topics,
+    locale,
+  );
+
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <header className="flex flex-col gap-4 border-b border-border-default pb-5 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <nav aria-label="Breadcrumb" className="mb-2">
+          <nav aria-label={t('roadmap.common.breadcrumbAria')} className="mb-2">
             <ol className="flex flex-wrap items-center gap-1.5 text-sm leading-none">
               <li className="inline-flex items-center gap-1.5 leading-none">
                 <Link
@@ -645,7 +667,7 @@ export function RoadmapDraftView({
                   className="inline-flex items-center gap-1.5 leading-none font-medium text-teal-700 transition-colors hover:text-teal-800 hover:underline dark:text-teal-400 dark:hover:text-teal-300"
                 >
                   <ArrowLeftIcon className="h-3.5 w-3.5 shrink-0" />
-                  <span>Roadmaps</span>
+                  <span>{t('roadmap.common.roadmapsBreadcrumb')}</span>
                 </Link>
               </li>
               <li
@@ -673,7 +695,7 @@ export function RoadmapDraftView({
                 aria-current="page"
                 className="inline-flex items-center leading-none font-medium text-slate-500 dark:text-slate-400"
               >
-                Draft Review
+                {t('roadmap.draft.breadcrumbCurrent')}
               </li>
             </ol>
           </nav>
@@ -689,10 +711,18 @@ export function RoadmapDraftView({
                   : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-200',
               )}
             >
-              {isArchived ? `Archived v${draft.version_no}` : `Draft v${draft.version_no}`}
+              {isArchived
+                ? t('roadmap.draft.archivedVersionBadge', {
+                    version: formattedDraftVersion,
+                  })
+                : t('roadmap.draft.draftVersionBadge', {
+                    version: formattedDraftVersion,
+                  })}
             </span>
             <span className="inline-flex items-center justify-center rounded-full border border-border-default bg-surface-subtle px-2.5 py-1 text-caption font-medium leading-none text-text-secondary">
-              {LEVEL_LABELS[draft.target_level] ?? draft.target_level}
+              {LEVEL_LABEL_KEYS[draft.target_level]
+                ? t(LEVEL_LABEL_KEYS[draft.target_level])
+                : draft.target_level}
             </span>
             <span
               className={cn(
@@ -702,17 +732,19 @@ export function RoadmapDraftView({
                   : 'border-border-default bg-surface-subtle text-text-secondary',
               )}
             >
-              {draft.size_guardrail.active_topic_count} /{' '}
-              {draft.size_guardrail.soft_max_topics} topics
+              {t('roadmap.draft.topicCapBadge', {
+                active: formattedActiveTopics,
+                max: formattedSoftMaxTopics,
+              })}
             </span>
           </div>
           <p className="mt-1 text-body-sm text-text-secondary">
-            Review the AI-generated phases and prerequisites, request structured revisions if needed, and lock when ready.
+            {t('roadmap.draft.subtitle')}
           </p>
         </div>
 
         <Link href="/roadmaps" className={secondaryLinkClass}>
-          All Roadmaps
+          {t('roadmap.draft.allRoadmaps')}
         </Link>
       </header>
 
@@ -720,19 +752,23 @@ export function RoadmapDraftView({
         <Alert
           variant="info"
           role="status"
-          title="Archived roadmap — read-only"
+          title={t('roadmap.draft.archivedAlertTitle')}
           action={{
-            label: 'View Archived Roadmap',
+            label: t('roadmap.draft.viewArchivedRoadmap'),
             href: `/roadmaps/${encodeURIComponent(roadmapId)}`,
           }}
         >
-          This roadmap is archived and read-only. Draft revisions and locking are disabled while your progress and skill evidence remain preserved.
+          {t('roadmap.draft.archivedAlertBody')}
         </Alert>
       ) : (
         <>
           {!featureEnabled && (
-            <Alert variant="info" role="status" title="Roadmap generation is temporarily disabled">
-              You can read this existing draft in full, while AI revisions and locking are paused until generation is re-enabled.
+            <Alert
+              variant="info"
+              role="status"
+              title={t('roadmap.draft.generationDisabledTitle')}
+            >
+              {t('roadmap.draft.generationDisabledBody')}
             </Alert>
           )}
 
@@ -740,19 +776,20 @@ export function RoadmapDraftView({
             <Alert
               variant="warning"
               role="alert"
-              title="Stale draft — refresh required before locking"
+              title={t('roadmap.draft.staleAlertTitle')}
               action={
                 featureEnabled && isDraftEditable
                   ? {
-                      label: submittingRevision ? 'Refreshing...' : 'Refresh Stale Draft',
+                      label: submittingRevision
+                        ? t('roadmap.draft.refreshing')
+                        : t('roadmap.draft.refreshStaleDraft'),
                       onClick: handleRefreshStaleDraft,
                     }
                   : undefined
               }
             >
               <p>
-                {draft.stale_reason ||
-                  'Your saved profile skills or career goal changed since this draft was generated. Refresh the draft to align with your latest profile before locking.'}
+                {draft.stale_reason || t('roadmap.draft.staleReasonFallback')}
               </p>
             </Alert>
           )}
@@ -763,15 +800,24 @@ export function RoadmapDraftView({
         <Alert
           variant="warning"
           role="status"
-          title={`Large roadmap guardrail (${draft.size_guardrail.active_topic_count} topics)`}
+          title={t('roadmap.draft.largeGuardrailTitle', {
+            count: formattedActiveTopics,
+          })}
         >
           {draft.size_guardrail.warning ||
-            `This roadmap contains ${draft.size_guardrail.active_topic_count} active topics (above the recommended soft cap of ${draft.size_guardrail.soft_max_topics}). Explicit confirmation is required to lock it.`}
+            t('roadmap.draft.largeGuardrailFallback', {
+              count: formattedActiveTopics,
+              max: formattedSoftMaxTopics,
+            })}
         </Alert>
       )}
 
       {uniqueWarnings.length > 0 && (
-        <Alert variant="warning" role="status" title="Review notes">
+        <Alert
+          variant="warning"
+          role="status"
+          title={t('roadmap.draft.reviewNotesTitle')}
+        >
           <ul className="list-disc space-y-1 pl-4">
             {uniqueWarnings.map((warning) => (
               <li key={warning} dir="auto">
@@ -793,10 +839,12 @@ export function RoadmapDraftView({
               id="draft-review-actions-heading"
               className="text-heading-md font-semibold text-text-primary"
             >
-              Review &amp; Finalize Draft
+              {t('roadmap.draft.actionsHeading')}
             </h2>
             <p className="mt-1 text-body-sm text-text-secondary">
-              Lock Draft v{draft.version_no} into a tracked roadmap (Daily Plan is configured separately), or request an AI revision below.
+              {t('roadmap.draft.actionsDescription', {
+                version: formattedDraftVersion,
+              })}
             </p>
           </div>
 
@@ -808,17 +856,17 @@ export function RoadmapDraftView({
               loading={locking}
               loadingText={
                 lockState === 'navigating'
-                  ? 'Opening roadmap...'
+                  ? t('roadmap.draft.openingRoadmap')
                   : lockState === 'hours_prompt'
-                    ? 'Roadmap locked'
-                    : 'Locking roadmap...'
+                    ? t('roadmap.draft.roadmapLocked')
+                    : t('roadmap.draft.lockingRoadmap')
               }
               disabled={lockDisabled}
               onClick={() => void handleLockRoadmap()}
               className="w-full justify-center whitespace-nowrap sm:w-auto"
             >
               <LockIcon className="block h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Lock Roadmap</span>
+              <span>{t('roadmap.draft.lockRoadmap')}</span>
             </Button>
           </div>
         </div>
@@ -835,9 +883,7 @@ export function RoadmapDraftView({
                   className="mt-0.5 h-4 w-4 shrink-0 text-feedback-warning-icon"
                   aria-hidden="true"
                 />
-                <span>
-                  Locking is disabled because this draft is stale. Refresh the stale draft below before locking.
-                </span>
+                <span>{t('roadmap.draft.staleInlineWarning')}</span>
               </div>
             )}
 
@@ -859,7 +905,10 @@ export function RoadmapDraftView({
                   Boolean(activeJob) ||
                   locking
                 }
-                label={`I confirm that I want to lock this large roadmap (${draft.size_guardrail.active_topic_count} active topics, above the ${draft.size_guardrail.soft_max_topics}-topic guideline).`}
+                label={t('roadmap.draft.confirmLargeCheckbox', {
+                  count: formattedActiveTopics,
+                  max: formattedSoftMaxTopics,
+                })}
               />
             )}
 
@@ -878,7 +927,7 @@ export function RoadmapDraftView({
                 action={
                   isStaleVersionOrDraft
                     ? {
-                        label: 'Reload Draft',
+                        label: t('roadmap.draft.reloadDraft'),
                         onClick: () => {
                           setActionError(null);
                           setReloadTick((prev) => prev + 1);
@@ -899,20 +948,20 @@ export function RoadmapDraftView({
                     : 'error_retryable'
                 }
                 role="alert"
-                title="Draft update failed"
+                title={t('roadmap.draft.updateFailedTitle')}
                 action={
                   terminalJobError.code === 'STALE_JOB_INPUT' ||
                   terminalJobError.code === 'STALE_VERSION' ||
                   terminalJobError.code === 'DRAFT_STALE'
                     ? {
-                        label: 'Reload Draft',
+                        label: t('roadmap.draft.reloadDraft'),
                         onClick: () => {
                           setTerminalJobError(null);
                           setReloadTick((prev) => prev + 1);
                         },
                       }
                     : {
-                        label: 'Dismiss',
+                        label: t('roadmap.common.dismiss'),
                         onClick: () => setTerminalJobError(null),
                       }
                 }
@@ -927,7 +976,7 @@ export function RoadmapDraftView({
                       onClick={() => setTerminalJobError(null)}
                       className="text-caption font-medium underline underline-offset-2"
                     >
-                      Dismiss
+                      {t('roadmap.common.dismiss')}
                     </button>
                   )}
                 </div>
@@ -939,8 +988,8 @@ export function RoadmapDraftView({
                 job={activeJob.job}
                 title={
                   activeJob.kind === 'refresh'
-                    ? 'Refreshing stale roadmap draft'
-                    : 'Revising your roadmap draft'
+                    ? t('roadmap.draft.refreshingJobTitle')
+                    : t('roadmap.draft.revisingJobTitle')
                 }
                 variant="inline_banner"
                 accessToken={accessToken}
@@ -958,7 +1007,7 @@ export function RoadmapDraftView({
               htmlFor={instructionId}
               className="text-label font-medium text-text-primary"
             >
-              Revision instruction{' '}
+              {t('roadmap.draft.revisionLabel')}{' '}
               <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">
                 *
               </span>
@@ -988,12 +1037,14 @@ export function RoadmapDraftView({
                 Boolean(activeJob) ||
                 locking
               }
-              placeholder="Example: Expand SQL indexing exercises in Phase 2 and keep Phase 1 concise."
+              placeholder={t('roadmap.draft.revisionPlaceholder')}
               className="w-full rounded-md border border-border-strong bg-surface-default px-3 py-2 text-body text-text-primary placeholder:text-text-muted focus:border-border-focus disabled:bg-surface-disabled disabled:text-text-disabled"
             />
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-caption">
               <span id={instructionHelpId} className="text-text-muted">
-                1 to {MAX_REVISION_CODEPOINTS} characters (Unicode code points).
+                {t('roadmap.draft.revisionHelper', {
+                  max: formattedMaxRevision,
+                })}
               </span>
               <span
                 className={cn(
@@ -1003,7 +1054,10 @@ export function RoadmapDraftView({
                     : 'text-text-muted',
                 )}
               >
-                {rawCodePointCount} / {MAX_REVISION_CODEPOINTS}
+                {formatNumber(rawCodePointCount, locale, {
+                  useGrouping: false,
+                })}{' '}
+                / {formattedMaxRevision}
               </span>
             </div>
             {instructionError && (
@@ -1023,7 +1077,7 @@ export function RoadmapDraftView({
               variant="secondary"
               size="md"
               loading={submittingRevision}
-              loadingText="Submitting revision..."
+              loadingText={t('roadmap.draft.submittingRevision')}
               disabled={!canSubmitRevision}
               className={cn(
                 'w-full justify-center whitespace-nowrap transition-colors sm:w-auto',
@@ -1037,7 +1091,7 @@ export function RoadmapDraftView({
                 aria-hidden="true"
                 data-icon="sparkles"
               />
-              <span>Submit Revision</span>
+              <span>{t('roadmap.draft.submitRevision')}</span>
             </Button>
 
             {draft.stale && featureEnabled && isDraftEditable && (
@@ -1046,7 +1100,7 @@ export function RoadmapDraftView({
                 variant="secondary"
                 size="md"
                 loading={submittingRevision}
-                loadingText="Refreshing..."
+                loadingText={t('roadmap.draft.refreshing')}
                 disabled={!featureEnabled || submittingRevision || Boolean(activeJob) || locking}
                 onClick={handleRefreshStaleDraft}
                 className="w-full justify-center whitespace-nowrap sm:w-auto"
@@ -1069,7 +1123,7 @@ export function RoadmapDraftView({
                   <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
                   <path d="M16 16h5v5" />
                 </svg>
-                <span>Refresh Stale Draft</span>
+                <span>{t('roadmap.draft.refreshStaleDraft')}</span>
               </Button>
             )}
           </div>
@@ -1085,12 +1139,12 @@ export function RoadmapDraftView({
           id="draft-summary-heading"
           className="text-heading-md font-semibold text-text-primary"
         >
-          Strategic Summary
+          {t('roadmap.draft.strategicSummaryHeading')}
         </h2>
         <dl className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="rounded-lg border border-border-subtle bg-surface-subtle p-4">
             <dt className="text-caption font-semibold uppercase tracking-wide text-text-muted">
-              Current Situation
+              {t('roadmap.common.currentSituation')}
             </dt>
             <dd className="mt-1.5 text-body-sm text-text-primary" dir="auto">
               {draft.summary.current_situation}
@@ -1098,7 +1152,7 @@ export function RoadmapDraftView({
           </div>
           <div className="rounded-lg border border-border-subtle bg-surface-subtle p-4">
             <dt className="text-caption font-semibold uppercase tracking-wide text-text-muted">
-              Target Interpretation
+              {t('roadmap.common.targetInterpretation')}
             </dt>
             <dd className="mt-1.5 text-body-sm text-text-primary" dir="auto">
               {draft.summary.target_interpretation}
@@ -1106,7 +1160,7 @@ export function RoadmapDraftView({
           </div>
           <div className="rounded-lg border border-border-subtle bg-surface-subtle p-4">
             <dt className="text-caption font-semibold uppercase tracking-wide text-text-muted">
-              Expected Career Impact
+              {t('roadmap.common.expectedCareerImpact')}
             </dt>
             <dd className="mt-1.5 text-body-sm text-text-primary" dir="auto">
               {draft.summary.expected_career_impact}
@@ -1117,8 +1171,8 @@ export function RoadmapDraftView({
           <div className="mt-4 border-t border-border-subtle pt-4">
             <AIRecommendationCard
               variant="roadmap_summary"
-              sourceLabel="AI Roadmap Rationale"
-              title="Recommended Next Steps"
+              sourceLabel={t('roadmap.draft.aiRationaleSource')}
+              title={t('roadmap.draft.recommendedNextSteps')}
               rationale={draft.summary.next_steps.join(' · ')}
             />
           </div>
@@ -1144,7 +1198,7 @@ export function RoadmapDraftView({
             id="draft-level-outline-heading"
             className="text-heading-md font-semibold text-text-primary"
           >
-            Career Level Outline
+            {t('roadmap.common.careerLevelOutline')}
           </h2>
           <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
             {draft.level_outline.map((level) => (
@@ -1158,10 +1212,12 @@ export function RoadmapDraftView({
                 )}
               >
                 <p className="text-label font-semibold text-text-primary">
-                  {LEVEL_LABELS[level.career_level] ?? level.career_level}
+                  {LEVEL_LABEL_KEYS[level.career_level]
+                    ? t(LEVEL_LABEL_KEYS[level.career_level])
+                    : level.career_level}
                   {level.career_level === draft.target_level && (
                     <span className="ml-2 text-caption text-text-brand">
-                      (Target)
+                      {t('roadmap.draft.targetTag')}
                     </span>
                   )}
                 </p>
@@ -1184,10 +1240,10 @@ export function RoadmapDraftView({
             id="draft-phases-heading"
             className="text-heading-md font-semibold text-text-primary"
           >
-            Phases &amp; Topics
+            {t('roadmap.draft.phasesHeading')}
           </h2>
           <p className="text-caption text-text-muted">
-            Topics are managed through structured AI revisions to keep dependencies valid.
+            {t('roadmap.draft.phasesHint')}
           </p>
         </div>
 
@@ -1211,7 +1267,9 @@ export function RoadmapDraftView({
                   {phase.milestones.map((m) => (
                     <MilestoneCard
                       key={m.id}
-                      title={`Milestone: ${m.title}`}
+                      title={t('roadmap.common.milestonePrefix', {
+                        title: m.title,
+                      })}
                       status={isArchived ? 'archived' : 'pending'}
                       completedTopics={isArchived ? undefined : 0}
                       totalTopics={phase.items.length}
@@ -1231,7 +1289,9 @@ export function RoadmapDraftView({
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-caption font-mono text-text-muted">
-                            #{item.sequence_no}
+                            #{formatNumber(item.sequence_no, locale, {
+                              useGrouping: false,
+                            })}
                           </span>
                           <h4
                             className="text-label-lg font-semibold text-text-primary"
@@ -1242,16 +1302,21 @@ export function RoadmapDraftView({
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <SkillBadge
-                            label={PRIORITY_LABELS[item.priority]}
+                            label={t(PRIORITY_LABEL_KEYS[item.priority])}
                             status={item.priority}
                           />
                           <SkillBadge
-                            label={GAP_LABELS[item.gap_type]}
+                            label={t(GAP_LABEL_KEYS[item.gap_type])}
                             status={item.gap_type}
                           />
                           {item.estimated_effort_hours !== null && (
                             <span className="inline-flex items-center justify-center rounded-full border border-border-default bg-surface-subtle px-2 py-1 text-2xs leading-none text-text-secondary">
-                              {item.estimated_effort_hours} hrs
+                              {t('roadmap.common.hoursShort', {
+                                hours: formatNumber(
+                                  item.estimated_effort_hours,
+                                  locale,
+                                ),
+                              })}
                             </span>
                           )}
                         </div>
@@ -1259,7 +1324,9 @@ export function RoadmapDraftView({
 
                     {item.required_depth && (
                       <p className="mt-1.5 text-caption text-text-muted" dir="auto">
-                        Depth: {item.required_depth}
+                        {t('roadmap.common.depthPrefix', {
+                          depth: item.required_depth,
+                        })}
                       </p>
                     )}
 
@@ -1271,7 +1338,9 @@ export function RoadmapDraftView({
 
                     {prereqs.length > 0 && (
                       <p className="mt-2 text-caption text-text-muted" dir="auto">
-                        Prerequisites: {prereqs.join(', ')}
+                        {t('roadmap.common.prerequisitesPrefix', {
+                          list: prereqs.join(', '),
+                        })}
                       </p>
                     )}
 

@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 import { logoutAction } from '@/lib/auth/actions';
 import { getAuthenticatedShellUser } from '@/lib/auth/shell-user';
 import { getAppSessionStateResult } from '@/lib/auth/user';
+import { getServerTranslations } from '@/lib/i18n/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { TodayView } from '@/components/learning/today-view';
 import { Alert } from '@/components/ui/alert';
@@ -19,7 +20,10 @@ const primaryLinkClass =
  * grounded AI lesson explanation, verified learning resources, and M08 quiz handoff readiness.
  */
 export default async function TodayPage() {
-  const result = await getAppSessionStateResult();
+  const [{ t }, result] = await Promise.all([
+    getServerTranslations(),
+    getAppSessionStateResult(),
+  ]);
 
   if (result.status === 'unauthenticated') {
     redirect('/login');
@@ -33,18 +37,18 @@ export default async function TodayPage() {
           <main className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center">
             <div className="flex flex-col gap-5 rounded-xl border border-border-default bg-surface-raised p-6 shadow-md sm:p-8">
               <h1 className="text-heading-lg text-text-primary">
-                Service Temporarily Unavailable
+                {t('today.transientError.title')}
               </h1>
               <Alert variant="error_retryable" role="alert">
-                We could not load today&apos;s lesson right now. Please try again in a moment.
+                {t('today.transientError.body')}
               </Alert>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link href="/today" className={primaryLinkClass}>
-                  Try Again
+                  {t('today.transientError.tryAgain')}
                 </Link>
                 <form action={logoutAction}>
                   <Button type="submit" variant="secondary" size="md">
-                    Sign Out
+                    {t('nav.signOut')}
                   </Button>
                 </form>
               </div>

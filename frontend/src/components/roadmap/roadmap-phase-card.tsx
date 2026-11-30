@@ -1,6 +1,7 @@
 'use client';
 
 import { useId, useState, type ReactNode } from 'react';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { cn } from '@/components/ui/cn';
 import {
   CheckCircleIcon,
@@ -31,44 +32,44 @@ export type RoadmapPhaseCardProps = {
 };
 
 type PhaseStatusMeta = {
-  label: string;
+  labelKey: `roadmap.phaseStatuses.${RoadmapPhaseStatus}`;
   badgeClass: string;
   renderIcon: () => ReactNode;
 };
 
 const PHASE_STATUS_META: Record<RoadmapPhaseStatus, PhaseStatusMeta> = {
   draft: {
-    label: 'Draft',
+    labelKey: 'roadmap.phaseStatuses.draft',
     badgeClass:
       'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-200',
     renderIcon: () => <SparklesIcon className="h-3.5 w-3.5" />,
   },
   locked: {
-    label: 'Locked',
+    labelKey: 'roadmap.phaseStatuses.locked',
     badgeClass:
       'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-800/80 dark:bg-teal-950/50 dark:text-teal-200',
     renderIcon: () => <LockIcon className="h-3.5 w-3.5" />,
   },
   level_outline: {
-    label: 'Outline Only',
+    labelKey: 'roadmap.phaseStatuses.level_outline',
     badgeClass:
       'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
     renderIcon: () => <ClockIcon className="h-3.5 w-3.5" />,
   },
   completed: {
-    label: 'Completed',
+    labelKey: 'roadmap.phaseStatuses.completed',
     badgeClass:
       'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-200',
     renderIcon: () => <CheckCircleIcon className="h-3.5 w-3.5" />,
   },
   in_progress: {
-    label: 'In Progress',
+    labelKey: 'roadmap.phaseStatuses.in_progress',
     badgeClass:
       'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-800/80 dark:bg-teal-950/50 dark:text-teal-200',
     renderIcon: () => <ClockIcon className="h-3.5 w-3.5" />,
   },
   upcoming: {
-    label: 'Upcoming',
+    labelKey: 'roadmap.phaseStatuses.upcoming',
     badgeClass:
       'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
     renderIcon: () => <ClockIcon className="h-3.5 w-3.5" />,
@@ -91,6 +92,7 @@ export function RoadmapPhaseCard({
   children,
   className,
 }: RoadmapPhaseCardProps) {
+  const { locale, t } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const contentId = useId();
   const meta = PHASE_STATUS_META[status];
@@ -98,10 +100,17 @@ export function RoadmapPhaseCard({
     typeof estimatedHours === 'number' &&
     Number.isFinite(estimatedHours) &&
     estimatedHours > 0;
+  const formattedPhaseNo = formatNumber(phaseNo, locale, {
+    useGrouping: false,
+  });
+  const phaseHeading = t('roadmap.common.phaseHeading', {
+    phaseNo: formattedPhaseNo,
+    title,
+  });
 
   return (
     <section
-      aria-label={`Phase ${phaseNo}: ${title}`}
+      aria-label={phaseHeading}
       className={cn(
         'overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900',
         status === 'level_outline' && 'opacity-85',
@@ -112,7 +121,7 @@ export function RoadmapPhaseCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center rounded-md bg-slate-200/80 px-2 py-0.5 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-              Phase {phaseNo}
+              {t('roadmap.common.phaseLabel', { phaseNo: formattedPhaseNo })}
             </span>
             <span
               className={cn(
@@ -121,11 +130,17 @@ export function RoadmapPhaseCard({
               )}
             >
               {meta.renderIcon()}
-              <span>{meta.label}</span>
+              <span>{t(meta.labelKey)}</span>
             </span>
             {typeof topicCount === 'number' && (
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                {topicCount} {topicCount === 1 ? 'topic' : 'topics'}
+                {topicCount === 1
+                  ? t('roadmap.common.topicCountSingular', {
+                      count: formatNumber(topicCount, locale),
+                    })
+                  : t('roadmap.common.topicCountPlural', {
+                      count: formatNumber(topicCount, locale),
+                    })}
               </span>
             )}
           </div>
@@ -133,11 +148,13 @@ export function RoadmapPhaseCard({
             dir="auto"
             className="mt-1.5 text-base font-semibold text-slate-900 dark:text-slate-100"
           >
-            Phase {phaseNo}: {title}
+            {phaseHeading}
           </h3>
           {hasHours && (
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              ~{estimatedHours}h · আনুমানিক সময় — Guidance only
+              {t('roadmap.phaseCard.estimatedHoursGuidance', {
+                hours: formatNumber(estimatedHours, locale),
+              })}
             </p>
           )}
         </div>
@@ -150,7 +167,11 @@ export function RoadmapPhaseCard({
             onClick={() => setExpanded((prev) => !prev)}
             className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
-            <span>{expanded ? 'Hide' : 'Show'}</span>
+            <span>
+              {expanded
+                ? t('roadmap.phaseCard.hide')
+                : t('roadmap.phaseCard.show')}
+            </span>
             <ChevronDownIcon
               className={cn(
                 'h-4 w-4 transition-transform',

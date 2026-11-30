@@ -1,6 +1,7 @@
 'use client';
 
 import type { MentorLanguage, MentorMessageRole } from '@/lib/api/client';
+import { formatDate, formatNumber, useI18n, type Locale } from '@/lib/i18n';
 import { cn } from '@/components/ui/cn';
 import {
   AlertCircleIcon,
@@ -39,12 +40,12 @@ export type AIChatMessageProps = {
   retryDisabled?: boolean;
 };
 
-function formatMessageTime(iso: string): string {
+function formatMessageTime(iso: string, locale: Locale): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
     return '';
   }
-  return date.toLocaleTimeString([], {
+  return formatDate(date, locale, {
     hour: '2-digit',
     minute: '2-digit',
   });
@@ -63,12 +64,13 @@ export function AIChatMessage({
   onRetrySend,
   retryDisabled = false,
 }: AIChatMessageProps) {
+  const { locale, t } = useI18n();
   const isUser = message.role === 'user';
   const isSafetyMode = !isUser && Boolean(message.safetyMode);
   const isLearningClaim = !isUser && Boolean(message.learningClaimRecorded);
   const deliveryState: ChatMessageDeliveryState =
     message.deliveryState ?? 'sent';
-  const formattedTime = formatMessageTime(message.created_at);
+  const formattedTime = formatMessageTime(message.created_at, locale);
 
   if (isUser) {
     const canRetry =
@@ -84,7 +86,7 @@ export function AIChatMessage({
 
     return (
       <article
-        aria-label="Your message"
+        aria-label={t('mentor.message.userMessageAria')}
         data-testid={`chat-message-user-${message.clientMessageId ?? message.id}`}
         className="flex flex-col items-end gap-1.5"
       >
@@ -118,7 +120,7 @@ export function AIChatMessage({
             >
               <SpinnerIcon className="block h-3.5 w-3.5 shrink-0 -translate-y-[0.5px]" />
               <span className="translate-y-[0.5px] leading-tight">
-                Sending...
+                {t('mentor.message.sending')}
               </span>
             </span>
           )}
@@ -136,7 +138,7 @@ export function AIChatMessage({
                 <AlertCircleIcon className="block h-3.5 w-3.5 shrink-0 -translate-y-[0.5px]" />
                 <span className="translate-y-[0.5px] leading-tight">
                   {message.errorMessage ||
-                    'Message could not be delivered. Your message is saved.'}
+                    t('mentor.message.deliveryFailedFallback')}
                 </span>
               </span>
               {canRetry && (
@@ -149,8 +151,12 @@ export function AIChatMessage({
                   <RefreshCwIcon className="block h-3.5 w-3.5 shrink-0 -translate-y-[0.5px]" />
                   <span className="translate-y-[0.5px] leading-tight">
                     {cooldownSeconds > 0
-                      ? `Retry in ${cooldownSeconds}s`
-                      : 'Retry'}
+                      ? t('mentor.message.retryIn', {
+                          seconds: formatNumber(cooldownSeconds, locale, {
+                            useGrouping: false,
+                          }),
+                        })
+                      : t('mentor.message.retry')}
                   </span>
                 </button>
               )}
@@ -166,7 +172,7 @@ export function AIChatMessage({
                 <AlertCircleIcon className="block h-3.5 w-3.5 shrink-0 -translate-y-[0.5px]" />
                 <span className="translate-y-[0.5px] leading-tight">
                   {message.errorMessage ||
-                    'Message could not be sent. Edit and send as a new message.'}
+                    t('mentor.message.permanentFailedFallback')}
                 </span>
               </span>
             </div>
@@ -180,8 +186,8 @@ export function AIChatMessage({
     <article
       aria-label={
         isSafetyMode
-          ? 'AI Mentor safety support message'
-          : 'AI Mentor response'
+          ? t('mentor.message.safetyMessageAria')
+          : t('mentor.message.assistantMessageAria')
       }
       data-testid={`chat-message-assistant-${message.id}`}
       data-variant={isSafetyMode ? 'safety_redirection' : 'assistant'}
@@ -216,12 +222,12 @@ export function AIChatMessage({
             {isSafetyMode && (
               <div
                 role="region"
-                aria-label="Support and care redirection"
+                aria-label={t('mentor.message.safetyRegionAria')}
                 className="mb-2 flex items-center gap-1.5 border-b border-amber-200/80 pb-2 text-xs font-semibold leading-tight text-amber-900 dark:border-amber-800/60 dark:text-amber-200"
               >
                 <WarningIcon className="block h-3.5 w-3.5 shrink-0 -translate-y-[0.5px]" />
                 <span className="translate-y-[0.5px] leading-tight">
-                  Support &amp; Care Resources (Non-Clinical Guidance)
+                  {t('mentor.message.safetyHeading')}
                 </span>
               </div>
             )}
@@ -237,10 +243,7 @@ export function AIChatMessage({
               className="inline-flex items-start gap-2 rounded-xl border border-sky-200/80 bg-sky-50/75 px-3 py-2 text-xs leading-relaxed text-sky-900 dark:border-sky-800/70 dark:bg-sky-950/40 dark:text-sky-200"
             >
               <InfoIcon className="mt-0.5 block h-3.5 w-3.5 shrink-0 text-sky-700 dark:text-sky-300" />
-              <span>
-                Recorded as conversation context only — complete a practice quiz
-                to verify topic progress.
-              </span>
+              <span>{t('mentor.message.learningClaimNote')}</span>
             </div>
           )}
 

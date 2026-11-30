@@ -1,4 +1,7 @@
+'use client';
+
 import type { ReactNode } from 'react';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { cn } from '@/components/ui/cn';
 import { CheckCircleIcon, ClockIcon, TargetIcon } from '@/components/ui/icons';
 import {
@@ -29,32 +32,32 @@ export type MilestoneCardProps = {
 };
 
 type MilestoneMeta = {
-  label: string;
+  labelKey: `roadmap.milestoneStatuses.${MilestoneStatus}`;
   badgeClass: string;
   renderIcon: () => ReactNode;
 };
 
 const MILESTONE_STATUS_META: Record<MilestoneStatus, MilestoneMeta> = {
   pending: {
-    label: 'Pending',
+    labelKey: 'roadmap.milestoneStatuses.pending',
     badgeClass:
       'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
     renderIcon: () => <TargetIcon className="h-3.5 w-3.5" />,
   },
   in_progress: {
-    label: 'In Progress',
+    labelKey: 'roadmap.milestoneStatuses.in_progress',
     badgeClass:
       'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-800/80 dark:bg-teal-950/50 dark:text-teal-200',
     renderIcon: () => <ClockIcon className="h-3.5 w-3.5" />,
   },
   completed: {
-    label: 'Completed',
+    labelKey: 'roadmap.milestoneStatuses.completed',
     badgeClass:
       'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-200',
     renderIcon: () => <CheckCircleIcon className="h-3.5 w-3.5" />,
   },
   archived: {
-    label: 'Archived',
+    labelKey: 'roadmap.milestoneStatuses.archived',
     badgeClass:
       'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
     renderIcon: () => <TargetIcon className="h-3.5 w-3.5" />,
@@ -78,6 +81,7 @@ export function MilestoneCard({
   action,
   className,
 }: MilestoneCardProps) {
+  const { locale, t } = useI18n();
   const safeTotal = Math.max(0, totalTopics);
   const showProgress =
     status !== 'archived' && typeof completedTopics === 'number';
@@ -89,6 +93,8 @@ export function MilestoneCard({
       ? 0
       : Math.min(100, Math.round((safeCompleted / safeTotal) * 100));
   const meta = MILESTONE_STATUS_META[status];
+  const formattedCompleted = formatNumber(safeCompleted, locale);
+  const formattedTotal = formatNumber(safeTotal, locale);
 
   return (
     <article
@@ -106,7 +112,7 @@ export function MilestoneCard({
             )}
           >
             {meta.renderIcon()}
-            <span>{meta.label}</span>
+            <span>{t(meta.labelKey)}</span>
           </span>
           <h4
             dir="auto"
@@ -131,21 +137,35 @@ export function MilestoneCard({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
             <span>
-              {safeCompleted} / {safeTotal} topics
+              {t('roadmap.milestoneCard.topicsFraction', {
+                completed: formattedCompleted,
+                total: formattedTotal,
+              })}
             </span>
-            <span className="font-mono">{percent}%</span>
+            <span className="font-mono">
+              {formatNumber(percent, locale)}%
+            </span>
           </div>
           <progress
             value={safeCompleted}
             max={Math.max(1, safeTotal)}
-            aria-label={`${title}: ${safeCompleted} of ${safeTotal} topics completed`}
+            aria-label={t('roadmap.milestoneCard.progressAria', {
+              title,
+              completed: formattedCompleted,
+              total: formattedTotal,
+            })}
             className="h-2 w-full overflow-hidden rounded-full bg-slate-100 accent-teal-600 dark:bg-slate-800"
           />
         </div>
       ) : (
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          {safeTotal} {safeTotal === 1 ? 'topic' : 'topics'} · Historical
-          progress preserved (not shown in archived draft snapshot)
+          {safeTotal === 1
+            ? t('roadmap.milestoneCard.archivedSummarySingular', {
+                count: formattedTotal,
+              })
+            : t('roadmap.milestoneCard.archivedSummaryPlural', {
+                count: formattedTotal,
+              })}
         </p>
       )}
 

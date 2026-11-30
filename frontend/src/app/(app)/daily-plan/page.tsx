@@ -4,6 +4,7 @@ import { getProfile } from '@/lib/api/client';
 import { logoutAction } from '@/lib/auth/actions';
 import { getAuthenticatedShellUser } from '@/lib/auth/shell-user';
 import { getAppSessionStateResult } from '@/lib/auth/user';
+import { getServerTranslations } from '@/lib/i18n/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { DailyPlanView } from '@/components/learning/daily-plan-view';
 import { Alert } from '@/components/ui/alert';
@@ -39,7 +40,10 @@ export default async function DailyPlanPage({
     ? `/daily-plan?roadmap_id=${encodeURIComponent(initialRoadmapId)}`
     : '/daily-plan';
 
-  const result = await getAppSessionStateResult();
+  const [{ t }, result] = await Promise.all([
+    getServerTranslations(),
+    getAppSessionStateResult(),
+  ]);
 
   if (result.status === 'unauthenticated') {
     redirect('/login');
@@ -53,18 +57,18 @@ export default async function DailyPlanPage({
           <main className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center">
             <div className="flex flex-col gap-5 rounded-xl border border-border-default bg-surface-raised p-6 shadow-md sm:p-8">
               <h1 className="text-heading-lg text-text-primary">
-                Service Temporarily Unavailable
+                {t('dailyPlan.transientError.title')}
               </h1>
               <Alert variant="error_retryable" role="alert">
-                We could not load your daily plan right now. Please try again in a moment.
+                {t('dailyPlan.transientError.body')}
               </Alert>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link href={retryHref} className={primaryLinkClass}>
-                  Try Again
+                  {t('dailyPlan.transientError.tryAgain')}
                 </Link>
                 <form action={logoutAction}>
                   <Button type="submit" variant="secondary" size="md">
-                    Sign Out
+                    {t('nav.signOut')}
                   </Button>
                 </form>
               </div>

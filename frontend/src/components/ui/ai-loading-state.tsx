@@ -9,6 +9,7 @@ import {
   type JobStatusDTO,
 } from '@/lib/api/client';
 import { mapApiError } from '@/lib/api/error-mapper';
+import { useI18n } from '@/lib/i18n';
 import { Button } from './button';
 import { cn } from './cn';
 import { AlertCircleIcon, CheckCircleIcon, SpinnerIcon } from './icons';
@@ -64,9 +65,12 @@ function getRetryAfterSeconds(job: JobAcceptedDTO | JobStatusDTO): number {
   return 3;
 }
 
-function resolveJobFailureCopy(jobError: JobStatusDTO['error']): string {
+function resolveJobFailureCopy(
+  jobError: JobStatusDTO['error'],
+  fallbackMessage: string,
+): string {
   if (!jobError?.code) {
-    return "We couldn't generate this right now. Your information has been saved. Please try again.";
+    return fallbackMessage;
   }
   return mapApiError(
     new ApiError(502, '', jobError.code, undefined, [], jobError.retryable),
@@ -90,6 +94,7 @@ export function AILoadingState({
   skeletonCount = 3,
   className,
 }: AILoadingStateProps) {
+  const { t } = useI18n();
   const [polled, setPolled] = useState<PolledSnapshot | null>(null);
   const [pollFailure, setPollFailure] = useState<PollFailureSnapshot | null>(
     null,
@@ -232,21 +237,27 @@ export function AILoadingState({
 
   const statusText =
     uiState === 'queued'
-      ? 'Queued for processing...'
+      ? t('ai.loading.statusQueued')
       : uiState === 'preparing'
-        ? 'Preparing your personalized content...'
+        ? t('ai.loading.statusPreparing')
         : uiState === 'succeeded'
-          ? 'Ready.'
-          : activePollFailure ?? resolveJobFailureCopy(effectiveError);
+          ? t('ai.loading.statusSucceeded')
+          : activePollFailure ??
+            resolveJobFailureCopy(effectiveError, t('ai.loading.fallbackError'));
 
   const chipLabel =
     uiState === 'queued'
-      ? 'Queued'
+      ? t('ai.loading.chipQueued')
       : uiState === 'preparing'
-        ? 'Preparing'
+        ? t('ai.loading.chipPreparing')
         : uiState === 'succeeded'
-          ? 'Completed'
-          : 'Needs retry';
+          ? t('ai.loading.chipSucceeded')
+          : t('ai.loading.chipFailed');
+
+  const savedReassuranceText = t('ai.loading.dataSavedReassurance');
+  const hasSavedReassurance =
+    /your information has been saved/i.test(statusText) ||
+    statusText.includes(savedReassuranceText);
 
   const isPollRecovery = Boolean(activePollFailure);
   const canRetry =
@@ -314,18 +325,17 @@ export function AILoadingState({
             <p className="text-body-sm text-text-secondary" dir="auto">
               {statusText}
             </p>
-            {uiState === 'failed_retryable' &&
-              !/your information has been saved/i.test(statusText) && (
-                <p className="text-body-sm font-medium" dir="auto">
-                  Your information has been saved.
-                </p>
-              )}
+            {uiState === 'failed_retryable' && !hasSavedReassurance && (
+              <p className="text-body-sm font-medium" dir="auto">
+                {savedReassuranceText}
+              </p>
+            )}
           </div>
         </div>
 
         {uiState === 'failed_retryable' && canRetry && (
           <Button size="sm" variant="secondary" onClick={handleRetry}>
-            Retry
+            {t('ai.loading.retry')}
           </Button>
         )}
       </div>

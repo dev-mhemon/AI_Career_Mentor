@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useState, type KeyboardEvent } from 'react';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { cn } from '@/components/ui/cn';
 
 export type StarRatingProps = {
@@ -64,10 +65,12 @@ export function StarRating({
   value,
   onChange,
   disabled = false,
-  ariaLabel = 'Rate this content',
+  ariaLabel,
   size = 'md',
   className,
 }: StarRatingProps) {
+  const { locale, t } = useI18n();
+  const resolvedAriaLabel = ariaLabel ?? t('ai.starRating.defaultAriaLabel');
   const [hoveredStar, setHoveredStar] = useState<number | null>(null);
   const starButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -111,7 +114,7 @@ export function StarRating({
   return (
     <div
       role="radiogroup"
-      aria-label={ariaLabel}
+      aria-label={resolvedAriaLabel}
       onMouseLeave={() => setHoveredStar(null)}
       className={cn('inline-flex items-center gap-1', className)}
     >
@@ -119,6 +122,13 @@ export function StarRating({
         const isSelected = value === star;
         const isTabStop = isSelected || (value === null && star === 1);
         const isFilled = star <= activeVisualStar;
+        const formattedStar = formatNumber(star, locale, {
+          useGrouping: false,
+        });
+        const starAriaLabel =
+          star === 1
+            ? t('ai.starRating.starSingular', { count: formattedStar })
+            : t('ai.starRating.starPlural', { count: formattedStar });
 
         return (
           <button
@@ -129,7 +139,7 @@ export function StarRating({
             type="button"
             role="radio"
             aria-checked={isSelected}
-            aria-label={`${star} ${star === 1 ? 'star' : 'stars'}`}
+            aria-label={starAriaLabel}
             tabIndex={isTabStop ? 0 : -1}
             disabled={disabled}
             onMouseEnter={() => {

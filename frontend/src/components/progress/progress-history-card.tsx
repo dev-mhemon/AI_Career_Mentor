@@ -1,5 +1,8 @@
+'use client';
+
 import Link from 'next/link';
 import type { CareerLevel, ProgressHistoryItemDTO } from '@/lib/api/client';
+import { formatDate, useI18n } from '@/lib/i18n';
 import {
   BookOpenIcon,
   ChevronRightIcon,
@@ -13,23 +16,16 @@ export interface ProgressHistoryCardProps {
   skillName?: string;
 }
 
-const LEVEL_LABELS: Record<CareerLevel, string> = {
-  junior: 'Junior',
-  mid: 'Mid-Level',
-  senior: 'Senior',
+const LEVEL_LABEL_KEYS: Record<
+  CareerLevel,
+  | 'progress.levels.junior'
+  | 'progress.levels.mid'
+  | 'progress.levels.senior'
+> = {
+  junior: 'progress.levels.junior',
+  mid: 'progress.levels.mid',
+  senior: 'progress.levels.senior',
 };
-
-function formatTimestamp(iso: string): string {
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) {
-    return iso;
-  }
-  return parsed.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
 
 /**
  * SPEC #24 `ProgressHistoryCard`:
@@ -41,8 +37,17 @@ export function ProgressHistoryCard({
   item,
   skillName,
 }: ProgressHistoryCardProps) {
+  const { locale, t } = useI18n();
   const isStateChange = item.event === 'state_change';
-  const formattedDate = formatTimestamp(item.occurred_at);
+  const formattedDate = formatDate(item.occurred_at, locale, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  const levelLabel =
+    item.career_level in LEVEL_LABEL_KEYS
+      ? t(LEVEL_LABEL_KEYS[item.career_level])
+      : item.career_level;
 
   return (
     <article
@@ -59,12 +64,14 @@ export function ProgressHistoryCard({
               <BookOpenIcon className="block h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
             )}
             <span>
-              {isStateChange ? 'Mastery State Updated' : 'Practice Evidence Added'}
+              {isStateChange
+                ? t('progress.history.stateUpdated')
+                : t('progress.history.evidenceAdded')}
             </span>
           </span>
 
           <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium leading-none text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-            {LEVEL_LABELS[item.career_level] ?? item.career_level}
+            {levelLabel}
           </span>
 
           <span className="inline-flex items-center gap-1 text-xs leading-none text-slate-500 dark:text-slate-400">
@@ -78,7 +85,7 @@ export function ProgressHistoryCard({
             dir="auto"
             className="text-body-md font-semibold text-slate-900 dark:text-slate-100"
           >
-            {skillName ?? 'Skill Progress'}
+            {skillName ?? t('progress.history.skillFallback')}
           </h3>
 
           {item.from_state &&
@@ -111,7 +118,7 @@ export function ProgressHistoryCard({
             className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium leading-none text-slate-700 shadow-2xs transition-colors hover:border-slate-300 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto"
           >
             <BookOpenIcon className="block h-3.5 w-3.5 shrink-0" />
-            <span>View Quiz Attempt</span>
+            <span>{t('progress.history.viewQuizAttempt')}</span>
           </Link>
         </div>
       )}

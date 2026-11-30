@@ -14,6 +14,7 @@ import {
   type SkillProgressDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatDate, formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -52,18 +53,27 @@ const ROADMAPS_REQUEST_TIMEOUT_MS = 15_000;
 
 const PROGRESS_TABS: ReadonlyArray<{
   key: ProgressTabKey;
-  label: string;
+  labelKey:
+    | 'progress.view.tabs.overview'
+    | 'progress.view.tabs.sharedSkills'
+    | 'progress.view.tabs.weakAreas'
+    | 'progress.view.tabs.history';
 }> = [
-  { key: 'overview', label: 'Overview' },
-  { key: 'shared_skills', label: 'Shared Skills' },
-  { key: 'weak_areas', label: 'Weak Areas' },
-  { key: 'history', label: 'History' },
+  { key: 'overview', labelKey: 'progress.view.tabs.overview' },
+  { key: 'shared_skills', labelKey: 'progress.view.tabs.sharedSkills' },
+  { key: 'weak_areas', labelKey: 'progress.view.tabs.weakAreas' },
+  { key: 'history', labelKey: 'progress.view.tabs.history' },
 ];
 
-const LEVEL_LABELS: Record<CareerLevel, string> = {
-  junior: 'Junior',
-  mid: 'Mid-Level',
-  senior: 'Senior',
+const LEVEL_LABEL_KEYS: Record<
+  CareerLevel,
+  | 'progress.levels.junior'
+  | 'progress.levels.mid'
+  | 'progress.levels.senior'
+> = {
+  junior: 'progress.levels.junior',
+  mid: 'progress.levels.mid',
+  senior: 'progress.levels.senior',
 };
 
 const primaryLinkClass =
@@ -71,21 +81,6 @@ const primaryLinkClass =
 
 const secondaryLinkClass =
   'inline-flex h-10 min-h-11 w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-4 text-label-md font-medium leading-none text-slate-700 shadow-2xs transition-colors duration-(--duration-fast) ease-standard hover:border-slate-300 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto';
-
-function formatShortDate(iso: string | null): string {
-  if (!iso) {
-    return 'No evidence yet';
-  }
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) {
-    return iso;
-  }
-  return d.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
 
 /**
  * Collapses duplicate `achievement_history` pairs where both `'state_change'` and `'evidence_added'`
@@ -141,6 +136,7 @@ export function ProgressView({
   initialHistoryNextCursor = null,
   initialRoadmaps,
 }: ProgressViewProps) {
+  const { locale, t } = useI18n();
   const tabListId = useId();
   const [activeTab, setActiveTab] = useState<ProgressTabKey>('overview');
   const [selectedRoadmapId, setSelectedRoadmapId] = useState<string>('');
@@ -613,43 +609,53 @@ export function ProgressView({
         )
       : 0;
 
+  const formatShortDate = (iso: string | null): string => {
+    if (!iso) {
+      return t('progress.view.noEvidenceYet');
+    }
+    return formatDate(iso, locale, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  };
+
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       {/* Header & Breadcrumb */}
       <header className="flex flex-col gap-3 border-b border-slate-200/80 pb-5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
         <div className="min-w-0 flex-1">
           <nav
-            aria-label="Breadcrumb"
+            aria-label={t('progress.view.breadcrumbAria')}
             className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400"
           >
             <Link
               href="/dashboard"
               className="inline-flex items-center leading-none transition-colors hover:text-slate-800 dark:hover:text-slate-200"
             >
-              Dashboard
+              {t('progress.view.breadcrumbDashboard')}
             </Link>
             <ChevronRightIcon className="block h-3.5 w-3.5 shrink-0 text-slate-400" />
             <span className="inline-flex items-center leading-none text-slate-700 dark:text-slate-200">
-              Progress
+              {t('progress.view.breadcrumbProgress')}
             </span>
           </nav>
           <h1 className="mt-1.5 text-heading-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-            Skill Progress &amp; Topic Mastery
+            {t('progress.view.title')}
           </h1>
           <p className="mt-1 w-full max-w-xl text-pretty text-body-sm text-slate-600 dark:text-slate-400">
-            Level-scoped skill mastery backed by verified Practice Quiz and AI
-            Practice Review evidence across your roadmaps.
+            {t('progress.view.subtitle')}
           </p>
         </div>
 
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:shrink-0 sm:flex-row sm:items-center">
           <Link href="/daily-plan" className={secondaryLinkClass}>
             <CalendarDaysIcon className="block h-4 w-4 shrink-0" />
-            <span>Daily Plan</span>
+            <span>{t('progress.view.dailyPlan')}</span>
           </Link>
           <Link href="/today" className={primaryLinkClass}>
             <BookOpenIcon className="block h-4 w-4 shrink-0" />
-            <span>Today&apos;s Learning</span>
+            <span>{t('progress.view.todaysLearning')}</span>
           </Link>
         </div>
       </header>
@@ -657,20 +663,20 @@ export function ProgressView({
       {/* Mastery KPI Summary Strip */}
       {activeProgressData && (
         <section
-          aria-label="Mastery summary metrics"
+          aria-label={t('progress.view.kpiAria')}
           className="grid grid-cols-2 gap-3 sm:grid-cols-5"
         >
           <div className="col-span-2 flex flex-col justify-between gap-2 rounded-2xl border border-teal-200/80 bg-white p-4 shadow-xs sm:col-span-1 dark:border-teal-900/60 dark:bg-slate-900">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Roadmap Topics
+              {t('progress.view.kpiRoadmapTopics')}
             </span>
             <p className="font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-              {roadmapProgress?.items_completed ?? 0} /{' '}
-              {roadmapProgress?.items_total ?? 0}
+              {formatNumber(roadmapProgress?.items_completed ?? 0, locale)} /{' '}
+              {formatNumber(roadmapProgress?.items_total ?? 0, locale)}
             </p>
             <div
               role="progressbar"
-              aria-label="Roadmap items completed"
+              aria-label={t('progress.view.kpiRoadmapProgressAria')}
               aria-valuenow={roadmapCompletionPct}
               aria-valuemin={0}
               aria-valuemax={100}
@@ -685,49 +691,49 @@ export function ProgressView({
 
           <div className="flex flex-col justify-between gap-1 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
-              Proficient
+              {t('progress.states.proficient')}
             </span>
             <p className="font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-              {countsByState.proficient}
+              {formatNumber(countsByState.proficient, locale)}
             </p>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              Repeated strong evidence
+              {t('progress.view.kpiProficientHint')}
             </span>
           </div>
 
           <div className="flex flex-col justify-between gap-1 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
-              Practicing
+              {t('progress.states.practicing')}
             </span>
             <p className="font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-              {countsByState.practicing}
+              {formatNumber(countsByState.practicing, locale)}
             </p>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              Active hands-on practice
+              {t('progress.view.kpiPracticingHint')}
             </span>
           </div>
 
           <div className="flex flex-col justify-between gap-1 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <span className="text-xs font-medium text-sky-700 dark:text-sky-300">
-              Learning
+              {t('progress.states.learning')}
             </span>
             <p className="font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-              {countsByState.learning}
+              {formatNumber(countsByState.learning, locale)}
             </p>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              Foundational study
+              {t('progress.view.kpiLearningHint')}
             </span>
           </div>
 
           <div className="flex flex-col justify-between gap-1 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Not Started
+              {t('progress.states.not_started')}
             </span>
             <p className="font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-              {countsByState.not_started}
+              {formatNumber(countsByState.not_started, locale)}
             </p>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              Scheduled ahead
+              {t('progress.view.kpiNotStartedHint')}
             </span>
           </div>
         </section>
@@ -735,8 +741,8 @@ export function ProgressView({
 
       {/* Accessible 4-Tab Bar */}
       <SegmentedTabs
-        label="Progress Views"
-        ariaLabel="Skill progress views"
+        label={t('progress.view.tabsLabel')}
+        ariaLabel={t('progress.view.tabsAria')}
         idPrefix={tabListId}
         panelId={`${tabListId}-panel`}
         activeId={activeTab}
@@ -750,11 +756,11 @@ export function ProgressView({
                 : null;
           return {
             id: tab.key,
-            label: tab.label,
+            label: t(tab.labelKey),
             badge:
               badgeCount !== null && badgeCount > 0 ? (
                 <span className="inline-flex shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold leading-none tabular-nums text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                  {badgeCount}
+                  {formatNumber(badgeCount, locale)}
                 </span>
               ) : undefined,
           };
@@ -764,14 +770,14 @@ export function ProgressView({
       {/* Filters Bar (for Overview & Shared Skills & Weak Areas) */}
       {activeTab !== 'history' && (
         <section
-          aria-label="Filter skill progress"
+          aria-label={t('progress.view.filters.regionAria')}
           className="flex flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs sm:flex-row sm:flex-wrap sm:items-end sm:justify-between dark:border-slate-800 dark:bg-slate-900"
         >
           {isLoadingInitialFilterBar ? (
             <div
               data-testid="progress-filter-skeleton"
               aria-busy="true"
-              aria-label="Loading progress filters"
+              aria-label={t('progress.view.filters.loadingAria')}
               className="flex w-full flex-col gap-3 sm:flex-row sm:items-end"
             >
               <div className="grid flex-1 grid-cols-1 items-end gap-3 sm:grid-cols-3">
@@ -790,17 +796,24 @@ export function ProgressView({
                 <div className="flex flex-col gap-1">
                   <Select
                     id={`${tabListId}-filter-roadmap`}
-                    label="Roadmap"
-                    aria-label="Filter by roadmap"
+                    label={t('progress.view.filters.roadmapLabel')}
+                    aria-label={t('progress.view.filters.roadmapAria')}
                     value={selectedRoadmapId}
                     disabled={isLoadingRoadmaps}
                     onChange={(e) => setSelectedRoadmapId(e.target.value)}
                     className="!h-11 !rounded-xl"
                     options={[
-                      { value: '', label: 'Focused Roadmap (Default)' },
+                      {
+                        value: '',
+                        label: t('progress.view.filters.focusedRoadmapDefault'),
+                      },
                       ...roadmaps.map((rm) => ({
                         value: rm.id,
-                        label: `${rm.role_name}${rm.is_focus ? ' (Focus)' : ''}`,
+                        label: rm.is_focus
+                          ? t('progress.view.filters.roadmapFocusOption', {
+                              name: rm.role_name,
+                            })
+                          : rm.role_name,
                       })),
                     ]}
                   />
@@ -809,7 +822,7 @@ export function ProgressView({
                       role="status"
                       className="flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300"
                     >
-                      <span>Couldn&apos;t load roadmap list.</span>
+                      <span>{t('progress.view.filters.roadmapsLoadError')}</span>
                       <button
                         type="button"
                         onClick={() =>
@@ -817,7 +830,7 @@ export function ProgressView({
                         }
                         className="shrink-0 cursor-pointer font-medium text-teal-700 underline underline-offset-2 hover:text-teal-800 dark:text-teal-300 dark:hover:text-teal-200"
                       >
-                        Retry roadmaps
+                        {t('progress.view.filters.retryRoadmaps')}
                       </button>
                     </div>
                   )}
@@ -825,25 +838,28 @@ export function ProgressView({
 
                 <Select
                   id={`${tabListId}-filter-career-level`}
-                  label="Career Level"
-                  aria-label="Filter by career level"
+                  label={t('progress.view.filters.careerLevelLabel')}
+                  aria-label={t('progress.view.filters.careerLevelAria')}
                   value={selectedCareerLevel}
                   onChange={(e) =>
                     setSelectedCareerLevel(e.target.value as CareerLevel | '')
                   }
                   className="!h-11 !rounded-xl"
                   options={[
-                    { value: '', label: 'All Target Levels' },
-                    { value: 'junior', label: 'Junior' },
-                    { value: 'mid', label: 'Mid-Level' },
-                    { value: 'senior', label: 'Senior' },
+                    {
+                      value: '',
+                      label: t('progress.view.filters.allTargetLevels'),
+                    },
+                    { value: 'junior', label: t('progress.levels.junior') },
+                    { value: 'mid', label: t('progress.levels.mid') },
+                    { value: 'senior', label: t('progress.levels.senior') },
                   ]}
                 />
 
                 <Select
                   id={`${tabListId}-filter-mastery-state`}
-                  label="Mastery State"
-                  aria-label="Filter by mastery state"
+                  label={t('progress.view.filters.masteryStateLabel')}
+                  aria-label={t('progress.view.filters.masteryStateAria')}
                   value={selectedLearningState}
                   onChange={(e) =>
                     setSelectedLearningState(
@@ -852,11 +868,26 @@ export function ProgressView({
                   }
                   className="!h-11 !rounded-xl"
                   options={[
-                    { value: '', label: 'All Mastery States' },
-                    { value: 'not_started', label: 'Not Started' },
-                    { value: 'learning', label: 'Learning' },
-                    { value: 'practicing', label: 'Practicing' },
-                    { value: 'proficient', label: 'Proficient' },
+                    {
+                      value: '',
+                      label: t('progress.view.filters.allMasteryStates'),
+                    },
+                    {
+                      value: 'not_started',
+                      label: t('progress.states.not_started'),
+                    },
+                    {
+                      value: 'learning',
+                      label: t('progress.states.learning'),
+                    },
+                    {
+                      value: 'practicing',
+                      label: t('progress.states.practicing'),
+                    },
+                    {
+                      value: 'proficient',
+                      label: t('progress.states.proficient'),
+                    },
                   ]}
                 />
               </div>
@@ -867,7 +898,7 @@ export function ProgressView({
                 onClick={handleClearFilters}
                 className="inline-flex h-11 min-h-11 w-full shrink-0 cursor-pointer items-center justify-center self-end whitespace-nowrap rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 disabled:cursor-not-allowed disabled:border-slate-200/80 disabled:bg-slate-50 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:disabled:border-slate-800 dark:disabled:bg-slate-900/50 dark:disabled:text-slate-500 sm:w-auto"
               >
-                <span>Clear Filters</span>
+                <span>{t('progress.view.filters.clearFilters')}</span>
               </button>
             </>
           )}
@@ -887,7 +918,7 @@ export function ProgressView({
             {isLoadingProgress && (
               <section
                 aria-busy="true"
-                aria-label="Loading skill progress"
+                aria-label={t('progress.view.loadingSkillsAria')}
                 className="flex flex-col gap-3"
               >
                 {[0, 1, 2].map((idx) => (
@@ -915,7 +946,7 @@ export function ProgressView({
                     className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
                   >
                     <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-                    <span>Try Again</span>
+                    <span>{t('progress.view.tryAgain')}</span>
                   </Button>
                 </div>
               </section>
@@ -935,17 +966,17 @@ export function ProgressView({
                       <div className="space-y-1.5">
                         <h2 className="text-heading-lg font-semibold text-slate-900 dark:text-slate-100">
                           {hasActiveFilters
-                            ? 'No skills match your active filters'
+                            ? t('progress.view.emptyFilteredTitle')
                             : activeTab === 'shared_skills'
-                              ? 'No cross-roadmap shared skills yet'
-                              : 'No skill progress recorded yet'}
+                              ? t('progress.view.emptySharedTitle')
+                              : t('progress.view.emptyOverviewTitle')}
                         </h2>
                         <p className="max-w-2xl text-body-sm text-slate-600 dark:text-slate-400">
                           {hasActiveFilters
-                            ? 'Clear your career level or mastery state filters to view all tracked skills.'
+                            ? t('progress.view.emptyFilteredDescription')
                             : activeTab === 'shared_skills'
-                              ? 'When a skill appears across multiple active career roadmaps, your level-scoped progress is shared automatically here.'
-                              : 'Lock a career roadmap and complete your first Daily Practice Quiz on Today to start building level-scoped skill evidence.'}
+                              ? t('progress.view.emptySharedDescription')
+                              : t('progress.view.emptyOverviewDescription')}
                         </p>
                       </div>
                       <div className="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:items-center">
@@ -964,14 +995,16 @@ export function ProgressView({
                                 loading={
                                   loadingMoreSkillsKey === progressQueryKey
                                 }
-                                loadingText="Loading more skills..."
+                                loadingText={t(
+                                  'progress.view.loadingMoreSkills',
+                                )}
                                 onClick={() => void handleLoadMoreSkills()}
                                 className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
                               >
                                 <span>
                                   {activeSkillsPaginationError
-                                    ? 'Retry Load More Skills'
-                                    : 'Load More Skills'}
+                                    ? t('progress.view.retryLoadMoreSkills')
+                                    : t('progress.view.loadMoreSkills')}
                                 </span>
                               </Button>
                             </div>
@@ -983,20 +1016,22 @@ export function ProgressView({
                             onClick={handleClearFilters}
                             className="w-full shrink-0 justify-center whitespace-nowrap sm:w-auto"
                           >
-                            <span>Clear Filters</span>
+                            <span>
+                              {t('progress.view.filters.clearFilters')}
+                            </span>
                           </Button>
                         ) : (
                           <>
                             <Link href="/today" className={primaryLinkClass}>
                               <BookOpenIcon className="block h-4 w-4 shrink-0" />
-                              <span>Today&apos;s Learning</span>
+                              <span>{t('progress.view.todaysLearning')}</span>
                             </Link>
                             <Link
                               href="/roadmaps"
                               className={secondaryLinkClass}
                             >
                               <CompassIcon className="block h-4 w-4 shrink-0" />
-                              <span>View Roadmaps</span>
+                              <span>{t('progress.view.viewRoadmaps')}</span>
                             </Link>
                           </>
                         )}
@@ -1007,82 +1042,98 @@ export function ProgressView({
 
                 return (
                   <div className="flex flex-col gap-3">
-                    {list.map((skill) => (
-                      <article
-                        key={`${skill.skill_id}:${skill.career_level}`}
-                        data-skill-id={skill.skill_id}
-                        className="flex flex-col gap-3 rounded-xl border border-slate-200/90 bg-white p-4 shadow-xs transition-shadow hover:shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5 dark:border-slate-800 dark:bg-slate-900"
-                      >
-                        <div className="flex min-w-0 flex-1 flex-col gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3
-                              dir="auto"
-                              className="text-body-md font-semibold text-slate-900 dark:text-slate-100"
-                            >
-                              {skill.name}
-                            </h3>
-                            <SkillProgressBadge state={skill.learning_state} />
-                            <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium leading-none text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                              {LEVEL_LABELS[skill.career_level] ??
-                                skill.career_level}
-                            </span>
-                            {skill.weak_area && (
-                              <span className="inline-flex items-center justify-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold leading-none text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200">
-                                <AlertCircleIcon className="block h-3.5 w-3.5 shrink-0" />
-                                <span>Needs Focus</span>
+                    {list.map((skill) => {
+                      const skillLevelLabel =
+                        skill.career_level in LEVEL_LABEL_KEYS
+                          ? t(LEVEL_LABEL_KEYS[skill.career_level])
+                          : skill.career_level;
+                      return (
+                        <article
+                          key={`${skill.skill_id}:${skill.career_level}`}
+                          data-skill-id={skill.skill_id}
+                          className="flex flex-col gap-3 rounded-xl border border-slate-200/90 bg-white p-4 shadow-xs transition-shadow hover:shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5 dark:border-slate-800 dark:bg-slate-900"
+                        >
+                          <div className="flex min-w-0 flex-1 flex-col gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3
+                                dir="auto"
+                                className="text-body-md font-semibold text-slate-900 dark:text-slate-100"
+                              >
+                                {skill.name}
+                              </h3>
+                              <SkillProgressBadge state={skill.learning_state} />
+                              <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium leading-none text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                {skillLevelLabel}
                               </span>
+                              {skill.weak_area && (
+                                <span className="inline-flex items-center justify-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold leading-none text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200">
+                                  <AlertCircleIcon className="block h-3.5 w-3.5 shrink-0" />
+                                  <span>
+                                    {t('progress.view.needsFocusBadge')}
+                                  </span>
+                                </span>
+                              )}
+                              {skill.shared_with_roadmap_ids.length > 0 && (
+                                <span className="inline-flex items-center justify-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium leading-none text-teal-800 dark:border-teal-800/70 dark:bg-teal-950/60 dark:text-teal-200">
+                                  <CompassIcon className="block h-3.5 w-3.5 shrink-0" />
+                                  <span>
+                                    {t(
+                                      skill.shared_with_roadmap_ids.length === 1
+                                        ? 'progress.view.sharedWithRoadmapsSingular'
+                                        : 'progress.view.sharedWithRoadmapsPlural',
+                                      {
+                                        count: formatNumber(
+                                          skill.shared_with_roadmap_ids.length,
+                                          locale,
+                                        ),
+                                      },
+                                    )}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+
+                            {skill.state_reason && (
+                              <p
+                                dir="auto"
+                                className="text-body-sm text-slate-600 dark:text-slate-400"
+                              >
+                                {skill.state_reason}
+                              </p>
                             )}
-                            {skill.shared_with_roadmap_ids.length > 0 && (
-                              <span className="inline-flex items-center justify-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium leading-none text-teal-800 dark:border-teal-800/70 dark:bg-teal-950/60 dark:text-teal-200">
-                                <CompassIcon className="block h-3.5 w-3.5 shrink-0" />
+
+                            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                              <span className="inline-flex items-center gap-1 leading-none">
+                                <ClockIcon className="block h-3.5 w-3.5 shrink-0" />
                                 <span>
-                                  Shared with{' '}
-                                  {skill.shared_with_roadmap_ids.length}{' '}
-                                  {skill.shared_with_roadmap_ids.length === 1
-                                    ? 'other roadmap'
-                                    : 'other roadmaps'}
+                                  {t('progress.view.lastEvidence', {
+                                    date: formatShortDate(
+                                      skill.last_evidence_at,
+                                    ),
+                                  })}
                                 </span>
                               </span>
-                            )}
+                            </div>
                           </div>
 
-                          {skill.state_reason && (
-                            <p
-                              dir="auto"
-                              className="text-body-sm text-slate-600 dark:text-slate-400"
+                          <div className="flex shrink-0 items-center">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedSkillForDetail({
+                                  skillId: skill.skill_id,
+                                  name: skill.name,
+                                })
+                              }
+                              className="inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium leading-none text-slate-700 shadow-2xs transition hover:border-teal-300 hover:bg-teal-50/60 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-teal-700 dark:hover:bg-teal-950/40 dark:hover:text-teal-300 sm:w-auto"
                             >
-                              {skill.state_reason}
-                            </p>
-                          )}
-
-                          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
-                            <span className="inline-flex items-center gap-1 leading-none">
-                              <ClockIcon className="block h-3.5 w-3.5 shrink-0" />
-                              <span>
-                                Last evidence:{' '}
-                                {formatShortDate(skill.last_evidence_at)}
-                              </span>
-                            </span>
+                              <EyeIcon className="block h-4 w-4 shrink-0" />
+                              <span>{t('progress.view.inspectEvidence')}</span>
+                            </button>
                           </div>
-                        </div>
-
-                        <div className="flex shrink-0 items-center">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSelectedSkillForDetail({
-                                skillId: skill.skill_id,
-                                name: skill.name,
-                              })
-                            }
-                            className="inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium leading-none text-slate-700 shadow-2xs transition hover:border-teal-300 hover:bg-teal-50/60 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-teal-700 dark:hover:bg-teal-950/40 dark:hover:text-teal-300 sm:w-auto"
-                          >
-                            <EyeIcon className="block h-4 w-4 shrink-0" />
-                            <span>Inspect Evidence</span>
-                          </button>
-                        </div>
-                      </article>
-                    ))}
+                        </article>
+                      );
+                    })}
 
                     {activeSkillsPaginationError && (
                       <Alert variant="error_retryable" role="alert">
@@ -1098,14 +1149,14 @@ export function ProgressView({
                             type="button"
                             variant="secondary"
                             loading={loadingMoreSkillsKey === progressQueryKey}
-                            loadingText="Loading more skills..."
+                            loadingText={t('progress.view.loadingMoreSkills')}
                             onClick={() => void handleLoadMoreSkills()}
                             className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
                           >
                             <span>
                               {activeSkillsPaginationError
-                                ? 'Retry Load More Skills'
-                                : 'Load More Skills'}
+                                ? t('progress.view.retryLoadMoreSkills')
+                                : t('progress.view.loadMoreSkills')}
                             </span>
                           </Button>
                         </div>
@@ -1122,7 +1173,7 @@ export function ProgressView({
             {isLoadingProgress && (
               <section
                 aria-busy="true"
-                aria-label="Loading weak areas"
+                aria-label={t('progress.view.loadingWeakAreasAria')}
                 className="flex flex-col gap-3"
               >
                 {[0, 1].map((idx) => (
@@ -1150,7 +1201,7 @@ export function ProgressView({
                     className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
                   >
                     <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-                    <span>Try Again</span>
+                    <span>{t('progress.view.tryAgain')}</span>
                   </Button>
                 </div>
               </section>
@@ -1161,12 +1212,10 @@ export function ProgressView({
               (weakAreas.length === 0 ? (
                 <section className="flex flex-col items-start gap-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8 dark:border-slate-800 dark:bg-slate-900">
                   <h2 className="text-heading-lg font-semibold text-slate-900 dark:text-slate-100">
-                    No weak areas flagged right now
+                    {t('progress.view.emptyWeakAreasTitle')}
                   </h2>
                   <p className="max-w-2xl text-body-sm text-slate-600 dark:text-slate-400">
-                    When a recent Practice Quiz or AI Practice Review indicates
-                    concepts that need reinforcement, those skills appear here
-                    with targeted recommendations.
+                    {t('progress.view.emptyWeakAreasDescription')}
                   </p>
                 </section>
               ) : (
@@ -1180,7 +1229,7 @@ export function ProgressView({
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="inline-flex items-center justify-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold leading-none text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200">
                             <AlertCircleIcon className="block h-3.5 w-3.5 shrink-0" />
-                            <span>Priority Review</span>
+                            <span>{t('progress.view.priorityReviewBadge')}</span>
                           </span>
                           <h3
                             dir="auto"
@@ -1208,7 +1257,7 @@ export function ProgressView({
                           className="inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium leading-none text-slate-700 shadow-2xs transition hover:border-teal-300 hover:bg-teal-50/60 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-teal-700 dark:hover:bg-teal-950/40 dark:hover:text-teal-300 sm:w-auto"
                         >
                           <EyeIcon className="block h-4 w-4 shrink-0" />
-                          <span>Inspect Evidence</span>
+                          <span>{t('progress.view.inspectEvidence')}</span>
                         </button>
                       </div>
                     </article>
@@ -1224,7 +1273,7 @@ export function ProgressView({
             {isLoadingHistory && (
               <section
                 aria-busy="true"
-                aria-label="Loading progress history"
+                aria-label={t('progress.view.loadingHistoryAria')}
                 className="flex flex-col gap-3"
               >
                 {[0, 1].map((idx) => (
@@ -1249,7 +1298,7 @@ export function ProgressView({
                     className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
                   >
                     <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-                    <span>Retry</span>
+                    <span>{t('progress.view.retry')}</span>
                   </Button>
                 </div>
               </section>
@@ -1260,12 +1309,10 @@ export function ProgressView({
               visibleHistoryItems.length === 0 && (
                 <section className="flex flex-col items-start gap-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8 dark:border-slate-800 dark:bg-slate-900">
                   <h2 className="text-heading-lg font-semibold text-slate-900 dark:text-slate-100">
-                    No mastery history events yet
+                    {t('progress.view.emptyHistoryTitle')}
                   </h2>
                   <p className="max-w-2xl text-body-sm text-slate-600 dark:text-slate-400">
-                    Eligible Practice Quiz and AI Practice Review evidence and
-                    level-scoped mastery state transitions are recorded here
-                    when mastery changes.
+                    {t('progress.view.emptyHistoryDescription')}
                   </p>
                 </section>
               )}
@@ -1294,11 +1341,11 @@ export function ProgressView({
                         type="button"
                         variant="secondary"
                         loading={loadingMoreHistoryKey === historyQueryKey}
-                        loadingText="Loading more history..."
+                        loadingText={t('progress.view.loadingMoreHistory')}
                         onClick={() => void handleLoadMoreHistory()}
                         className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
                       >
-                        <span>Load More History</span>
+                        <span>{t('progress.view.loadMoreHistory')}</span>
                       </Button>
                     </div>
                   )}

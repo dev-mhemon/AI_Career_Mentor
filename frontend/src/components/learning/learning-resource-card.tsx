@@ -1,4 +1,7 @@
+'use client';
+
 import type { ResourceType } from '@/lib/api/client';
+import { formatDate, useI18n } from '@/lib/i18n';
 import { cn } from '@/components/ui/cn';
 import { ExternalLinkIcon, GlobeIcon } from '@/components/ui/icons';
 
@@ -10,15 +13,6 @@ export interface LearningResourceCardProps {
   retrievedAt?: string | null;
   className?: string;
 }
-
-const RESOURCE_TYPE_LABELS: Record<ResourceType, string> = {
-  official_docs: 'Official Docs',
-  release_notes: 'Release Notes',
-  article: 'Article',
-  standard: 'Standard',
-  video: 'Video',
-  other: 'Resource',
-};
 
 const RESOURCE_TYPE_BADGE: Record<ResourceType, string> = {
   official_docs:
@@ -67,8 +61,20 @@ export function LearningResourceCard({
   retrievedAt,
   className,
 }: LearningResourceCardProps) {
+  const { locale, t } = useI18n();
   const { safeHref, domain } = resolveSafeHttpUrl(url);
-  const label = RESOURCE_TYPE_LABELS[resourceType] ?? 'Resource';
+  const label =
+    resourceType === 'official_docs'
+      ? t('today.resources.types.official_docs')
+      : resourceType === 'release_notes'
+        ? t('today.resources.types.release_notes')
+        : resourceType === 'article'
+          ? t('today.resources.types.article')
+          : resourceType === 'standard'
+            ? t('today.resources.types.standard')
+            : resourceType === 'video'
+              ? t('today.resources.types.video')
+              : t('today.resources.types.other');
   const badgeClass =
     RESOURCE_TYPE_BADGE[resourceType] ?? RESOURCE_TYPE_BADGE.other;
 
@@ -99,9 +105,16 @@ export function LearningResourceCard({
       </p>
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-slate-500 dark:text-slate-400">
-        <span dir="auto">Source: {publisher}</span>
+        <span dir="auto">{t('today.resources.source', { publisher })}</span>
         {retrievedAt && (
-          <span>Verified {retrievedAt.slice(0, 10)}</span>
+          <span>
+            {t('today.resources.verified', {
+              date:
+                locale === 'bn'
+                  ? formatDate(retrievedAt, locale)
+                  : retrievedAt.slice(0, 10),
+            })}
+          </span>
         )}
       </div>
     </div>
@@ -133,7 +146,7 @@ export function LearningResourceCard({
       {content}
       <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 transition-colors group-hover:border-teal-200 group-hover:bg-teal-50 group-hover:text-teal-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:group-hover:border-teal-800 dark:group-hover:bg-teal-950/60 dark:group-hover:text-teal-300">
         <ExternalLinkIcon className="block h-4 w-4 shrink-0" />
-        <span className="sr-only">(opens in new tab)</span>
+        <span className="sr-only">{t('today.resources.opensInNewTab')}</span>
       </span>
     </a>
   );

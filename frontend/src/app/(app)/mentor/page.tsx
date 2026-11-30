@@ -4,6 +4,7 @@ import type { MentorContextType } from '@/lib/api/client';
 import { logoutAction } from '@/lib/auth/actions';
 import { getAuthenticatedShellUser } from '@/lib/auth/shell-user';
 import { getAppSessionStateResult } from '@/lib/auth/user';
+import { getServerTranslations } from '@/lib/i18n/server';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { MentorChatView } from '@/components/mentor/mentor-chat-view';
 import { Alert } from '@/components/ui/alert';
@@ -84,6 +85,7 @@ export default async function MentorPage({ searchParams }: MentorPageProps) {
   }
 
   if (result.status === 'transient_error') {
+    const { t } = await getServerTranslations();
     return (
       <>
         <AppShellSync disabled />
@@ -91,19 +93,18 @@ export default async function MentorPage({ searchParams }: MentorPageProps) {
           <main className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center">
             <div className="flex flex-col gap-5 rounded-xl border border-border-default bg-surface-raised p-6 shadow-md sm:p-8">
               <h1 className="text-heading-lg text-text-primary">
-                Service Temporarily Unavailable
+                {t('mentor.page.unavailableTitle')}
               </h1>
               <Alert variant="error_retryable" role="alert">
-                We could not load your AI Career Mentor right now. Please try
-                again in a moment.
+                {t('mentor.page.unavailableMessage')}
               </Alert>
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link href={retryHref} className={primaryLinkClass}>
-                  Try Again
+                  {t('mentor.page.tryAgain')}
                 </Link>
                 <form action={logoutAction}>
                   <Button type="submit" variant="secondary" size="md">
-                    Sign Out
+                    {t('mentor.page.signOut')}
                   </Button>
                 </form>
               </div>

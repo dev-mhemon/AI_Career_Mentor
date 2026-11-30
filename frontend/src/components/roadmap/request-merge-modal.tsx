@@ -21,6 +21,7 @@ import {
   type UserMergeOrigin,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n, type TranslateFn } from '@/lib/i18n';
 import { AILoadingState } from '@/components/ui/ai-loading-state';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -65,36 +66,36 @@ export type RequestMergeModalProps = {
 
 type LevelOption = {
   value: CareerLevel;
-  label: string;
-  description: string;
+  labelKey: `roadmap.levels.${CareerLevel}`;
+  descriptionKey:
+    | 'roadmap.levels.juniorDescription'
+    | 'roadmap.levels.midDescription'
+    | 'roadmap.levels.seniorDescription';
 };
 
 const ALL_LEVELS: readonly LevelOption[] = [
   {
     value: 'junior',
-    label: 'Junior',
-    description:
-      'Core fundamentals, guided production tasks, and clean foundations.',
+    labelKey: 'roadmap.levels.junior',
+    descriptionKey: 'roadmap.levels.juniorDescription',
   },
   {
     value: 'mid',
-    label: 'Mid-Level',
-    description:
-      'Independent delivery, reliability patterns, testing, and debugging.',
+    labelKey: 'roadmap.levels.mid',
+    descriptionKey: 'roadmap.levels.midDescription',
   },
   {
     value: 'senior',
-    label: 'Senior',
-    description:
-      'System design trade-offs, scalability, observability, and architecture.',
+    labelKey: 'roadmap.levels.senior',
+    descriptionKey: 'roadmap.levels.seniorDescription',
   },
 ];
 
-const CHANGE_EXAMPLES: readonly string[] = [
-  'Add OpenTelemetry observability and structured logging topics',
-  'Strengthen SQL indexing and query performance tuning',
-  'Retire outdated legacy topics and prioritize modern testing practices',
-];
+const CHANGE_EXAMPLE_KEYS = [
+  'roadmap.mergeModal.example1',
+  'roadmap.mergeModal.example2',
+  'roadmap.mergeModal.example3',
+] as const;
 
 const MIN_INSTRUCTION_CHARS = 3;
 const MAX_INSTRUCTION_CHARS = 1_000;
@@ -192,7 +193,10 @@ function generateIdempotencyKey(): string {
   );
 }
 
-function resolveFailedJobMessage(jobStatus: JobStatusDTO): string {
+function resolveFailedJobMessage(
+  jobStatus: JobStatusDTO,
+  t: TranslateFn,
+): string {
   const rawMessage = jobStatus.error?.message?.trim();
   if (rawMessage) {
     return rawMessage;
@@ -209,10 +213,16 @@ function resolveFailedJobMessage(jobStatus: JobStatusDTO): string {
       ),
     ).message;
   }
-  return "We couldn't generate this right now. Your information has been saved. Please try again.";
+  return t('roadmap.mergeModal.failedJobFallback');
 }
 
-function StartDifferentRequestButton({ onClick }: { onClick: () => void }) {
+function StartDifferentRequestButton({
+  onClick,
+  label,
+}: {
+  onClick: () => void;
+  label: string;
+}) {
   return (
     <button
       type="button"
@@ -236,7 +246,7 @@ function StartDifferentRequestButton({ onClick }: { onClick: () => void }) {
         <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
         <path d="M3 3v5h5" />
       </svg>
-      <span>Start a different request</span>
+      <span>{label}</span>
     </button>
   );
 }
@@ -312,6 +322,7 @@ function RequestMergeModalContent({
   onClose,
   onMergeCreated,
 }: RequestMergeModalContentProps) {
+  const { locale, t } = useI18n();
   const instructionId = useId();
   const modeTabListId = useId();
   const modePanelId = `${modeTabListId}-panel`;
@@ -430,21 +441,35 @@ function RequestMergeModalContent({
     !roadmapGeneratorEnabled ||
     (mode === 'user_request' ? !isUserRequestValid : !isLevelChangeValid);
 
+  const formattedMinChars = formatNumber(MIN_INSTRUCTION_CHARS, locale, {
+    useGrouping: false,
+  });
+  const formattedMaxChars = formatNumber(MAX_INSTRUCTION_CHARS, locale, {
+    useGrouping: false,
+  });
+
   const liveInstructionError = (() => {
     if (validationError) {
       return validationError;
     }
     if (charCount > MAX_INSTRUCTION_CHARS) {
       return mode === 'level_change'
-        ? `Optional notes must be between ${MIN_INSTRUCTION_CHARS} and ${MAX_INSTRUCTION_CHARS} characters.`
-        : `Instruction must be ${MAX_INSTRUCTION_CHARS} characters or fewer.`;
+        ? t('roadmap.mergeModal.validationOptionalNotesRange', {
+            min: formattedMinChars,
+            max: formattedMaxChars,
+          })
+        : t('roadmap.mergeModal.validationInstructionMax', {
+            max: formattedMaxChars,
+          });
     }
     if (
       instructionTouched &&
       mode === 'user_request' &&
       charCount < MIN_INSTRUCTION_CHARS
     ) {
-      return `Describe the change in at least ${MIN_INSTRUCTION_CHARS} characters.`;
+      return t('roadmap.mergeModal.validationInstructionMin', {
+        min: formattedMinChars,
+      });
     }
     if (
       instructionTouched &&
@@ -452,7 +477,10 @@ function RequestMergeModalContent({
       charCount > 0 &&
       charCount < MIN_INSTRUCTION_CHARS
     ) {
-      return `Optional notes must be between ${MIN_INSTRUCTION_CHARS} and ${MAX_INSTRUCTION_CHARS} characters.`;
+      return t('roadmap.mergeModal.validationOptionalNotesRange', {
+        min: formattedMinChars,
+        max: formattedMaxChars,
+      });
     }
     return null;
   })();
@@ -503,21 +531,23 @@ function RequestMergeModalContent({
     if (mode === 'user_request') {
       if (charCount < MIN_INSTRUCTION_CHARS) {
         setValidationError(
-          `Describe the change in at least ${MIN_INSTRUCTION_CHARS} characters.`,
+          t('roadmap.mergeModal.validationInstructionMin', {
+            min: formattedMinChars,
+          }),
         );
         return;
       }
       if (charCount > MAX_INSTRUCTION_CHARS) {
         setValidationError(
-          `Instruction must be ${MAX_INSTRUCTION_CHARS} characters or fewer.`,
+          t('roadmap.mergeModal.validationInstructionMax', {
+            max: formattedMaxChars,
+          }),
         );
         return;
       }
     } else {
       if (!selectedLevel || selectedLevel === currentTargetLevel) {
-        setValidationError(
-          'Choose a Career Level different from the current roadmap level.',
-        );
+        setValidationError(t('roadmap.mergeModal.validationLevelRequired'));
         return;
       }
       if (
@@ -525,7 +555,10 @@ function RequestMergeModalContent({
         (charCount < MIN_INSTRUCTION_CHARS || charCount > MAX_INSTRUCTION_CHARS)
       ) {
         setValidationError(
-          `Optional notes must be between ${MIN_INSTRUCTION_CHARS} and ${MAX_INSTRUCTION_CHARS} characters.`,
+          t('roadmap.mergeModal.validationOptionalNotesRange', {
+            min: formattedMinChars,
+            max: formattedMaxChars,
+          }),
         );
         return;
       }
@@ -683,12 +716,19 @@ function RequestMergeModalContent({
     modeTabRefs.current[next]?.focus();
   };
 
-  const currentLevelLabel =
-    ALL_LEVELS.find((l) => l.value === currentTargetLevel)?.label ??
-    currentTargetLevel;
+  const currentLevelOption = ALL_LEVELS.find(
+    (l) => l.value === currentTargetLevel,
+  );
+  const currentLevelLabel = currentLevelOption
+    ? t(currentLevelOption.labelKey)
+    : currentTargetLevel;
+  const selectedLevelOption = selectedLevel
+    ? ALL_LEVELS.find((l) => l.value === selectedLevel)
+    : null;
   const selectedLevelLabel = selectedLevel
-    ? (ALL_LEVELS.find((l) => l.value === selectedLevel)?.label ??
-      selectedLevel)
+    ? selectedLevelOption
+      ? t(selectedLevelOption.labelKey)
+      : selectedLevel
     : null;
 
   return (
@@ -702,13 +742,17 @@ function RequestMergeModalContent({
         <div className="min-w-0">
           <Modal.Title>
             {displayMode === 'level_change'
-              ? 'Change Career Level'
-              : 'Request Roadmap Change'}
+              ? t('roadmap.common.changeCareerLevel')
+              : t('roadmap.mergeModal.requestChangeTitle')}
           </Modal.Title>
           <Modal.Description>
-            {roadmapTitle} · Current level: {currentLevelLabel} (v
-            {currentVersionNo}). Changes are prepared as a reviewable merge
-            proposal—your locked roadmap never changes without your acceptance.
+            {t('roadmap.mergeModal.description', {
+              roadmapTitle,
+              level: currentLevelLabel,
+              version: formatNumber(currentVersionNo, locale, {
+                useGrouping: false,
+              }),
+            })}
           </Modal.Description>
         </div>
         <Modal.Close />
@@ -718,7 +762,7 @@ function RequestMergeModalContent({
         <div className="flex flex-col gap-4">
           <div
             role="tablist"
-            aria-label="Merge request type"
+            aria-label={t('roadmap.mergeModal.modeTabsAria')}
             className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200/80 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-900/80"
           >
             <button
@@ -741,7 +785,7 @@ function RequestMergeModalContent({
                   : 'font-medium text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-100',
               )}
             >
-              Request Change
+              {t('roadmap.common.requestChange')}
             </button>
             <button
               ref={(el) => {
@@ -763,7 +807,7 @@ function RequestMergeModalContent({
                   : 'font-medium text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-100',
               )}
             >
-              Change Career Level
+              {t('roadmap.common.changeCareerLevel')}
             </button>
           </div>
 
@@ -776,8 +820,7 @@ function RequestMergeModalContent({
 
           {!roadmapGeneratorEnabled && (
             <Alert variant="info" role="status">
-              Roadmap generation is currently disabled for your account. Your
-              existing roadmap, daily plan, and progress remain accessible.
+              {t('roadmap.mergeModal.generatorDisabledAlert')}
             </Alert>
           )}
 
@@ -813,25 +856,27 @@ function RequestMergeModalContent({
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-label-lg font-medium" dir="auto">
                         {jobMode === 'level_change'
-                          ? 'Career Level merge proposal could not be generated'
-                          : 'Roadmap merge proposal could not be generated'}
+                          ? t('roadmap.mergeModal.failedLevelChangeTitle')
+                          : t('roadmap.mergeModal.failedUserRequestTitle')}
                       </p>
                       <span className="inline-flex items-center justify-center rounded-full border border-feedback-danger-border bg-feedback-danger-background px-2 py-0.5 text-2xs font-medium leading-none text-feedback-danger-text">
-                        Failed
+                        {t('roadmap.mergeModal.failedBadge')}
                       </span>
                     </div>
                     <p className="text-body-sm text-text-secondary" dir="auto">
-                      {resolveFailedJobMessage(failedJob)}
+                      {resolveFailedJobMessage(failedJob, t)}
                     </p>
                     <p className="text-body-sm font-medium">
-                      Your locked roadmap and learning progress remain
-                      unchanged.
+                      {t('roadmap.mergeModal.failedReassurance')}
                     </p>
                   </div>
                 </div>
               </section>
               <div className="flex justify-end">
-                <StartDifferentRequestButton onClick={handleResetJob} />
+                <StartDifferentRequestButton
+                  onClick={handleResetJob}
+                  label={t('roadmap.mergeModal.startDifferentRequest')}
+                />
               </div>
             </div>
           ) : activeJob ? (
@@ -840,8 +885,8 @@ function RequestMergeModalContent({
                 job={activeJob}
                 title={
                   jobMode === 'level_change'
-                    ? 'Preparing Career Level merge proposal'
-                    : 'Preparing roadmap merge proposal'
+                    ? t('roadmap.mergeModal.preparingLevelChangeTitle')
+                    : t('roadmap.mergeModal.preparingUserRequestTitle')
                 }
                 variant="full_section_skeleton"
                 accessToken={accessToken}
@@ -851,16 +896,14 @@ function RequestMergeModalContent({
               />
               {loadingResult && (
                 <p className="text-body-sm text-text-secondary" role="status">
-                  Loading generated diff preview...
+                  {t('roadmap.mergeModal.loadingDiffPreview')}
                 </p>
               )}
             </div>
           ) : pendingResult ? (
             <div className="space-y-3 rounded-lg border border-border-default bg-surface-subtle p-4">
               <p className="text-body-sm text-text-primary">
-                Your merge proposal was generated, but we couldn&apos;t load the
-                preview right now. Retry loading it without creating a duplicate
-                request.
+                {t('roadmap.mergeModal.previewFailedMessage')}
               </p>
               <div className="flex flex-wrap justify-end gap-2">
                 <Button
@@ -870,14 +913,14 @@ function RequestMergeModalContent({
                   disabled={loadingResult}
                   onClick={handleClose}
                 >
-                  Close
+                  {t('common.actions.close')}
                 </Button>
                 <Button
                   type="button"
                   variant="primary"
                   size="sm"
                   loading={loadingResult}
-                  loadingText="Loading proposal..."
+                  loadingText={t('roadmap.mergeModal.loadingProposal')}
                   onClick={() =>
                     void loadProposalPreview(
                       pendingResult.mergeId,
@@ -885,7 +928,7 @@ function RequestMergeModalContent({
                     )
                   }
                 >
-                  Retry Loading Proposal
+                  {t('roadmap.mergeModal.retryLoadingProposal')}
                 </Button>
               </div>
             </div>
@@ -895,7 +938,7 @@ function RequestMergeModalContent({
                 <div className="space-y-3">
                   <fieldset className="space-y-2.5">
                     <legend className="text-label font-medium text-text-primary">
-                      Select new target Career Level{' '}
+                      {t('roadmap.mergeModal.selectNewLevelLegend')}{' '}
                       <span className="text-rose-600" aria-hidden="true">
                         *
                       </span>
@@ -906,7 +949,9 @@ function RequestMergeModalContent({
                       className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200/80 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900/60"
                     >
                       <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-white px-2.5 py-1 font-medium leading-none text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                        Current: {currentLevelLabel}
+                        {t('roadmap.mergeModal.currentLevelChip', {
+                          level: currentLevelLabel,
+                        })}
                       </span>
                       <span
                         aria-hidden="true"
@@ -916,11 +961,13 @@ function RequestMergeModalContent({
                       </span>
                       {selectedLevelLabel ? (
                         <span className="inline-flex items-center justify-center rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 font-semibold leading-none text-teal-700 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-300">
-                          Proposed: {selectedLevelLabel}
+                          {t('roadmap.mergeModal.proposedLevelChip', {
+                            level: selectedLevelLabel,
+                          })}
                         </span>
                       ) : (
                         <span className="inline-flex items-center justify-center rounded-full border border-dashed border-slate-300 bg-white px-2.5 py-1 font-medium leading-none text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
-                          Select a level
+                          {t('roadmap.mergeModal.selectLevelPlaceholder')}
                         </span>
                       )}
                     </div>
@@ -964,17 +1011,17 @@ function RequestMergeModalContent({
                                   )}
                                 </span>
                                 <span className="text-label font-semibold text-text-primary">
-                                  {option.label}
+                                  {t(option.labelKey)}
                                 </span>
                               </span>
                               {isSelected && (
                                 <span className="inline-flex shrink-0 items-center justify-center rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-semibold leading-none text-teal-700 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-300">
-                                  Proposed target
+                                  {t('roadmap.mergeModal.proposedTargetBadge')}
                                 </span>
                               )}
                             </div>
                             <span className="pl-6 text-caption text-text-secondary">
-                              {option.description}
+                              {t(option.descriptionKey)}
                             </span>
                           </button>
                         );
@@ -983,10 +1030,7 @@ function RequestMergeModalContent({
                   </fieldset>
 
                   <div className="rounded-lg border border-feedback-info-border bg-feedback-info-background/70 p-3.5 text-body-sm text-feedback-info-text">
-                    Your roadmap evolves in place without archiving. Existing
-                    completed days and learning evidence remain preserved, and
-                    skill states at the new level are evaluated against that
-                    level’s requirements.
+                    {t('roadmap.mergeModal.levelChangeInfo')}
                   </div>
                 </div>
               )}
@@ -998,10 +1042,10 @@ function RequestMergeModalContent({
                     className="text-label font-medium text-text-primary"
                   >
                     {mode === 'level_change' ? (
-                      'Additional focus notes (optional)'
+                      t('roadmap.mergeModal.optionalNotesLabel')
                     ) : (
                       <>
-                        What would you like to change?{' '}
+                        {t('roadmap.mergeModal.instructionLabel')}{' '}
                         <span className="text-rose-600" aria-hidden="true">
                           *
                         </span>
@@ -1016,7 +1060,8 @@ function RequestMergeModalContent({
                         : 'text-text-muted',
                     )}
                   >
-                    {charCount} / {MAX_INSTRUCTION_CHARS}
+                    {formatNumber(charCount, locale, { useGrouping: false })} /{' '}
+                    {formattedMaxChars}
                   </span>
                 </div>
 
@@ -1034,8 +1079,8 @@ function RequestMergeModalContent({
                   onBlur={() => setInstructionTouched(true)}
                   placeholder={
                     mode === 'level_change'
-                      ? 'Optional: emphasize distributed systems, architecture reviews, or specific tools...'
-                      : 'e.g. Add OpenTelemetry observability and retire outdated topics...'
+                      ? t('roadmap.mergeModal.optionalNotesPlaceholder')
+                      : t('roadmap.mergeModal.instructionPlaceholder')
                   }
                   aria-invalid={liveInstructionError ? 'true' : undefined}
                   className={cn(
@@ -1052,29 +1097,35 @@ function RequestMergeModalContent({
                   </p>
                 ) : mode === 'user_request' ? (
                   <p className="text-caption text-text-muted">
-                    Enter at least {MIN_INSTRUCTION_CHARS} characters to
-                    generate a merge proposal.
+                    {t('roadmap.mergeModal.instructionHelper', {
+                      min: formattedMinChars,
+                    })}
                   </p>
                 ) : null}
 
                 {mode === 'user_request' && (
                   <div className="space-y-1.5 pt-1">
-                    <p className="text-caption text-text-muted">Examples:</p>
+                    <p className="text-caption text-text-muted">
+                      {t('roadmap.mergeModal.examplesHeading')}
+                    </p>
                     <div className="flex flex-wrap gap-1.5">
-                      {CHANGE_EXAMPLES.map((example) => (
-                        <button
-                          key={example}
-                          type="button"
-                          disabled={submitting || !roadmapGeneratorEnabled}
-                          onClick={() => {
-                            setInstruction(example);
-                            setValidationError(null);
-                          }}
-                          className="inline-flex cursor-pointer items-center rounded-md border border-border-default bg-surface-subtle px-2.5 py-1 text-left text-2xs leading-snug text-text-secondary transition-colors hover:border-border-strong hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                          {example}
-                        </button>
-                      ))}
+                      {CHANGE_EXAMPLE_KEYS.map((exampleKey) => {
+                        const example = t(exampleKey);
+                        return (
+                          <button
+                            key={exampleKey}
+                            type="button"
+                            disabled={submitting || !roadmapGeneratorEnabled}
+                            onClick={() => {
+                              setInstruction(example);
+                              setValidationError(null);
+                            }}
+                            className="inline-flex cursor-pointer items-center rounded-md border border-border-default bg-surface-subtle px-2.5 py-1 text-left text-2xs leading-snug text-text-secondary transition-colors hover:border-border-strong hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            {example}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -1093,20 +1144,20 @@ function RequestMergeModalContent({
             disabled={submitting}
             onClick={handleClose}
           >
-            Cancel
+            {t('common.actions.cancel')}
           </Button>
           <Button
             type="button"
             variant="primary"
             loading={submitting}
-            loadingText="Submitting request..."
+            loadingText={t('roadmap.mergeModal.submittingRequest')}
             disabled={isSubmitDisabled}
             onClick={() => void handleSubmit()}
             className="disabled:cursor-not-allowed disabled:opacity-50"
           >
             {mode === 'level_change'
-              ? 'Generate Level Change Proposal'
-              : 'Generate Merge Proposal'}
+              ? t('roadmap.mergeModal.submitLevelChange')
+              : t('roadmap.mergeModal.submitUserRequest')}
           </Button>
         </Modal.Footer>
       )}

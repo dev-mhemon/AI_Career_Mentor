@@ -10,17 +10,15 @@ import {
   type TechnologyUpdateListDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { AIExplanationCard } from '@/components/learning/ai-explanation-card';
 import { AIFeedbackComponent } from '@/components/feedback/ai-feedback-component';
 import {
-  ACTION_TIMING_LABELS,
   formatTechUpdateTimestamp,
   getActionTimingChipClass,
   getReleaseStatusChipClass,
   getRelevanceChipClass,
   getSafeExternalHttpUrl,
-  RELEASE_STATUS_LABELS,
-  RELEVANCE_LEVEL_LABELS,
 } from './tech-update-card';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -78,10 +76,6 @@ type ScopedListState = {
   error: MappedError | null;
 };
 
-const NO_IMPORTANT_CHANGES_FALLBACK =
-  'No important changes for your current learning path today.';
-const TEMPORARILY_UNAVAILABLE_FALLBACK =
-  'Technology updates are temporarily unavailable.';
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
 /**
@@ -91,6 +85,7 @@ export function TechUpdatesView({
   accessToken,
   technologyUpdateEnabled,
 }: TechUpdatesViewProps) {
+  const { locale, t } = useI18n();
   const [reloadTick, setReloadTick] = useState(0);
   const [activeFilter, setActiveFilter] = useState<TechUpdatesFilter>('all');
   const [subscribeNoticeOpen, setSubscribeNoticeOpen] = useState(false);
@@ -620,31 +615,72 @@ export function TechUpdatesView({
     restoreFocusOnModalClose();
   };
 
+  const getReleaseStatusLabel = (
+    status: TechnologyUpdateDTO['release_status'],
+  ): string => {
+    switch (status) {
+      case 'released':
+        return t('techUpdates.releaseStatus.released');
+      case 'announced':
+        return t('techUpdates.releaseStatus.announced');
+      case 'planned':
+        return t('techUpdates.releaseStatus.planned');
+      case 'experimental':
+        return t('techUpdates.releaseStatus.experimental');
+    }
+  };
+
+  const getRelevanceLabel = (
+    relevance: TechnologyUpdateDTO['relevance'],
+  ): string => {
+    switch (relevance) {
+      case 'high':
+        return t('techUpdates.relevance.high');
+      case 'medium':
+        return t('techUpdates.relevance.medium');
+      case 'low':
+        return t('techUpdates.relevance.low');
+    }
+  };
+
+  const getActionTimingLabel = (
+    timing: TechnologyUpdateDTO['action_timing'],
+  ): string => {
+    switch (timing) {
+      case 'act_now':
+        return t('techUpdates.actionTiming.act_now');
+      case 'learn_later':
+        return t('techUpdates.actionTiming.learn_later');
+      case 'awareness_only':
+        return t('techUpdates.actionTiming.awareness_only');
+    }
+  };
+
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       {/* Page Header & Breadcrumb */}
       <div className="flex flex-col gap-4 border-b border-slate-200/80 pb-5 dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <nav
-            aria-label="Breadcrumb"
+            aria-label={t('techUpdates.view.breadcrumbAria')}
             className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400"
           >
             <Link
               href="/dashboard"
               className="transition-colors hover:text-slate-800 dark:hover:text-slate-200"
             >
-              AI Career Mentor
+              {t('common.brandName')}
             </Link>
             <ChevronRightIcon className="block h-3.5 w-3.5 shrink-0 text-slate-400" />
             <span className="text-slate-700 dark:text-slate-200">
-              Daily Technology Updates
+              {t('techUpdates.view.title')}
             </span>
           </nav>
           <h1 className="mt-1.5 text-heading-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-            Daily Technology Updates
+            {t('techUpdates.view.title')}
           </h1>
           <p className="mt-1 text-body-sm text-slate-600 dark:text-slate-400">
-            Personalized daily tech updates aligned with your Focus Roadmap.
+            {t('techUpdates.view.subtitle')}
           </p>
         </div>
       </div>
@@ -652,7 +688,7 @@ export function TechUpdatesView({
       {/* Default OFF / 403 FEATURE_DISABLED Informational Screen (PRD §7, §38, C09 Screen 21) */}
       {effectiveStatus === 'feature_disabled' && (
         <section
-          aria-label="Technology updates disabled notice"
+          aria-label={t('techUpdates.view.disabledSectionAria')}
           className="flex flex-col items-start gap-5 rounded-2xl border border-slate-200/90 bg-white p-6 shadow-xs sm:p-8 dark:border-slate-800 dark:bg-slate-900"
         >
           <div className="flex items-center gap-3">
@@ -661,17 +697,16 @@ export function TechUpdatesView({
             </span>
             <div>
               <h2 className="text-heading-md font-semibold text-slate-900 dark:text-slate-100">
-                Tech Updates Locked
+                {t('techUpdates.view.lockedHeading')}
               </h2>
               <p className="mt-0.5 text-caption text-slate-500 dark:text-slate-400">
-                Premium feature · Disabled on your plan
+                {t('techUpdates.view.lockedMeta')}
               </p>
             </div>
           </div>
 
           <p className="w-full text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-            Get one verified, source-grounded technology update each day
-            tailored to your Focus Roadmap, target role, and skills.
+            {t('techUpdates.view.lockedBody')}
           </p>
 
           <div className="flex w-full flex-col items-start gap-3 pt-1">
@@ -685,15 +720,16 @@ export function TechUpdatesView({
                 strokeWidth={1.75}
                 className="block h-4 w-4 shrink-0"
               />
-              <span className="leading-none">Subscribe</span>
+              <span className="leading-none">
+                {t('techUpdates.view.subscribeButton')}
+              </span>
             </button>
             {subscribeNoticeOpen && (
               <p
                 role="status"
                 className="w-full rounded-xl border border-teal-200/80 bg-teal-50/60 px-4 py-3 text-xs font-medium text-teal-900 dark:border-teal-800/70 dark:bg-teal-950/40 dark:text-teal-200"
               >
-                Subscription checkout is coming soon. Contact your administrator
-                to enable early access for your account.
+                {t('techUpdates.view.subscribeNotice')}
               </p>
             )}
           </div>
@@ -703,13 +739,13 @@ export function TechUpdatesView({
       {/* Initial Loading Skeleton */}
       {effectiveStatus === 'loading' && (
         <section
-          aria-label="Loading technology updates"
+          aria-label={t('techUpdates.view.loadingSectionAria')}
           aria-busy="true"
           className="flex flex-col gap-4 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900"
         >
           <div className="flex items-center gap-3 text-body-sm font-medium text-slate-600 dark:text-slate-300">
             <SpinnerIcon className="block h-5 w-5 shrink-0 text-teal-600 dark:text-teal-400" />
-            <span>Loading your personalized technology updates...</span>
+            <span>{t('techUpdates.view.loadingText')}</span>
           </div>
         </section>
       )}
@@ -717,7 +753,7 @@ export function TechUpdatesView({
       {/* Initial Load Error */}
       {effectiveStatus === 'error' && initialError && (
         <section
-          aria-label="Technology updates error"
+          aria-label={t('techUpdates.view.errorSectionAria')}
           className="flex flex-col gap-4 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900"
         >
           <Alert variant="error_retryable" role="alert">
@@ -729,7 +765,7 @@ export function TechUpdatesView({
                 href="/login"
                 className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-teal-800"
               >
-                <span>Sign In</span>
+                <span>{t('techUpdates.view.signIn')}</span>
               </Link>
             ) : (
               <Button
@@ -738,7 +774,7 @@ export function TechUpdatesView({
                 onClick={handleRetryInitial}
               >
                 <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-                <span>Try Again</span>
+                <span>{t('techUpdates.view.tryAgain')}</span>
               </Button>
             )}
           </div>
@@ -757,56 +793,53 @@ export function TechUpdatesView({
           {/* Today Status Banner (R25) */}
           {listData.generation_pending && listData.today_state === null && (
             <section
-              aria-label="Today's update generation pending"
+              aria-label={t('techUpdates.view.pendingAria')}
               className="flex flex-col gap-2 rounded-2xl border border-teal-200/80 bg-teal-50/60 p-5 shadow-2xs dark:border-teal-900/60 dark:bg-teal-950/30"
             >
               <div className="flex items-center gap-2.5">
                 <ClockIcon className="block h-4 w-4 shrink-0 text-teal-700 dark:text-teal-300" />
                 <h2 className="text-heading-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Today&apos;s technology update is scheduled for background
-                  generation
+                  {t('techUpdates.view.pendingTitle')}
                 </h2>
               </div>
               <p className="text-body-sm text-slate-600 dark:text-slate-400">
-                Daily updates are prepared on an hourly timezone-aware schedule
-                from verified external release notes and documentation. Any
-                previously delivered updates remain available below.
+                {t('techUpdates.view.pendingBody')}
               </p>
             </section>
           )}
 
           {listData.today_state === 'no_important_changes' && (
             <section
-              aria-label="No important changes today"
+              aria-label={t('techUpdates.view.noChangesAria')}
               className="flex flex-col gap-2 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="flex items-center gap-2.5">
                 <CheckCircleIcon className="block h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
                 <h2 className="text-heading-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {listData.message ?? NO_IMPORTANT_CHANGES_FALLBACK}
+                  {listData.message ??
+                    t('techUpdates.view.noImportantChangesFallback')}
                 </h2>
               </div>
               <p className="text-body-sm text-slate-600 dark:text-slate-400">
-                We checked today&apos;s ecosystem releases against your Focus
-                Roadmap and skills and suppressed low-value noise.
+                {t('techUpdates.view.noChangesBody')}
               </p>
             </section>
           )}
 
           {listData.today_state === 'temporarily_unavailable' && (
             <section
-              aria-label="Technology updates temporarily unavailable"
+              aria-label={t('techUpdates.view.unavailableAria')}
               className="flex flex-col gap-2 rounded-2xl border border-amber-200/90 bg-amber-50/70 p-5 shadow-2xs dark:border-amber-900/60 dark:bg-amber-950/30"
             >
               <div className="flex items-center gap-2.5">
                 <RadioIcon className="block h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
                 <h2 className="text-heading-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {listData.message ?? TEMPORARILY_UNAVAILABLE_FALLBACK}
+                  {listData.message ??
+                    t('techUpdates.view.temporarilyUnavailableFallback')}
                 </h2>
               </div>
               <p className="text-body-sm text-slate-600 dark:text-slate-400">
-                Fresh external source verification could not be completed for
-                today. We never fabricate daily updates from stale model memory.
+                {t('techUpdates.view.unavailableBody')}
               </p>
             </section>
           )}
@@ -815,7 +848,7 @@ export function TechUpdatesView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div
               role="group"
-              aria-label="Filter technology updates"
+              aria-label={t('techUpdates.view.filterGroupAria')}
               className="flex flex-wrap items-center gap-2"
             >
               <button
@@ -829,9 +862,9 @@ export function TechUpdatesView({
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800',
                 )}
               >
-                <span>All</span>
+                <span>{t('techUpdates.view.filterAll')}</span>
                 <span className="font-mono text-[11px] opacity-85">
-                  ({items.length})
+                  ({formatNumber(items.length, locale, { useGrouping: false })})
                 </span>
               </button>
 
@@ -846,9 +879,13 @@ export function TechUpdatesView({
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800',
                 )}
               >
-                <span>High Relevance</span>
+                <span>{t('techUpdates.view.filterHighRelevance')}</span>
                 <span className="font-mono text-[11px] opacity-85">
-                  ({highRelevanceCount})
+                  (
+                  {formatNumber(highRelevanceCount, locale, {
+                    useGrouping: false,
+                  })}
+                  )
                 </span>
               </button>
 
@@ -864,9 +901,9 @@ export function TechUpdatesView({
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800',
                 )}
               >
-                <span>Unread</span>
+                <span>{t('techUpdates.view.filterUnread')}</span>
                 <span className="font-mono text-[11px] opacity-85">
-                  ({unreadCount})
+                  ({formatNumber(unreadCount, locale, { useGrouping: false })})
                 </span>
               </button>
             </div>
@@ -875,29 +912,27 @@ export function TechUpdatesView({
           {/* Empty State vs Filtered Empty State vs Update Cards */}
           {items.length === 0 ? (
             <section
-              aria-label="No delivered technology updates yet"
+              aria-label={t('techUpdates.view.emptyAllAria')}
               className="flex flex-col items-start gap-3 rounded-2xl border border-dashed border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
             >
               <h2 className="text-heading-sm font-semibold text-slate-900 dark:text-slate-100">
-                No delivered technology updates yet
+                {t('techUpdates.view.emptyAllTitle')}
               </h2>
               <p className="text-body-sm text-slate-600 dark:text-slate-400">
-                When a meaningful ecosystem release matches your Focus Roadmap
-                and learning stage, it will appear here automatically.
+                {t('techUpdates.view.emptyAllBody')}
               </p>
             </section>
           ) : filteredItems.length === 0 ? (
             <section
-              aria-label="No technology updates match the current filter"
+              aria-label={t('techUpdates.view.emptyFilteredAria')}
               className="flex flex-col items-start gap-4 rounded-2xl border border-dashed border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
             >
               <div>
                 <h2 className="text-heading-sm font-semibold text-slate-900 dark:text-slate-100">
-                  No updates match this filter
+                  {t('techUpdates.view.emptyFilteredTitle')}
                 </h2>
                 <p className="mt-1 text-body-sm text-slate-600 dark:text-slate-400">
-                  Clear the active filter to view all delivered technology
-                  updates.
+                  {t('techUpdates.view.emptyFilteredBody')}
                 </p>
               </div>
               <Button
@@ -906,12 +941,12 @@ export function TechUpdatesView({
                 size="sm"
                 onClick={() => setActiveFilter('all')}
               >
-                Clear filters
+                {t('techUpdates.view.clearFilters')}
               </Button>
             </section>
           ) : (
             <section
-              aria-label="Delivered technology updates"
+              aria-label={t('techUpdates.view.deliveredListAria')}
               className="flex flex-col gap-4"
             >
               {filteredItems.map((update, idx) => (
@@ -953,7 +988,7 @@ export function TechUpdatesView({
                 disabled={loadingMore}
                 onClick={() => void handleLoadMore()}
               >
-                <span>Load more</span>
+                <span>{t('techUpdates.view.loadMore')}</span>
               </Button>
             </div>
           )}
@@ -966,14 +1001,14 @@ export function TechUpdatesView({
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[1px]"
           onClick={handleCloseDetailModal}
         >
-            <div
-              ref={dialogContainerRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="tech-update-detail-title"
-              className="flex max-h-[90dvh] w-full max-w-2xl flex-col gap-5 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
-              onClick={(e) => e.stopPropagation()}
-            >
+          <div
+            ref={dialogContainerRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tech-update-detail-title"
+            className="flex max-h-[90dvh] w-full max-w-2xl flex-col gap-5 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4 dark:border-slate-800">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -985,7 +1020,7 @@ export function TechUpdatesView({
                       ),
                     )}
                   >
-                    {RELEASE_STATUS_LABELS[activeDetailUpdate.release_status]}
+                    {getReleaseStatusLabel(activeDetailUpdate.release_status)}
                   </span>
                   <span
                     className={cn(
@@ -993,7 +1028,7 @@ export function TechUpdatesView({
                       getRelevanceChipClass(activeDetailUpdate.relevance),
                     )}
                   >
-                    {RELEVANCE_LEVEL_LABELS[activeDetailUpdate.relevance]}
+                    {getRelevanceLabel(activeDetailUpdate.relevance)}
                   </span>
                   <span
                     className={cn(
@@ -1003,7 +1038,7 @@ export function TechUpdatesView({
                       ),
                     )}
                   >
-                    {ACTION_TIMING_LABELS[activeDetailUpdate.action_timing]}
+                    {getActionTimingLabel(activeDetailUpdate.action_timing)}
                   </span>
                   <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
                     {activeDetailUpdate.local_date}
@@ -1021,7 +1056,7 @@ export function TechUpdatesView({
               <button
                 ref={dialogCloseButtonRef}
                 type="button"
-                aria-label="Close update details"
+                aria-label={t('techUpdates.view.closeDetailsAria')}
                 onClick={handleCloseDetailModal}
                 className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
               >
@@ -1035,7 +1070,7 @@ export function TechUpdatesView({
                 className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400"
               >
                 <SpinnerIcon className="block h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
-                <span>Refreshing update details...</span>
+                <span>{t('techUpdates.view.refreshingDetails')}</span>
               </div>
             )}
 
@@ -1054,7 +1089,7 @@ export function TechUpdatesView({
             <div className="flex flex-col gap-4">
               <div className="flex flex-col gap-1.5 rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/40">
                 <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  What Changed
+                  {t('techUpdates.card.whatChanged')}
                 </p>
                 <p
                   className="text-body-sm leading-relaxed text-slate-700 dark:text-slate-300"
@@ -1066,7 +1101,7 @@ export function TechUpdatesView({
 
               <div className="flex flex-col gap-1.5 rounded-xl border border-teal-100/80 bg-teal-50/40 p-4 dark:border-teal-900/50 dark:bg-teal-950/20">
                 <p className="text-xs font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-300">
-                  Why It Matters to You
+                  {t('techUpdates.card.whyItMatters')}
                 </p>
                 <p
                   className="text-body-sm leading-relaxed text-slate-700 dark:text-slate-300"
@@ -1081,7 +1116,7 @@ export function TechUpdatesView({
                   <CompassIcon className="mt-0.5 block h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
                   <div className="min-w-0 flex-1">
                     <span className="font-semibold text-slate-900 dark:text-slate-100">
-                      Roadmap Relevance:{' '}
+                      {t('techUpdates.card.roadmapRelevancePrefix')}{' '}
                     </span>
                     <span dir="auto">
                       {activeDetailUpdate.roadmap_relation}
@@ -1114,11 +1149,17 @@ export function TechUpdatesView({
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
                 <span className="font-medium text-slate-700 dark:text-slate-300">
-                  Source: {activeDetailUpdate.publisher}
+                  {t('techUpdates.card.source', {
+                    publisher: activeDetailUpdate.publisher,
+                  })}
                 </span>
                 <span>
-                  Fetched{' '}
-                  {formatTechUpdateTimestamp(activeDetailUpdate.fetched_at)}
+                  {t('techUpdates.card.fetched', {
+                    date: formatTechUpdateTimestamp(
+                      activeDetailUpdate.fetched_at,
+                      locale,
+                    ),
+                  })}
                 </span>
                 {getSafeExternalHttpUrl(activeDetailUpdate.source_url) && (
                   <a
@@ -1129,7 +1170,7 @@ export function TechUpdatesView({
                     rel="noopener noreferrer"
                     className="inline-flex min-h-9 items-center gap-1 font-semibold text-teal-700 hover:underline dark:text-teal-300"
                   >
-                    <span>Open Source Reference</span>
+                    <span>{t('techUpdates.view.openSourceReference')}</span>
                     <ExternalLinkIcon className="block h-3.5 w-3.5 shrink-0" />
                   </a>
                 )}
@@ -1147,7 +1188,7 @@ export function TechUpdatesView({
                     className="min-h-11"
                   >
                     <CheckCircleIcon className="block h-4 w-4 shrink-0" />
-                    <span>Mark as Read</span>
+                    <span>{t('techUpdates.card.markAsRead')}</span>
                   </Button>
                 )}
                 <Button
@@ -1157,7 +1198,7 @@ export function TechUpdatesView({
                   onClick={handleCloseDetailModal}
                   className="min-h-11"
                 >
-                  Close
+                  {t('techUpdates.view.close')}
                 </Button>
               </div>
             </div>

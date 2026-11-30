@@ -19,6 +19,7 @@ import {
   type RoadmapSummaryDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { IconButton } from '@/components/ui/icon-button';
@@ -94,6 +95,7 @@ export function DailyPlanView({
   initialNextCursor = null,
   initialLockedRoadmaps,
 }: DailyPlanViewProps) {
+  const { locale, t } = useI18n();
   const tabListId = useId();
   const [selectedRoadmapId, setSelectedRoadmapId] = useState<string | undefined>(
     initialRoadmapId,
@@ -446,8 +448,7 @@ export function DailyPlanView({
       bannerSeqRef.current += 1;
       setBanner({
         id: bannerSeqRef.current,
-        message:
-          "Focus Roadmap updated. You can now open Today's Learning to study this plan.",
+        message: t('dailyPlan.banners.focusUpdated'),
       });
     } catch (err) {
       if (!mountedRef.current) {
@@ -574,8 +575,13 @@ export function DailyPlanView({
     setBanner({
       id: bannerSeqRef.current,
       message: wasCreate
-        ? `Daily Plan created at ${updatedPlan.hours_per_day} hrs/day (${updatedPlan.total_days} sequential days).`
-        : `Daily Plan rebuilt at ${updatedPlan.hours_per_day} hrs/day. Completed days and any in-progress quiz remain preserved.`,
+        ? t('dailyPlan.banners.planCreated', {
+            hours: formatNumber(updatedPlan.hours_per_day, locale),
+            days: formatNumber(updatedPlan.total_days, locale),
+          })
+        : t('dailyPlan.banners.planRebuilt', {
+            hours: formatNumber(updatedPlan.hours_per_day, locale),
+          }),
     });
     // Keep confirmed plan visible while refreshing server pagination metadata cleanly from page 1
     setConfirmedPlanState({ scopeKey, plan: updatedPlan });
@@ -604,26 +610,25 @@ export function DailyPlanView({
       <header className="flex flex-col gap-3 border-b border-slate-200/80 pb-5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
         <div className="min-w-0 flex-1">
           <nav
-            aria-label="Breadcrumb"
+            aria-label={t('dailyPlan.breadcrumbAria')}
             className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400"
           >
             <Link
               href="/dashboard"
               className="inline-flex items-center leading-none transition-colors hover:text-slate-800 dark:hover:text-slate-200"
             >
-              Dashboard
+              {t('nav.dashboard')}
             </Link>
             <ChevronRightIcon className="block h-3.5 w-3.5 shrink-0 text-slate-400" />
             <span className="inline-flex items-center leading-none text-slate-700 dark:text-slate-200">
-              Daily Plan
+              {t('nav.dailyPlan')}
             </span>
           </nav>
           <h1 className="mt-1.5 text-heading-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-            Daily Plan
+            {t('nav.dailyPlan')}
           </h1>
           <p className="mt-1 w-full max-w-xl text-pretty text-body-sm text-slate-600 dark:text-slate-400">
-            Sequential learning days paced to your available hours. Missed
-            calendar days never skip topics or rewrite history.
+            {t('dailyPlan.subtitle')}
           </p>
         </div>
 
@@ -637,20 +642,20 @@ export function DailyPlanView({
               className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
             >
               <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-              <span>Rebuild Plan</span>
+              <span>{t('dailyPlan.rebuildPlan')}</span>
             </Button>
           )}
           <Link href="/today" className={primaryLinkClass}>
             <BookOpenIcon className="block h-4 w-4 shrink-0" />
-            <span>Today&apos;s Learning</span>
+            <span>{t('dailyPlan.todaysLearning')}</span>
           </Link>
         </div>
       </header>
 
       {hasRoadmapTabs && (
         <SegmentedTabs
-          label="Roadmaps"
-          ariaLabel="Select locked roadmap Daily Plan"
+          label={t('nav.roadmaps')}
+          ariaLabel={t('dailyPlan.roadmapTabsAria')}
           idPrefix={tabListId}
           panelId={`${tabListId}-panel`}
           activeId={activeTabRoadmapId}
@@ -661,7 +666,7 @@ export function DailyPlanView({
             label: rm.role_name,
             badge: rm.is_focus ? (
               <span className="inline-flex shrink-0 items-center justify-center rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-semibold leading-none text-teal-700 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-300">
-                Focus
+                {t('dailyPlan.focusBadge')}
               </span>
             ) : undefined,
           }))}
@@ -669,9 +674,12 @@ export function DailyPlanView({
       )}
 
       {!dailyPlanEnabled && (
-        <Alert variant="info" role="status" title="Plan creation & rebuild paused">
-          Daily Plan changes are temporarily disabled. Your existing sequential
-          plan remains viewable in read-only mode.
+        <Alert
+          variant="info"
+          role="status"
+          title={t('dailyPlan.disabledAlert.title')}
+        >
+          {t('dailyPlan.disabledAlert.body')}
         </Alert>
       )}
 
@@ -689,7 +697,7 @@ export function DailyPlanView({
             {banner.message}
           </Alert>
           <IconButton
-            aria-label="Dismiss status banner"
+            aria-label={t('dailyPlan.dismissBannerAria')}
             onClick={() => setBanner(null)}
             className="absolute right-1.5 top-1/2 -translate-y-1/2"
           >
@@ -721,7 +729,7 @@ export function DailyPlanView({
         {isLoading && (
           <section
             aria-busy="true"
-            aria-label="Loading daily plan"
+            aria-label={t('dailyPlan.loadingAria')}
             className="flex flex-col gap-3"
           >
             {[0, 1, 2].map((idx) => (
@@ -756,7 +764,7 @@ export function DailyPlanView({
                 className="w-full justify-center sm:w-auto"
               >
                 <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-                <span>Try Again</span>
+                <span>{t('dailyPlan.tryAgain')}</span>
               </Button>
             </div>
           </section>
@@ -772,27 +780,25 @@ export function DailyPlanView({
               <>
                 <div className="space-y-1.5">
                   <h2 className="text-heading-lg font-semibold text-slate-900 dark:text-slate-100">
-                    No Focus Roadmap selected yet
+                    {t('dailyPlan.noFocusRoadmap.title')}
                   </h2>
                   <p className="max-w-2xl text-body-sm text-slate-600 dark:text-slate-400">
-                    Lock a career roadmap and set it as your Focus Roadmap to
-                    build and track a sequential Daily Plan.
+                    {t('dailyPlan.noFocusRoadmap.body')}
                   </p>
                 </div>
                 <Link href="/roadmaps" className={primaryLinkClass}>
                   <CompassIcon className="block h-4 w-4 shrink-0" />
-                  <span>Open Roadmaps</span>
+                  <span>{t('dailyPlan.noFocusRoadmap.openRoadmaps')}</span>
                 </Link>
               </>
             ) : (
               <>
                 <div className="space-y-1.5">
                   <h2 className="text-heading-lg font-semibold text-slate-900 dark:text-slate-100">
-                    No Daily Plan created yet
+                    {t('dailyPlan.noDailyPlan.title')}
                   </h2>
                   <p className="max-w-2xl text-body-sm text-slate-600 dark:text-slate-400">
-                    Confirm your daily study hours to convert this locked roadmap
-                    into a sequential Day 1..N schedule.
+                    {t('dailyPlan.noDailyPlan.body')}
                   </p>
                 </div>
                 {activeMetadataError && !effectiveRoadmapId && (
@@ -804,10 +810,11 @@ export function DailyPlanView({
                           : 'error_retryable'
                       }
                       role="alert"
-                      title="Could not load locked roadmap details"
+                      title={t('dailyPlan.metadataError.title')}
                     >
-                      {activeMetadataError.message} Retry loading your roadmaps
-                      to create a Daily Plan.
+                      {t('dailyPlan.metadataError.bodyWithMessage', {
+                        message: activeMetadataError.message,
+                      })}
                     </Alert>
                     <div>
                       <Button
@@ -819,7 +826,7 @@ export function DailyPlanView({
                         className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
                       >
                         <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-                        <span>Retry Roadmap Load</span>
+                        <span>{t('dailyPlan.metadataError.retryCta')}</span>
                       </Button>
                     </div>
                   </div>
@@ -833,10 +840,10 @@ export function DailyPlanView({
                     className="w-full justify-center sm:w-auto"
                   >
                     <ClockIcon className="block h-4 w-4 shrink-0" />
-                    <span>Create Daily Plan</span>
+                    <span>{t('dailyPlan.noDailyPlan.createCta')}</span>
                   </Button>
                   <Link href="/roadmaps" className={secondaryLinkClass}>
-                    <span>Back to Roadmaps</span>
+                    <span>{t('dailyPlan.noDailyPlan.backToRoadmaps')}</span>
                   </Link>
                 </div>
               </>
@@ -852,9 +859,11 @@ export function DailyPlanView({
                   variant="warning"
                   role="alert"
                   className="flex-1"
-                  title="Could not refresh full pagination"
+                  title={t('dailyPlan.refreshError.title')}
                 >
-                  {refreshError.message} Your updated Daily Plan is shown below.
+                  {t('dailyPlan.refreshError.bodyWithMessage', {
+                    message: refreshError.message,
+                  })}
                 </Alert>
                 <Button
                   type="button"
@@ -863,44 +872,60 @@ export function DailyPlanView({
                   className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
                 >
                   <RefreshCwIcon className="block h-4 w-4 shrink-0" />
-                  <span>Retry Refresh</span>
+                  <span>{t('dailyPlan.refreshError.retryCta')}</span>
                 </Button>
               </div>
             )}
             {/* Summary Strip */}
             <section
-              aria-label="Daily Plan summary"
+              aria-label={t('dailyPlan.summary.sectionAria')}
               className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs sm:grid-cols-3 sm:gap-6 dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="flex flex-col gap-1.5">
                 <span className="text-xs font-medium leading-none text-slate-500 dark:text-slate-400">
-                  Daily Pace
+                  {t('dailyPlan.summary.dailyPace')}
                 </span>
                 <div className="inline-flex min-h-6 items-center gap-1.5 font-mono text-lg font-semibold leading-none tabular-nums text-slate-900 dark:text-slate-100">
                   <ClockIcon className="block h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
-                  <span>{loadedPlan.hours_per_day} hrs / day</span>
+                  <span>
+                    {t('dailyPlan.summary.hoursPerDay', {
+                      hours: formatNumber(loadedPlan.hours_per_day, locale),
+                    })}
+                  </span>
                 </div>
                 <span className="text-caption leading-snug text-slate-500 dark:text-slate-400">
-                  Roadmap v{loadedPlan.roadmap_version_no}
                   {(activeFocusOverrideId !== null
                     ? loadedPlan.roadmap_id === activeFocusOverrideId
                     : loadedPlan.is_focus)
-                    ? ' · Focused Roadmap'
-                    : ''}
+                    ? t('dailyPlan.summary.roadmapVersionFocused', {
+                        version: formatNumber(
+                          loadedPlan.roadmap_version_no,
+                          locale,
+                        ),
+                      })
+                    : t('dailyPlan.summary.roadmapVersion', {
+                        version: formatNumber(
+                          loadedPlan.roadmap_version_no,
+                          locale,
+                        ),
+                      })}
                 </span>
               </div>
 
               <div className="flex flex-col gap-1.5 sm:items-center sm:text-center">
                 <span className="text-xs font-medium leading-none text-slate-500 dark:text-slate-400">
-                  Sequential Progress
+                  {t('dailyPlan.summary.sequentialProgress')}
                 </span>
                 <p className="inline-flex min-h-6 items-center font-mono text-lg font-semibold leading-none tabular-nums text-slate-900 dark:text-slate-100">
-                  {loadedPlan.completed_days} / {loadedPlan.total_days} days
+                  {t('dailyPlan.summary.daysProgress', {
+                    completed: formatNumber(loadedPlan.completed_days, locale),
+                    total: formatNumber(loadedPlan.total_days, locale),
+                  })}
                 </p>
                 <div className="flex min-h-[1.125rem] w-full items-center sm:mx-auto sm:max-w-[14rem]">
                   <div
                     role="progressbar"
-                    aria-label="Daily Plan completion"
+                    aria-label={t('dailyPlan.summary.progressAria')}
                     aria-valuenow={progressPct}
                     aria-valuemin={0}
                     aria-valuemax={100}
@@ -916,19 +941,24 @@ export function DailyPlanView({
 
               <div className="flex flex-col gap-1.5 sm:items-end sm:text-right">
                 <span className="text-xs font-medium leading-none text-slate-500 dark:text-slate-400">
-                  Current Day
+                  {t('dailyPlan.summary.currentDay')}
                 </span>
                 <p className="inline-flex min-h-6 items-center font-mono text-lg font-semibold leading-none tabular-nums text-slate-900 dark:text-slate-100">
                   {loadedPlan.next_incomplete_day_no !== null
-                    ? `Day ${loadedPlan.next_incomplete_day_no}`
-                    : 'All days complete'}
+                    ? t('dailyPlan.summary.dayNumber', {
+                        dayNo: formatNumber(
+                          loadedPlan.next_incomplete_day_no,
+                          locale,
+                        ),
+                      })
+                    : t('dailyPlan.summary.allDaysComplete')}
                 </p>
                 <span className="text-caption leading-snug text-slate-500 dark:text-slate-400">
                   {(activeFocusOverrideId !== null
                     ? loadedPlan.roadmap_id === activeFocusOverrideId
                     : loadedPlan.is_focus)
-                    ? 'Drives your Today view'
-                    : 'Non-Focus roadmap plan'}
+                    ? t('dailyPlan.summary.drivesToday')
+                    : t('dailyPlan.summary.nonFocusPlan')}
                 </span>
               </div>
             </section>
@@ -941,7 +971,7 @@ export function DailyPlanView({
 
             {/* Sequential Timeline */}
             <section
-              aria-label="Sequential learning days"
+              aria-label={t('dailyPlan.timelineAria')}
               className="flex flex-col gap-3"
             >
               {days.map((day) => {
@@ -963,7 +993,11 @@ export function DailyPlanView({
                       isNextDay && isPlanFocus ? (
                         <Link href="/today" className={primaryLinkClass}>
                           <BookOpenIcon className="block h-4 w-4 shrink-0" />
-                          <span>Study Day {day.day_no}</span>
+                          <span>
+                            {t('dailyPlan.actions.studyDay', {
+                              dayNo: formatNumber(day.day_no, locale),
+                            })}
+                          </span>
                         </Link>
                       ) : isNextDay && !isPlanFocus ? (
                         <Button
@@ -971,7 +1005,7 @@ export function DailyPlanView({
                           variant="primary"
                           size="sm"
                           loading={switchingFocus}
-                          loadingText="Switching focus..."
+                          loadingText={t('dailyPlan.actions.switchingFocus')}
                           disabled={
                             switchingFocus || loadingMore || modalMode !== null
                           }
@@ -981,12 +1015,12 @@ export function DailyPlanView({
                           className="inline-flex h-10 min-h-11 w-full shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent bg-teal-600 px-4 text-sm font-medium leading-none text-white shadow-sm transition-colors hover:bg-teal-700 dark:bg-teal-600 dark:hover:bg-teal-500 sm:w-auto"
                         >
                           <CompassIcon className="block h-4 w-4 shrink-0" />
-                          <span>Set as Focus to Study</span>
+                          <span>{t('dailyPlan.actions.setAsFocusToStudy')}</span>
                         </Button>
                       ) : day.status === 'completed' ? (
                         <Link href="/progress" className={secondaryLinkClass}>
                           <TargetIcon className="block h-4 w-4 shrink-0" />
-                          <span>View Mastery</span>
+                          <span>{t('dailyPlan.actions.viewMastery')}</span>
                         </Link>
                       ) : undefined
                     }
@@ -1007,12 +1041,12 @@ export function DailyPlanView({
                   type="button"
                   variant="secondary"
                   loading={loadingMore}
-                  loadingText="Loading more days..."
+                  loadingText={t('dailyPlan.actions.loadingMoreDays')}
                   disabled={loadingMore || switchingFocus || modalMode !== null}
                   onClick={() => void handleLoadMore()}
                   className="w-full justify-center border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
                 >
-                  <span>Load more days</span>
+                  <span>{t('dailyPlan.actions.loadMoreDays')}</span>
                 </Button>
               </div>
             )}

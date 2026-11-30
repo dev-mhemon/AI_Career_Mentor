@@ -7,13 +7,11 @@ import {
   type TechnologyUpdateListDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatDate, useI18n } from '@/lib/i18n';
 import {
-  ACTION_TIMING_LABELS,
   getActionTimingChipClass,
   getReleaseStatusChipClass,
   getRelevanceChipClass,
-  RELEASE_STATUS_LABELS,
-  RELEVANCE_LEVEL_LABELS,
 } from './tech-update-card';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -47,6 +45,7 @@ export function DashboardTechUpdatesPreview({
   accessToken,
   enabled,
 }: DashboardTechUpdatesPreviewProps) {
+  const { locale, t } = useI18n();
   const [reloadTick, setReloadTick] = useState(0);
   const [scopedState, setScopedState] = useState<ScopedPreviewState>(() => ({
     token: accessToken,
@@ -110,19 +109,19 @@ export function DashboardTechUpdatesPreview({
 
   return (
     <article
-      aria-label="Daily technology update preview"
+      aria-label={t('dashboard.techUpdates.sectionAria')}
       className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider leading-none text-teal-700 dark:text-teal-300">
           <RadioIcon className="block h-3.5 w-3.5 shrink-0" />
-          <span>Daily Technology Intelligence</span>
+          <span>{t('dashboard.techUpdates.heading')}</span>
         </span>
         <Link
           href="/tech-updates"
           className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 transition-colors hover:text-teal-800 hover:underline dark:text-teal-300"
         >
-          <span>Open Tech Updates</span>
+          <span>{t('dashboard.techUpdates.openLink')}</span>
           <ChevronRightIcon className="block h-3.5 w-3.5 shrink-0" />
         </Link>
       </div>
@@ -133,7 +132,7 @@ export function DashboardTechUpdatesPreview({
           className="flex items-center gap-2.5 text-body-sm text-slate-600 dark:text-slate-400"
         >
           <SpinnerIcon className="block h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
-          <span>Checking today&apos;s personalized technology update...</span>
+          <span>{t('dashboard.techUpdates.loading')}</span>
         </div>
       )}
 
@@ -157,7 +156,7 @@ export function DashboardTechUpdatesPreview({
             }}
           >
             <RefreshCwIcon className="block h-3.5 w-3.5 shrink-0" />
-            <span>Retry</span>
+            <span>{t('common.actions.retry')}</span>
           </Button>
         </div>
       )}
@@ -173,7 +172,13 @@ export function DashboardTechUpdatesPreview({
                     getReleaseStatusChipClass(latestItem.release_status),
                   )}
                 >
-                  {RELEASE_STATUS_LABELS[latestItem.release_status]}
+                  {latestItem.release_status === 'released'
+                    ? t('dashboard.techUpdates.releaseStatus.released')
+                    : latestItem.release_status === 'announced'
+                      ? t('dashboard.techUpdates.releaseStatus.announced')
+                      : latestItem.release_status === 'planned'
+                        ? t('dashboard.techUpdates.releaseStatus.planned')
+                        : t('dashboard.techUpdates.releaseStatus.experimental')}
                 </span>
                 <span
                   className={cn(
@@ -181,7 +186,11 @@ export function DashboardTechUpdatesPreview({
                     getRelevanceChipClass(latestItem.relevance),
                   )}
                 >
-                  {RELEVANCE_LEVEL_LABELS[latestItem.relevance]}
+                  {latestItem.relevance === 'high'
+                    ? t('dashboard.techUpdates.relevance.high')
+                    : latestItem.relevance === 'medium'
+                      ? t('dashboard.techUpdates.relevance.medium')
+                      : t('dashboard.techUpdates.relevance.low')}
                 </span>
                 <span
                   className={cn(
@@ -189,10 +198,16 @@ export function DashboardTechUpdatesPreview({
                     getActionTimingChipClass(latestItem.action_timing),
                   )}
                 >
-                  {ACTION_TIMING_LABELS[latestItem.action_timing]}
+                  {latestItem.action_timing === 'act_now'
+                    ? t('dashboard.techUpdates.actionTiming.act_now')
+                    : latestItem.action_timing === 'learn_later'
+                      ? t('dashboard.techUpdates.actionTiming.learn_later')
+                      : t('dashboard.techUpdates.actionTiming.awareness_only')}
                 </span>
                 <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  {latestItem.local_date}
+                  {locale === 'bn'
+                    ? formatDate(latestItem.local_date, locale)
+                    : latestItem.local_date}
                 </span>
               </div>
 
@@ -212,13 +227,12 @@ export function DashboardTechUpdatesPreview({
             </div>
           ) : listData.generation_pending ? (
             <p className="text-body-sm text-slate-600 dark:text-slate-400">
-              Today&apos;s personalized technology update is scheduled for
-              background generation.
+              {t('dashboard.techUpdates.generationPending')}
             </p>
           ) : (
             <p className="text-body-sm text-slate-600 dark:text-slate-400">
               {listData.message ??
-                'No important changes for your current learning path today.'}
+                t('dashboard.techUpdates.noChangesFallback')}
             </p>
           )}
         </div>

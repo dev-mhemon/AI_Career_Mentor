@@ -5,6 +5,7 @@ import type {
   TechnologyUpdateDTO,
   TopicImportantQuestionDTO,
 } from '@/lib/api/client';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { TechUpdateCard } from '@/components/tech-updates/tech-update-card';
 import { AIFeedbackComponent } from '@/components/feedback/ai-feedback-component';
 import { cn } from '@/components/ui/cn';
@@ -276,6 +277,7 @@ function MarkdownContent({
  * plus collapsible self-check Q&A (`important_questions`). Never displays internal provider/model info.
  */
 export function AIExplanationCard(props: AIExplanationCardProps) {
+  const { locale, t } = useI18n();
   const [expandedIndices, setExpandedIndices] = useState<ReadonlySet<number>>(
     () => new Set(),
   );
@@ -321,9 +323,31 @@ export function AIExplanationCard(props: AIExplanationCardProps) {
     });
   };
 
+  const normalizedDepth = requiredDepth?.trim().toLowerCase();
+  const localizedDepth =
+    normalizedDepth === 'basic'
+      ? t('today.explanation.depths.basic')
+      : normalizedDepth === 'foundational'
+        ? t('today.explanation.depths.foundational')
+        : normalizedDepth === 'working'
+          ? t('today.explanation.depths.working')
+          : normalizedDepth === 'intermediate'
+            ? t('today.explanation.depths.intermediate')
+            : normalizedDepth === 'deep'
+              ? t('today.explanation.depths.deep')
+              : normalizedDepth === 'advanced'
+                ? t('today.explanation.depths.advanced')
+                : normalizedDepth === 'junior'
+                  ? t('today.explanation.depths.junior')
+                  : normalizedDepth === 'mid'
+                    ? t('today.explanation.depths.mid')
+                    : normalizedDepth === 'senior'
+                      ? t('today.explanation.depths.senior')
+                      : requiredDepth;
+
   return (
     <section
-      aria-label="Topic study explanation"
+      aria-label={t('today.explanation.sectionAria')}
       className={cn(
         'flex flex-col gap-6 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs sm:p-6 dark:border-slate-800 dark:bg-slate-900',
         className,
@@ -342,20 +366,22 @@ export function AIExplanationCard(props: AIExplanationCardProps) {
               {title}
             </h2>
             <p className="text-caption text-slate-500 dark:text-slate-400">
-              Guided concept overview &amp; key takeaways
+              {t('today.explanation.subtitle')}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {requiredDepth && (
+          {localizedDepth && (
             <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium capitalize leading-none text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-              Depth: {requiredDepth}
+              {t('today.explanation.depthBadge', { depth: localizedDepth })}
             </span>
           )}
           {typeof contentVersion === 'number' && contentVersion >= 1 && (
             <span className="inline-flex items-center justify-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs font-medium leading-none tabular-nums text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
-              v{contentVersion}
+              {t('today.explanation.versionBadge', {
+                version: formatNumber(contentVersion, locale),
+              })}
             </span>
           )}
         </div>
@@ -365,7 +391,7 @@ export function AIExplanationCard(props: AIExplanationCardProps) {
         <MarkdownContent markdown={explanationMarkdown} />
       ) : (
         <p className="text-body-sm text-slate-500 dark:text-slate-400">
-          Study notes for this topic are being prepared.
+          {t('today.explanation.emptyNotes')}
         </p>
       )}
 
@@ -373,10 +399,10 @@ export function AIExplanationCard(props: AIExplanationCardProps) {
         <div className="flex flex-col gap-3 border-t border-slate-100 pt-5 dark:border-slate-800">
           <div>
             <h3 className="text-heading-sm font-semibold text-slate-900 dark:text-slate-100">
-              Key Questions to Check Your Understanding
+              {t('today.explanation.keyQuestionsHeading')}
             </h3>
             <p className="mt-0.5 text-caption text-slate-500 dark:text-slate-400">
-              Try answering each question before revealing the reference explanation.
+              {t('today.explanation.keyQuestionsSubtitle')}
             </p>
           </div>
 
@@ -397,7 +423,7 @@ export function AIExplanationCard(props: AIExplanationCardProps) {
                     className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left text-body-sm font-semibold text-slate-900 transition-colors hover:bg-slate-100/80 dark:text-slate-100 dark:hover:bg-slate-800/60"
                   >
                     <span className="min-w-0 flex-1" dir="auto">
-                      {index + 1}. {qa.question}
+                      {formatNumber(index + 1, locale)}. {qa.question}
                     </span>
                     <ChevronDownIcon
                       className={cn(

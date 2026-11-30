@@ -1,4 +1,7 @@
+'use client';
+
 import type { LearningState } from '@/lib/api/client';
+import { useI18n } from '@/lib/i18n';
 import { cn } from '@/components/ui/cn';
 import {
   BookOpenIcon,
@@ -16,31 +19,35 @@ export interface SkillProgressBadgeProps {
 const STATE_META: Record<
   LearningState,
   {
-    label: string;
+    labelKey:
+      | 'progress.states.not_started'
+      | 'progress.states.learning'
+      | 'progress.states.practicing'
+      | 'progress.states.proficient';
     className: string;
     Icon: typeof CheckCircleIcon;
   }
 > = {
   not_started: {
-    label: 'Not Started',
+    labelKey: 'progress.states.not_started',
     className:
       'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
     Icon: ClockIcon,
   },
   learning: {
-    label: 'Learning',
+    labelKey: 'progress.states.learning',
     className:
       'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200',
     Icon: BookOpenIcon,
   },
   practicing: {
-    label: 'Practicing',
+    labelKey: 'progress.states.practicing',
     className:
       'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200',
     Icon: SparklesIcon,
   },
   proficient: {
-    label: 'Proficient',
+    labelKey: 'progress.states.proficient',
     className:
       'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-200',
     Icon: CheckCircleIcon,
@@ -64,6 +71,7 @@ export function SkillProgressBadge({
   size = 'sm',
   className,
 }: SkillProgressBadgeProps) {
+  const { t } = useI18n();
   const meta = STATE_META[state] ?? STATE_META.not_started;
   const Icon = meta.Icon;
 
@@ -78,7 +86,7 @@ export function SkillProgressBadge({
       )}
     >
       <Icon className="block h-3.5 w-3.5 shrink-0" />
-      <span>{meta.label}</span>
+      <span>{t(meta.labelKey)}</span>
     </span>
   );
 }

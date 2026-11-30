@@ -10,6 +10,7 @@ import {
   type DailyPlanResponseDTO,
 } from '@/lib/api/client';
 import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
@@ -49,10 +50,6 @@ function parseHoursInput(raw: string): number | null {
   return doubled / 2;
 }
 
-function formatHoursLabel(hours: number): string {
-  return Number.isInteger(hours) ? `${hours}h` : `${hours}h`;
-}
-
 interface HoursPromptFormProps {
   mode: 'create' | 'rebuild';
   accessToken: string;
@@ -78,6 +75,7 @@ function HoursPromptForm({
   onClose,
   onSuccess,
 }: HoursPromptFormProps) {
+  const { locale, t } = useI18n();
   const defaultValue =
     typeof initialHours === 'number' &&
     Number.isFinite(initialHours) &&
@@ -146,13 +144,11 @@ function HoursPromptForm({
 
     const validated = parseHoursInput(hoursInput);
     if (validated === null) {
-      setValidationError(
-        'Enter daily study hours between 0.5 and 12 in 0.5-hour increments.',
-      );
+      setValidationError(t('dailyPlan.hoursModal.validationRange'));
       return;
     }
     if (!isCreate && !planId) {
-      setValidationError('Missing Daily Plan identifier for rebuild.');
+      setValidationError(t('dailyPlan.hoursModal.validationMissingPlanId'));
       return;
     }
 
@@ -239,13 +235,21 @@ function HoursPromptForm({
         <div className="min-w-0">
           <Modal.Title>
             {isCreate
-              ? 'Confirm Daily Learning Hours'
-              : 'Rebuild Daily Plan'}
+              ? t('dailyPlan.hoursModal.createTitle')
+              : t('dailyPlan.hoursModal.rebuildTitle')}
           </Modal.Title>
           <Modal.Description>
             {isCreate
-              ? `Choose how many hours per day you can study${roadmapTitle ? ` for ${roadmapTitle}` : ''}. Your confirmed hours will also be saved to your profile.`
-              : `Update your daily study pace${roadmapTitle ? ` for ${roadmapTitle}` : ''}. Only future pending days will be re-sequenced.`}
+              ? roadmapTitle
+                ? t('dailyPlan.hoursModal.createDescriptionWithTitle', {
+                    roadmapTitle,
+                  })
+                : t('dailyPlan.hoursModal.createDescription')
+              : roadmapTitle
+                ? t('dailyPlan.hoursModal.rebuildDescriptionWithTitle', {
+                    roadmapTitle,
+                  })
+                : t('dailyPlan.hoursModal.rebuildDescription')}
           </Modal.Description>
         </div>
         <Modal.Close disabled={submitting} />
@@ -254,18 +258,17 @@ function HoursPromptForm({
       <Modal.Body className="flex flex-col gap-5">
         {!isCreate && (
           <Alert variant="info" role="status">
-            Rebuilding never changes your locked roadmap, completed days, or any
-            day with an in-progress quiz.
+            {t('dailyPlan.hoursModal.rebuildNotice')}
           </Alert>
         )}
 
         <div className="flex flex-col gap-2">
           <span className="text-label-md font-medium text-text-primary">
-            Quick select
+            {t('dailyPlan.hoursModal.quickSelect')}
           </span>
           <div
             role="group"
-            aria-label="Daily learning hours presets"
+            aria-label={t('dailyPlan.hoursModal.presetsAria')}
             className="flex flex-nowrap gap-2 overflow-x-auto overscroll-x-contain pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap"
           >
             {PRESET_HOURS.map((preset) => {
@@ -285,7 +288,11 @@ function HoursPromptForm({
                   )}
                 >
                   <ClockIcon className="block h-3.5 w-3.5 shrink-0" />
-                  <span>{formatHoursLabel(preset)}</span>
+                  <span>
+                    {t('dailyPlan.hoursModal.presetHours', {
+                      hours: formatNumber(preset, locale),
+                    })}
+                  </span>
                 </button>
               );
             })}
@@ -297,12 +304,12 @@ function HoursPromptForm({
             htmlFor="daily-hours-input"
             className="text-label-md font-medium text-text-primary"
           >
-            Hours per day (0.5 – 12, step 0.5)
+            {t('dailyPlan.hoursModal.hoursInputLabel')}
           </label>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              aria-label="Decrease daily hours by 0.5"
+              aria-label={t('dailyPlan.hoursModal.decreaseAria')}
               disabled={
                 submitting ||
                 (parsedHours !== null && parsedHours <= MIN_HOURS)
@@ -320,7 +327,7 @@ function HoursPromptForm({
               min={MIN_HOURS}
               max={MAX_HOURS}
               step={0.5}
-              placeholder="e.g. 2"
+              placeholder={t('dailyPlan.hoursModal.hoursPlaceholder')}
               value={hoursInput}
               disabled={submitting}
               aria-invalid={validationError ? 'true' : undefined}
@@ -339,7 +346,7 @@ function HoursPromptForm({
             />
             <button
               type="button"
-              aria-label="Increase daily hours by 0.5"
+              aria-label={t('dailyPlan.hoursModal.increaseAria')}
               disabled={
                 submitting ||
                 (parsedHours !== null && parsedHours >= MAX_HOURS)
@@ -374,8 +381,10 @@ function HoursPromptForm({
             {validationError
               ? validationError
               : weeklyHours !== null
-                ? `Approx. ${weeklyHours} hours / week across sequential learning days (missed calendar days never skip content).`
-                : 'Select a preset or enter your available hours per day (0.5 to 12 in 0.5 steps).'}
+                ? t('dailyPlan.hoursModal.weeklyHint', {
+                    hours: formatNumber(weeklyHours, locale),
+                  })
+                : t('dailyPlan.hoursModal.emptyHint')}
           </p>
         </div>
 
@@ -404,21 +413,27 @@ function HoursPromptForm({
           onClick={onClose}
           className="w-full justify-center sm:w-auto"
         >
-          Cancel
+          {t('common.actions.cancel')}
         </Button>
         <Button
           type="submit"
           variant="primary"
           loading={submitting}
-          loadingText={isCreate ? 'Creating plan...' : 'Rebuilding plan...'}
+          loadingText={
+            isCreate
+              ? t('dailyPlan.hoursModal.creatingPlan')
+              : t('dailyPlan.hoursModal.rebuildingPlan')
+          }
           disabled={submitting || cooldownActive}
           className="w-full justify-center sm:w-auto"
         >
           {cooldownActive
-            ? `Retry in ${cooldownSecondsLeft}s`
+            ? t('dailyPlan.hoursModal.retryInSeconds', {
+                seconds: formatNumber(cooldownSecondsLeft, locale),
+              })
             : isCreate
-              ? 'Create Daily Plan'
-              : 'Save & Rebuild Plan'}
+              ? t('dailyPlan.hoursModal.createSubmit')
+              : t('dailyPlan.hoursModal.rebuildSubmit')}
         </Button>
       </Modal.Footer>
     </form>
