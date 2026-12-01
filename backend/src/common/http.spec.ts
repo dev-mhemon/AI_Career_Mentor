@@ -1,6 +1,23 @@
-import { validationDetails, ApiExceptionFilter } from './http.js';
-import { HttpException } from '@nestjs/common';
+import {
+  ApiExceptionFilter,
+  CORS_ALLOWED_HEADERS,
+  CORS_EXPOSED_HEADERS,
+  configureHttp,
+  resolveCorsOrigin,
+  validationDetails,
+} from './http.js';
+import { Controller, Get, HttpException } from '@nestjs/common';
 import type { ArgumentsHost } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+
+@Controller('cors-probe')
+class CorsProbeController {
+  @Get()
+  probe() {
+    return { ok: true };
+  }
+}
 describe('C05 FieldErrorDTO and unsafe errors', () => {
   it('keeps nested dot paths and field/code/message without raw values', () => {
     expect(
@@ -55,5 +72,95 @@ describe('C05 FieldErrorDTO and unsafe errors', () => {
         retryAfterSeconds: null,
       },
     });
+  });
+});
+
+describe('CORS configuration (configureHttp / resolveCorsOrigin)', () => {
+  it('falls back to reflecting origin when CORS_ALLOWED_ORIGINS is unset or blank', () => {
+    const previousCorsOrigins = process.env.CORS_ALLOWED_ORIGINS;
+    delete process.env.CORS_ALLOWED_ORIGINS;
+    try {
+      expect(resolveCorsOrigin(undefined)).toBe(true);
+      expect(resolveCorsOrigin('')).toBe(true);
+      expect(resolveCorsOrigin('   ,  ')).toBe(true);
+    } finally {
+      if (previousCorsOrigins === undefined) {
+        delete process.env.CORS_ALLOWED_ORIGINS;
+      } else {
+        process.env.CORS_ALLOWED_ORIGINS = previousCorsOrigins;
+      }
+    }
+  });
+
+  it('normalizes comma-separated origins and rejects invalid entries', () => {
+    expect(
+      resolveCorsOrigin(
+        ' https://app.example.com/ , http://localhost:3001, https://app.example.com ',
+      ),
+    ).toEqual(['https://app.example.com', 'http://localhost:3001']);
+
+    expect(() => resolveCorsOrigin('not-a-url')).toThrow(
+      'Invalid CORS_ALLOWED_ORIGINS',
+    );
+    expect(() =>
+      resolveCorsOrigin('https://app.example.com/with-path'),
+    ).toThrow('Invalid CORS_ALLOWED_ORIGINS');
+    expect(() => resolveCorsOrigin('ftp://app.example.com')).toThrow(
+      'Invalid CORS_ALLOWED_ORIGINS',
+    );
+  });
+
+  it('enforces explicit allowedHeaders, exposedHeaders (including Date), and env allowlist on preflight and actual requests', async () => {
+    const moduleRef = await Test.createTestingModule({
+      controllers: [CorsProbeController],
+    }).compile();
+    const app = moduleRef.createNestApplication();
+    configureHttp(
+      app,
+      [],
+      'https://ai-career-mentor.vercel.app,http://localhost:3001',
+    );
+    await app.init();
+
+    try {
+      const allowedOrigin = 'https://ai-career-mentor.vercel.app';
+      const preflightRes = await request(app.getHttpServer())
+        .options('/api/v1/cors-probe')
+        .set('Origin', allowedOrigin)
+        .set('Access-Control-Request-Method', 'POST')
+        .set(
+          'Access-Control-Request-Headers',
+          'authorization,content-type,accept-language,idempotency-key,if-match,x-request-id',
+        )
+        .expect(204);
+
+      expect(preflightRes.headers['access-control-allow-origin']).toBe(
+        allowedOrigin,
+      );
+      expect(preflightRes.headers['access-control-allow-headers']).toBe(
+        CORS_ALLOWED_HEADERS.join(','),
+      );
+      expect(preflightRes.headers['access-control-expose-headers']).toBe(
+        CORS_EXPOSED_HEADERS.join(','),
+      );
+
+      const getRes = await request(app.getHttpServer())
+        .get('/api/v1/cors-probe')
+        .set('Origin', allowedOrigin)
+        .expect(200);
+      expect(getRes.headers['access-control-allow-origin']).toBe(allowedOrigin);
+      expect(getRes.headers['access-control-expose-headers']).toBe(
+        'X-Request-Id,Retry-After,Date',
+      );
+
+      const blockedRes = await request(app.getHttpServer())
+        .options('/api/v1/cors-probe')
+        .set('Origin', 'https://evil.example.com')
+        .set('Access-Control-Request-Method', 'GET')
+        .expect(204);
+      expect(blockedRes.headers['access-control-allow-origin']).toBeUndefined();
+    } finally {
+      await app.close();
+    }
   });
 });
