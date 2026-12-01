@@ -17,13 +17,14 @@ export {
 } from './config';
 
 export {
-  bn,
   createTranslator,
-  en,
+  createTranslatorFromMessages,
+  getLoadedMessages,
   getMessages,
   interpolateMessage,
+  loadMessages,
   lookupMessage,
-  MESSAGE_CATALOGS,
+  registerLocaleMessages,
   type InterpolationParams,
   type MessageKey,
   type Messages,

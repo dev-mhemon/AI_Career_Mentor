@@ -22,11 +22,11 @@ import { DashboardTechUpdatesPreview } from '@/components/tech-updates/dashboard
 import { TechUpdateCard } from '@/components/tech-updates/tech-update-card';
 import { LanguageSwitcher } from '@/components/ui/language-switcher';
 import {
-  bn,
-  en,
   formatDate,
   parseLocaleFromCookieHeader,
 } from '@/lib/i18n';
+import { bn } from '@/lib/i18n/messages/bn';
+import { en } from '@/lib/i18n/messages/en';
 import { renderWithLocale } from '@/lib/i18n/test-utils';
 
 const mockRefresh = vi.fn();

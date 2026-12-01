@@ -1,7 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { getMessages, readClientLocale, useI18n, type Locale } from '@/lib/i18n';
+import {
+  getLoadedMessages,
+  getMessages,
+  readClientLocale,
+  useI18n,
+  type Locale,
+  type Messages,
+} from '@/lib/i18n';
 import { cn } from './cn';
 import {
   CalendarDaysIcon,
@@ -110,10 +117,15 @@ function getTodayUtcParts(): {
 export function formatDatePickerDisplay(
   iso: string,
   locale: Locale = readClientLocale(),
+  messages?: Messages,
 ): string | null {
   const parts = parseIsoUtcParts(iso);
   if (!parts) return null;
-  const shortMonths = getMessages(locale).ui.datePicker.shortMonths;
+  const shortMonths = (
+    messages ??
+    getLoadedMessages(locale) ??
+    getMessages(locale)
+  ).ui.datePicker.shortMonths;
   return `${shortMonths[SHORT_MONTH_KEYS[parts.month - 1]]} ${parts.day}, ${parts.year}`;
 }
 
@@ -188,8 +200,8 @@ export function DatePicker({
 
   const today = useMemo(() => getTodayUtcParts(), []);
   const formattedValue = useMemo(
-    () => formatDatePickerDisplay(value, locale),
-    [value, locale],
+    () => formatDatePickerDisplay(value, locale, messages),
+    [value, locale, messages],
   );
   const resolvedPlaceholder =
     placeholder ?? t('ui.datePicker.selectDatePlaceholder');

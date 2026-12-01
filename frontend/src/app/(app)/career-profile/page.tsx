@@ -49,11 +49,12 @@ async function runOperation<K extends M05OperationName>(
   input: M05OperationInput<K>,
   readOnly: boolean,
 ): Promise<ActionResult<M05OperationOutput<K>>> {
-  const { locale } = await getServerTranslations();
+  const { locale, messages } = await getServerTranslations();
   if (!ALLOWED_OPERATIONS.has(op)) {
     return toActionFailure(
       new ApiError(403, 'Operation not allowed', 'INVALID_OPERATION'),
       locale,
+      messages,
     );
   }
   try {
@@ -70,7 +71,7 @@ async function runOperation<K extends M05OperationName>(
     return { ok: true, data };
   } catch (err) {
     if (isNextRedirect(err)) throw err;
-    return toActionFailure(err, locale);
+    return toActionFailure(err, locale, messages);
   }
 }
 

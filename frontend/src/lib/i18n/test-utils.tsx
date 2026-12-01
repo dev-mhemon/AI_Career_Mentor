@@ -7,6 +7,7 @@ import {
   type Locale,
 } from './config';
 import { I18nProvider } from './context';
+import { getLoadedMessages } from './messages';
 
 export interface RenderWithLocaleOptions extends Omit<RenderOptions, 'wrapper'> {
   locale?: Locale;
@@ -48,7 +49,14 @@ export function renderWithLocale(
   }
 
   function Wrapper({ children }: { children: ReactNode }) {
-    return <I18nProvider initialLocale={locale}>{children}</I18nProvider>;
+    return (
+      <I18nProvider
+        initialLocale={locale}
+        initialMessages={getLoadedMessages(locale)}
+      >
+        {children}
+      </I18nProvider>
+    );
   }
 
   return render(ui, { wrapper: Wrapper, ...renderOptions });

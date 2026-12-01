@@ -45,6 +45,7 @@ import {
   readClientLocale,
   useI18n,
   type Locale,
+  type TranslateFn,
 } from '@/lib/i18n';
 import { StepFrame } from './step-shell';
 
@@ -133,8 +134,8 @@ export function validateNewSkill(
   raw: string,
   existing: string[],
   locale: Locale = readClientLocale(),
+  t: TranslateFn = createTranslator(locale),
 ): string | null {
-  const t = createTranslator(locale);
   const name = raw.trim();
   if (!name) return t('onboarding.skills.enterSkillNameError');
   if (Array.from(name).length > MAX_SKILL_NAME_CODE_POINTS) {
@@ -327,7 +328,7 @@ export function SkillsSetupForm({
   function addCatalogSkill(option: MultiSelectOption): boolean {
     const trimmedLabel = option.label.trim();
     const existingLabels = entriesRef.current.map((e) => e.label);
-    const error = validateNewSkill(trimmedLabel, existingLabels, locale);
+    const error = validateNewSkill(trimmedLabel, existingLabels, locale, t);
     if (error) {
       setDraftError(error);
       return false;
@@ -356,7 +357,7 @@ export function SkillsSetupForm({
     }
 
     const existingLabels = entriesRef.current.map((e) => e.label);
-    const error = validateNewSkill(trimmed, existingLabels, locale);
+    const error = validateNewSkill(trimmed, existingLabels, locale, t);
     if (error) {
       setDraftError(error);
       return false;

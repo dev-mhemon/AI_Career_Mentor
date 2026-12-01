@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { ApiError, NetworkError, UnauthorizedError } from "@/lib/api/client";
 import { mapActionResult, mapApiError, preserveInput, toActionFailure } from "@/lib/api/error-mapper";
-import { bn } from "@/lib/i18n";
+import { bn } from "@/lib/i18n/messages/bn";
 
 describe("M05 curated error codes", () => {
   const cases: Array<[string, number, RegExp, string]> = [

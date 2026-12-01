@@ -1,7 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { en, useI18n } from '@/lib/i18n';
+import { useI18n } from '@/lib/i18n';
 import { cn } from './cn';
 import {
   AlertCircleIcon,
@@ -114,6 +114,24 @@ const STATUS_META: Record<SkillBadgeVariant, BadgeStyleMeta> = {
   },
 };
 
+const ENGLISH_SKILL_BADGE_LABELS: Readonly<
+  Record<SkillBadgeVariant | 'retired', string>
+> = {
+  mastered: 'Proficient',
+  in_progress: 'In Progress',
+  gap: 'Gap',
+  target: 'Target',
+  core: 'Core',
+  supporting: 'Supporting',
+  optional: 'Optional',
+  existing: 'Existing',
+  transferable: 'Transferable',
+  refresh: 'Refresh',
+  strengthen: 'Strengthen',
+  missing: 'Missing',
+  retired: 'Retired',
+};
+
 /**
  * Component 15 — `SkillBadge` (`C09 §2.3`).
  * Renders skill proficiency/gap/priority pill pairing a distinct outline icon with text
@@ -132,8 +150,8 @@ export function SkillBadge({
     ? t('ui.skillBadge.retired')
     : t(meta.statusKey);
   const englishStatusText = retired
-    ? en.ui.skillBadge.retired
-    : en.ui.skillBadge[status];
+    ? ENGLISH_SKILL_BADGE_LABELS.retired
+    : ENGLISH_SKILL_BADGE_LABELS[status];
   const labelNormalized = label.trim().toLowerCase();
   const statusNormalized = displayStatusText.toLowerCase();
   const showStatusSuffix = retired

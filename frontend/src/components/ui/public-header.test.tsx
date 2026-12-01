@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PublicHeader } from './header';
 import { ThemeProvider } from '@/lib/theme';
-import { bn, en } from '@/lib/i18n';
+import { bn } from '@/lib/i18n/messages/bn';
+import { en } from '@/lib/i18n/messages/en';
 import { renderWithLocale } from '@/lib/i18n/test-utils';
 
 vi.mock('next/navigation', () => ({

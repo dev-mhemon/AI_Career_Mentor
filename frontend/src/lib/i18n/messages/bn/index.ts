@@ -7,7 +7,7 @@
  * - Preserves `R11`/`R35` non-guarantee boundaries (never uses "Job Ready" / "চাকরির জন্য প্রস্তুত").
  */
 
-import type { Messages } from './en';
+import type { Messages } from '../en';
 import { bnDashboardLearning } from './phase3-dashboard-learning';
 import { bnRoadmap } from './phase3-roadmap';
 import { bnQuizProgress } from './phase3-quiz-progress';

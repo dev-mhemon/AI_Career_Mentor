@@ -14,7 +14,9 @@ import {
   clearVerificationDraft,
   saveVerificationDraft,
 } from "@/lib/auth/verification-draft";
-import { bn, en, LOCALE_COOKIE_NAME } from "@/lib/i18n";
+import { LOCALE_COOKIE_NAME } from "@/lib/i18n";
+import { bn } from "@/lib/i18n/messages/bn";
+import { en } from "@/lib/i18n/messages/en";
 import { renderWithLocale } from "@/lib/i18n/test-utils";
 
 let mockLocaleCookie: string | undefined = undefined;

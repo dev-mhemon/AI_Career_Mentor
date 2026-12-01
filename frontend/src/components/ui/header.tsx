@@ -987,8 +987,17 @@ export const Header = memo(function Header({
             }
           : null,
         locale,
+        messages,
       ),
-    [hasUser, userFullName, userCurrentRole, userEmail, userPhone, locale],
+    [
+      hasUser,
+      userFullName,
+      userCurrentRole,
+      userEmail,
+      userPhone,
+      locale,
+      messages,
+    ],
   );
 
   const isAdminVariant = variant === 'admin';
