@@ -12,7 +12,9 @@ import {
   toActionFailure,
   type M05Invoke,
 } from '@/lib/api/error-mapper';
-import { I18nProvider, bn, en } from '@/lib/i18n';
+import { I18nProvider } from '@/lib/i18n';
+import { bn } from '@/lib/i18n/messages/bn';
+import { en } from '@/lib/i18n/messages/en';
 import { LanguageSwitcher } from '@/components/ui/language-switcher';
 import { CareerProfileView } from './career-profile-view';
 

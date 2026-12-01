@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import LandingPage from '@/app/page';
 import PrivacyPolicyPage from '@/app/privacy-policy/page';
@@ -12,20 +12,32 @@ import { LanguageSwitcher } from '@/components/ui/language-switcher';
 import { Modal } from '@/components/ui/modal';
 import { SkillBadge } from '@/components/ui/skill-badge';
 import { ApiError, NetworkError } from '@/lib/api/client';
-import { mapActionResult, mapApiError } from '@/lib/api/error-mapper';
+import {
+  INVALID_CREDENTIALS_MESSAGE,
+  mapActionResult,
+  mapApiError,
+} from '@/lib/api/error-mapper';
 import { resolveShellUserDisplay } from '@/lib/auth/user-display';
 import {
-  bn,
   createTranslator,
   DEFAULT_LOCALE,
-  en,
   formatDate,
   formatNumber,
+  getLoadedMessages,
+  getMessages,
+  I18nProvider,
+  loadMessages,
   LOCALE_COOKIE_NAME,
   parseLocaleFromCookieHeader,
+  registerLocaleMessages,
   resolveLocale,
+  useI18n,
   type MessageKey,
 } from '@/lib/i18n';
+import * as messageLoader from '@/lib/i18n/messages';
+import { resetLoadedMessagesForTest } from '@/lib/i18n/messages';
+import { bn } from '@/lib/i18n/messages/bn';
+import { en } from '@/lib/i18n/messages/en';
 import { getServerLocale, getServerTranslations } from '@/lib/i18n/server';
 import { renderWithLocale, withLocale } from '@/lib/i18n/test-utils';
 import {
@@ -651,6 +663,207 @@ describe('Phase 1 Bilingual i18n Architecture (bn primary/default, en secondary)
         { locale: 'en' },
       );
       expect(screen.getByText(`· ${en.ui.skillBadge.mastered}`)).toBeInTheDocument();
+    });
+  });
+
+  describe('6. Dynamic Per-Locale Catalog Loading & Cold Fallback Isolation', () => {
+    it('loads only the requested locale via loadMessages() and lazily fetches the secondary locale on switch', async () => {
+      resetLoadedMessagesForTest();
+      expect(getLoadedMessages('bn')).toBeUndefined();
+      expect(getLoadedMessages('en')).toBeUndefined();
+
+      const loadedBn = await loadMessages('bn');
+      expect(loadedBn).toBe(bn);
+      expect(getLoadedMessages('bn')).toBe(bn);
+      expect(getLoadedMessages('en')).toBeUndefined();
+
+      render(
+        <I18nProvider initialLocale="bn" initialMessages={loadedBn}>
+          <LanguageSwitcher />
+        </I18nProvider>,
+      );
+
+      const switcher = screen.getByRole('group', { name: 'ভাষা নির্বাচন' });
+      const enBtn = within(switcher).getByRole('button', { name: 'EN' });
+      fireEvent.click(enBtn);
+
+      await waitFor(() => {
+        expect(getLoadedMessages('en')).toBe(en);
+        expect(
+          screen.getByRole('group', { name: 'Language selection' }),
+        ).toBeInTheDocument();
+      });
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+    });
+
+    it('renders GlobalError with inline fallback even when no locale catalog is loaded and keeps INVALID_CREDENTIALS_MESSAGE aligned with en catalog', () => {
+      resetLoadedMessagesForTest();
+      expect(INVALID_CREDENTIALS_MESSAGE).toBe(en.errors.invalidCredentials);
+
+      const reset = vi.fn();
+      withLocale('bn', () => {
+        render(
+          <GlobalError
+            error={Object.assign(new Error('Cold crash'), { digest: 'cold-1' })}
+            reset={reset}
+          />,
+        );
+        expect(
+          screen.getByRole('heading', { name: bn.ui.errorPages.title }),
+        ).toBeInTheDocument();
+        expect(screen.getByText('রেফারেন্স: cold-1')).toBeInTheDocument();
+      });
+    });
+
+    it('resolves getMessages/createTranslator/useI18n fallback in priority order: requested -> default -> other -> Proxy', () => {
+      resetLoadedMessagesForTest();
+      // When no catalog is loaded, Proxy prevents nested property crashes and t() echoes the key.
+      expect(String(getMessages('bn').nav.dashboard)).toBe('nav.dashboard');
+      expect(createTranslator('bn')('nav.dashboard')).toBe('nav.dashboard');
+
+      // With default locale 'en' (test default) loaded, requesting unloaded 'bn' falls back to default ('en').
+      registerLocaleMessages('en', en);
+      expect(getMessages('bn')).toBe(en);
+      expect(createTranslator('bn')('nav.dashboard')).toBe(en.nav.dashboard);
+
+      // Outside I18nProvider, useI18n() translates via loaded fallback catalog instead of raw keys.
+      function StandaloneProbe() {
+        const { t } = useI18n();
+        return <span>{t('nav.dashboard')}</span>;
+      }
+      withLocale('bn', () => {
+        render(<StandaloneProbe />);
+        expect(screen.getByText(en.nav.dashboard)).toBeInTheDocument();
+      });
+
+      // With only 'bn' loaded while default is 'en', requesting 'en' falls back to the other loaded catalog ('bn').
+      resetLoadedMessagesForTest();
+      registerLocaleMessages('bn', bn);
+      expect(getMessages('en')).toBe(bn);
+      expect(createTranslator('en')('nav.dashboard')).toBe(bn.nav.dashboard);
+    });
+
+    it('handles rapid double-toggle and load failure cleanly on standalone fallback and I18nProvider toggleLocale', async () => {
+      // 1. Standalone fallback rapid double-toggle: 'en' cached, 'bn' deferred -> stays 'en' after 'bn' resolves
+      resetLoadedMessagesForTest();
+      registerLocaleMessages('en', en);
+      document.cookie = `${LOCALE_COOKIE_NAME}=en; Path=/`;
+      document.documentElement.lang = 'en';
+
+      let resolveDeferredBn!: (catalog: typeof bn) => void;
+      const deferredBnPromise = new Promise<typeof bn>((resolve) => {
+        resolveDeferredBn = resolve;
+      });
+      const loadSpy = vi
+        .spyOn(messageLoader, 'loadMessages')
+        .mockImplementationOnce(() => deferredBnPromise);
+
+      function FallbackToggleProbe() {
+        const { locale, toggleLocale } = useI18n();
+        return (
+          <button type="button" onClick={toggleLocale}>
+            fallback-toggle:{locale}
+          </button>
+        );
+      }
+
+      try {
+        const { unmount } = render(<FallbackToggleProbe />);
+        const btn = screen.getByRole('button', { name: 'fallback-toggle:en' });
+
+        // Rapid double-toggle: en -> bn (pending) -> en (cached, invalidates bn load)
+        fireEvent.click(btn);
+        fireEvent.click(btn);
+
+        expect(loadSpy).toHaveBeenCalledTimes(1);
+        expect(loadSpy).toHaveBeenCalledWith('bn');
+        expect(parseLocaleFromCookieHeader(document.cookie)).toBe('en');
+        expect(document.documentElement.lang).toBe('en');
+
+        // Even after the earlier deferred 'bn' load resolves, locale stays 'en'
+        await act(async () => {
+          resolveDeferredBn(bn);
+          await deferredBnPromise;
+        });
+
+        expect(parseLocaleFromCookieHeader(document.cookie)).toBe('en');
+        expect(document.documentElement.lang).toBe('en');
+        expect(
+          screen.getByRole('button', { name: 'fallback-toggle:en' }),
+        ).toBeInTheDocument();
+
+        // 2. Load failure clears pendingFallbackLocale and leaves cookie unchanged
+        loadSpy.mockImplementationOnce(() =>
+          Promise.reject(new Error('chunk network error')),
+        );
+        fireEvent.click(btn);
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(parseLocaleFromCookieHeader(document.cookie)).toBe('en');
+        expect(document.documentElement.lang).toBe('en');
+
+        // Next toggle must request 'bn' again (proving pendingFallbackLocale was cleared on failure)
+        loadSpy.mockImplementationOnce(async () => {
+          registerLocaleMessages('bn', bn);
+          return bn;
+        });
+        fireEvent.click(btn);
+        await waitFor(() => {
+          expect(parseLocaleFromCookieHeader(document.cookie)).toBe('bn');
+          expect(document.documentElement.lang).toBe('bn');
+        });
+        expect(loadSpy).toHaveBeenNthCalledWith(2, 'bn');
+        expect(loadSpy).toHaveBeenNthCalledWith(3, 'bn');
+        unmount();
+
+        // 3. I18nProvider rapid double-toggle: 'en' cached, 'bn' deferred -> stays 'en' after 'bn' resolves
+        resetLoadedMessagesForTest();
+        registerLocaleMessages('en', en);
+        document.cookie = `${LOCALE_COOKIE_NAME}=en; Path=/`;
+        document.documentElement.lang = 'en';
+
+        let resolveProviderBn!: (catalog: typeof bn) => void;
+        const providerBnPromise = new Promise<typeof bn>((resolve) => {
+          resolveProviderBn = resolve;
+        });
+        loadSpy.mockImplementationOnce(() => providerBnPromise);
+
+        function ProviderToggleProbe() {
+          const { locale, toggleLocale } = useI18n();
+          return (
+            <button type="button" onClick={toggleLocale}>
+              provider-toggle:{locale}
+            </button>
+          );
+        }
+
+        render(
+          <I18nProvider initialLocale="en" initialMessages={en}>
+            <ProviderToggleProbe />
+          </I18nProvider>,
+        );
+        const providerBtn = screen.getByRole('button', {
+          name: 'provider-toggle:en',
+        });
+
+        fireEvent.click(providerBtn);
+        fireEvent.click(providerBtn);
+
+        await act(async () => {
+          resolveProviderBn(bn);
+          await providerBnPromise;
+        });
+
+        expect(parseLocaleFromCookieHeader(document.cookie)).toBe('en');
+        expect(document.documentElement.lang).toBe('en');
+        expect(
+          screen.getByRole('button', { name: 'provider-toggle:en' }),
+        ).toBeInTheDocument();
+      } finally {
+        loadSpy.mockRestore();
+      }
     });
   });
 });

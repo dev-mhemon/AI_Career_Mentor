@@ -11,7 +11,9 @@ import {
   saveProfileSetupAction,
   updateLearningSettingsAction,
 } from '@/lib/profile/actions';
-import { bn, createTranslator, en, LOCALE_COOKIE_NAME } from '@/lib/i18n';
+import { createTranslator, LOCALE_COOKIE_NAME } from '@/lib/i18n';
+import { bn } from '@/lib/i18n/messages/bn';
+import { en } from '@/lib/i18n/messages/en';
 import { renderWithLocale } from '@/lib/i18n/test-utils';
 
 let mockLocaleCookie: string | undefined = undefined;

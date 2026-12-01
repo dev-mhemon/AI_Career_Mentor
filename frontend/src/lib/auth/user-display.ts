@@ -1,4 +1,9 @@
-import { getMessages, readClientLocale, type Locale } from '@/lib/i18n';
+import {
+  getLoadedMessages,
+  readClientLocale,
+  type Locale,
+  type Messages,
+} from '@/lib/i18n';
 import { normalizeBdPhone } from '@/lib/validation/auth-schemas';
 import { isNonSyntheticEmail, normalizeFullName } from '@/lib/validation/profile-schemas';
 
@@ -107,12 +112,20 @@ export function getUserInitials(user?: ShellUserInfo | null): string {
   return 'U';
 }
 
+const USER_FALLBACK_COPY: Readonly<
+  Record<Locale, { account: string; learner: string }>
+> = {
+  bn: { account: 'অ্যাকাউন্ট', learner: 'শিক্ষার্থী' },
+  en: { account: 'Account', learner: 'Learner' },
+};
+
 /**
  * Resolves the top-line user display name (fullName -> email username -> formatted phone -> localized "Account").
  */
 export function getUserDisplayName(
   user?: ShellUserInfo | null,
   locale: Locale = readClientLocale(),
+  messages?: Messages,
 ): string {
   if (typeof user?.fullName === 'string') {
     const normalized = normalizeFullName(user.fullName);
@@ -130,7 +143,10 @@ export function getUserDisplayName(
     return formatShellPhone(user.phone);
   }
 
-  return getMessages(locale).common.userFallback.account;
+  return (
+    (messages ?? getLoadedMessages(locale))?.common.userFallback.account ??
+    USER_FALLBACK_COPY[locale].account
+  );
 }
 
 /**
@@ -139,12 +155,16 @@ export function getUserDisplayName(
 export function getUserRoleLabel(
   user?: ShellUserInfo | null,
   locale: Locale = readClientLocale(),
+  messages?: Messages,
 ): string {
   if (typeof user?.currentRole === 'string') {
     const trimmed = user.currentRole.trim();
     if (trimmed) return trimmed;
   }
-  return getMessages(locale).common.userFallback.learner;
+  return (
+    (messages ?? getLoadedMessages(locale))?.common.userFallback.learner ??
+    USER_FALLBACK_COPY[locale].learner
+  );
 }
 
 /**
@@ -153,10 +173,11 @@ export function getUserRoleLabel(
 export function resolveShellUserDisplay(
   user?: ShellUserInfo | null,
   locale: Locale = readClientLocale(),
+  messages?: Messages,
 ): ResolvedShellUserDisplay {
   return {
-    displayName: getUserDisplayName(user, locale),
+    displayName: getUserDisplayName(user, locale, messages),
     initials: getUserInitials(user),
-    roleLabel: getUserRoleLabel(user, locale),
+    roleLabel: getUserRoleLabel(user, locale, messages),
   };
 }

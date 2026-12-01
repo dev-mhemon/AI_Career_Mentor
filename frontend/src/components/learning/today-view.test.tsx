@@ -19,7 +19,9 @@ import {
   submitReport,
   type TodayResponseDTO,
 } from '@/lib/api/client';
-import { I18nProvider, bn, en } from '@/lib/i18n';
+import { I18nProvider } from '@/lib/i18n';
+import { bn } from '@/lib/i18n/messages/bn';
+import { en } from '@/lib/i18n/messages/en';
 import { LanguageSwitcher } from '@/components/ui/language-switcher';
 import { TodayView } from './today-view';
 

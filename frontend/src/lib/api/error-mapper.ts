@@ -1,8 +1,7 @@
 /** Central mapper: ApiError / UnauthorizedError / NetworkError -> UI-ready error model. Pure; no I/O. */
 import {
-  getMessages,
-  interpolateMessage,
-  lookupMessage,
+  createTranslator,
+  createTranslatorFromMessages,
   readClientLocale,
   type InterpolationParams,
   type Locale,
@@ -155,12 +154,14 @@ export function mapApiError(
   options?: MapApiErrorOptions,
 ): MappedError {
   const locale = options?.locale ?? readClientLocale();
-  const resolvedMessages = options?.messages ?? getMessages(locale);
+  const t = options?.messages
+    ? createTranslatorFromMessages(options.messages)
+    : createTranslator(locale);
   const catalogMsg = (
     key: MessageKey,
     params?: InterpolationParams,
   ): Pick<MappedError, 'message' | 'messageSource' | 'catalogKey'> => ({
-    message: interpolateMessage(lookupMessage(resolvedMessages, key), params),
+    message: t(key, params),
     messageSource: 'catalog',
     catalogKey: key,
   });
@@ -425,8 +426,9 @@ export function localizeMappedError(
   options?: MapApiErrorOptions,
 ): MappedError {
   const locale = options?.locale ?? readClientLocale();
-  const resolvedMessages = options?.messages ?? getMessages(locale);
-  const errCatalog = resolvedMessages.errors;
+  const t = options?.messages
+    ? createTranslatorFromMessages(options.messages)
+    : createTranslator(locale);
 
   if (
     mapped.status === 409 &&
@@ -439,7 +441,7 @@ export function localizeMappedError(
         : 'errors.emailAlreadyRegistered';
     return {
       ...mapped,
-      message: lookupMessage(resolvedMessages, channelKey),
+      message: t(channelKey),
       messageSource: 'catalog',
       catalogKey: channelKey,
       tone: 'warning',
@@ -470,11 +472,10 @@ export function localizeMappedError(
       tone = 'warning';
     }
 
-    const template = lookupMessage(resolvedMessages, effectiveKey);
     const localizedMessage =
       effectiveKey === 'errors.serverErrorWithRef' && mapped.requestId
-        ? interpolateMessage(template, { requestId: mapped.requestId })
-        : template;
+        ? t(effectiveKey, { requestId: mapped.requestId })
+        : t(effectiveKey);
 
     return {
       ...mapped,
@@ -490,8 +491,7 @@ export function localizeMappedError(
       mapped.tone === 'warning' ? 'errors.network' : 'errors.generic';
     return {
       ...mapped,
-      message:
-        mapped.tone === 'warning' ? errCatalog.network : errCatalog.generic,
+      message: t(fallbackKey),
       messageSource: 'catalog',
       catalogKey: fallbackKey,
     };

@@ -4,7 +4,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { LearningSettingsForm } from '@/components/settings/learning-settings-form';
-import { bn, en } from '@/lib/i18n';
+import { bn } from '@/lib/i18n/messages/bn';
+import { en } from '@/lib/i18n/messages/en';
 import { renderWithLocale } from '@/lib/i18n/test-utils';
 import {
   DEFAULT_THEME,

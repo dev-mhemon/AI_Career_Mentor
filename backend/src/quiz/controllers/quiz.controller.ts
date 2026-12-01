@@ -90,7 +90,16 @@ function readOptionalHeader(
   name: string,
 ): string | undefined {
   const raw = req?.headers?.[name];
-  return typeof raw === 'string' ? raw : undefined;
+  if (typeof raw === 'string') {
+    return raw;
+  }
+  if (Array.isArray(raw)) {
+    const joined = raw
+      .filter((entry): entry is string => typeof entry === 'string')
+      .join(', ');
+    return joined || undefined;
+  }
+  return undefined;
 }
 
 function extractOptionalUuidHeader(

@@ -10,7 +10,8 @@ import {
   resolveApiError,
   toActionFailure,
 } from "@/lib/api/error-mapper";
-import { bn, en } from "@/lib/i18n";
+import { bn } from "@/lib/i18n/messages/bn";
+import { en } from "@/lib/i18n/messages/en";
 
 describe("M05 curated error codes", () => {
   const cases: Array<[string, number, RegExp, string]> = [

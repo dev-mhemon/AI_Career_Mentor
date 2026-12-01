@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { inter, geist, hindSiliguri, jetbrainsMono } from '@/fonts';
-import { I18nProvider } from '@/lib/i18n';
+import { I18nProvider, loadMessages } from '@/lib/i18n';
 import { getServerLocale } from '@/lib/i18n/server';
 import { ThemeProvider } from '@/lib/theme';
 import { getServerTheme } from '@/lib/theme/server';
@@ -34,6 +34,7 @@ export default async function RootLayout({ children }: LayoutProps<'/'>) {
     getServerLocale(),
     getServerTheme(),
   ]);
+  const initialMessages = await loadMessages(locale);
 
   return (
     <html
@@ -44,7 +45,10 @@ export default async function RootLayout({ children }: LayoutProps<'/'>) {
     >
       <body suppressHydrationWarning className="min-h-full flex flex-col">
         <ThemeProvider initialTheme={theme}>
-          <I18nProvider initialLocale={locale}>
+          <I18nProvider
+            initialLocale={locale}
+            initialMessages={initialMessages}
+          >
             <div className="flex flex-1 flex-col">{children}</div>
           </I18nProvider>
         </ThemeProvider>

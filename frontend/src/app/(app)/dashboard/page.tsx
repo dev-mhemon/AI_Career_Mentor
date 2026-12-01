@@ -197,7 +197,7 @@ function StatusBadge({
  * EP-A13 session state, EP-P01 profile data, and Supabase user metadata.
  */
 export default async function DashboardPage() {
-  const [{ locale, t }, result] = await Promise.all([
+  const [{ locale, messages, t }, result] = await Promise.all([
     getServerTranslations(),
     getAppSessionStateResult(),
   ]);
@@ -288,11 +288,15 @@ export default async function DashboardPage() {
     );
   }
 
-  const welcomeName = getUserDisplayName({
-    fullName: workspace.fullName,
-    email: workspace.displayedEmail,
-    phone: workspace.displayedPhone,
-  });
+  const welcomeName = getUserDisplayName(
+    {
+      fullName: workspace.fullName,
+      email: workspace.displayedEmail,
+      phone: workspace.displayedPhone,
+    },
+    locale,
+    messages,
+  );
 
   const fallbackGoals =
     loadedGoals !== null

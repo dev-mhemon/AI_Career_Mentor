@@ -169,15 +169,85 @@ export class EnvelopeInterceptor implements NestInterceptor {
       );
   }
 }
+export const CORS_ALLOWED_HEADERS = [
+  'Authorization',
+  'Content-Type',
+  'Accept-Language',
+  'Idempotency-Key',
+  'If-Match',
+  'X-Request-Id',
+] as const;
+
+export const CORS_EXPOSED_HEADERS = [
+  'X-Request-Id',
+  'Retry-After',
+  'Date',
+] as const;
+
+/**
+ * Resolves the CORS `origin` option from an optional comma-separated allowlist
+ * (defaulting to `process.env.CORS_ALLOWED_ORIGINS`). Falls back to `true` when
+ * unset or blank so local and staging environments continue working safely.
+ */
+export function resolveCorsOrigin(
+  rawOrigins: string | readonly string[] | undefined = process.env
+    .CORS_ALLOWED_ORIGINS,
+): string[] | true {
+  const entries = Array.isArray(rawOrigins)
+    ? rawOrigins
+    : typeof rawOrigins === 'string'
+      ? rawOrigins.split(',')
+      : [];
+
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (typeof entry !== 'string') {
+      continue;
+    }
+    const trimmed = entry.trim();
+    if (!trimmed) {
+      continue;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error(
+        `Invalid CORS_ALLOWED_ORIGINS entry: "${trimmed}" must be a valid http(s) origin`,
+      );
+    }
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.origin === 'null' ||
+      (parsed.pathname !== '/' && parsed.pathname !== '') ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      throw new Error(
+        `Invalid CORS_ALLOWED_ORIGINS entry: "${trimmed}" must be a valid http(s) origin`,
+      );
+    }
+    if (!seen.has(parsed.origin)) {
+      seen.add(parsed.origin);
+      normalized.push(parsed.origin);
+    }
+  }
+
+  return normalized.length > 0 ? normalized : true;
+}
+
 export function configureHttp(
   app: INestApplication,
   trustedProxies: string[] = [],
+  corsAllowedOrigins?: string | readonly string[],
 ) {
   app.getHttpAdapter().getInstance().set('trust proxy', trustedProxies);
   app.setGlobalPrefix('api/v1', { exclude: ['health'] });
   app.enableCors({
-    origin: true,
-    exposedHeaders: ['X-Request-Id', 'Retry-After'],
+    origin: resolveCorsOrigin(corsAllowedOrigins),
+    allowedHeaders: [...CORS_ALLOWED_HEADERS],
+    exposedHeaders: [...CORS_EXPOSED_HEADERS],
   });
   app.use((_req: Request, res: Response, next: () => void) => {
     res.setHeader('X-Request-Id', randomUUID());
