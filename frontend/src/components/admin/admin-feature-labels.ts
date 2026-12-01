@@ -1,9 +1,11 @@
 import type { AdminFeatureKey } from '@/lib/api/client';
 import {
-  createTranslator,
+  createTranslatorFromMessages,
   formatDate,
+  getLoadedMessages,
   readClientLocale,
   type Locale,
+  type TranslateFn,
 } from '@/lib/i18n';
 
 export type AdminFeatureMeta = {
@@ -79,10 +81,17 @@ const ADMIN_FEATURE_KEY_SET: ReadonlySet<string> = new Set<AdminFeatureKey>(
 export function getFeatureLabel(
   key: AdminFeatureKey,
   locale: Locale = readClientLocale(),
+  t?: TranslateFn,
 ): string {
   if (!ADMIN_FEATURE_KEY_SET.has(key)) return key;
-  const t = createTranslator(locale);
-  return t(`admin.featureLabels.${key}.label`);
+  if (t) return t(`admin.featureLabels.${key}.label`);
+  const loaded = getLoadedMessages(locale);
+  if (loaded) {
+    return createTranslatorFromMessages(loaded)(
+      `admin.featureLabels.${key}.label`,
+    );
+  }
+  return ADMIN_FEATURE_META_BY_KEY[key].label;
 }
 
 /**
@@ -92,10 +101,17 @@ export function getFeatureLabel(
 export function getFeatureDescription(
   key: AdminFeatureKey,
   locale: Locale = readClientLocale(),
+  t?: TranslateFn,
 ): string {
   if (!ADMIN_FEATURE_KEY_SET.has(key)) return '';
-  const t = createTranslator(locale);
-  return t(`admin.featureLabels.${key}.description`);
+  if (t) return t(`admin.featureLabels.${key}.description`);
+  const loaded = getLoadedMessages(locale);
+  if (loaded) {
+    return createTranslatorFromMessages(loaded)(
+      `admin.featureLabels.${key}.description`,
+    );
+  }
+  return ADMIN_FEATURE_META_BY_KEY[key].description;
 }
 
 /**
@@ -104,12 +120,13 @@ export function getFeatureDescription(
 export function getAdminFeatureMeta(
   key: AdminFeatureKey,
   locale: Locale = readClientLocale(),
+  t?: TranslateFn,
 ): AdminFeatureMeta {
   const base = ADMIN_FEATURE_META_BY_KEY[key];
   return {
     key,
-    label: getFeatureLabel(key, locale),
-    description: getFeatureDescription(key, locale),
+    label: getFeatureLabel(key, locale, t),
+    description: getFeatureDescription(key, locale, t),
     defaultUserEnabled: base?.defaultUserEnabled ?? true,
   };
 }

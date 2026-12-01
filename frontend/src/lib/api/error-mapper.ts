@@ -1,7 +1,7 @@
 /** Central mapper: ApiError / UnauthorizedError / NetworkError -> UI-ready error model. Pure; no I/O. */
 import {
   createTranslator,
-  en,
+  createTranslatorFromMessages,
   getMessages,
   readClientLocale,
   type Locale,
@@ -41,7 +41,7 @@ function fieldErrorsOf(err: ApiError): Record<string, string> {
 }
 
 export const INVALID_CREDENTIALS_MESSAGE =
-  en.errors.invalidCredentials;
+  'Please verify your credentials. The password entered is incorrect.';
 
 type SafeCodeKey = keyof Messages['errors']['safeCodes'];
 type M05CodeKey = keyof Messages['errors']['m05Codes'];
@@ -135,6 +135,7 @@ export interface MapApiErrorOptions {
     | 'quiz'
     | 'technology_update';
   locale?: Locale;
+  messages?: Messages;
 }
 
 export function mapApiError(
@@ -142,8 +143,11 @@ export function mapApiError(
   options?: MapApiErrorOptions,
 ): MappedError {
   const locale = options?.locale ?? readClientLocale();
-  const errCatalog = getMessages(locale).errors;
-  const t = createTranslator(locale);
+  const resolvedMessages = options?.messages ?? getMessages(locale);
+  const errCatalog = resolvedMessages.errors;
+  const t = options?.messages
+    ? createTranslatorFromMessages(options.messages)
+    : createTranslator(locale);
 
   const base: MappedError = {
     message: errCatalog.generic,
@@ -360,8 +364,9 @@ export type ActionResult<T> =
 export function toActionFailure(
   error: unknown,
   locale?: Locale,
+  messages?: Messages,
 ): { ok: false; error: MappedError } {
-  return { ok: false, error: mapApiError(error, { locale }) };
+  return { ok: false, error: mapApiError(error, { locale, messages }) };
 }
 
 /**

@@ -8,8 +8,8 @@ import {
   type Locale,
 } from './config';
 import {
-  createTranslator,
-  getMessages,
+  createTranslatorFromMessages,
+  loadMessages,
   type Messages,
   type TranslateFn,
 } from './messages';
@@ -94,9 +94,10 @@ export async function getServerTranslations(
   const locale = isLocale(explicitLocale)
     ? explicitLocale
     : await getServerLocale();
+  const messages = await loadMessages(locale);
   return {
     locale,
-    messages: getMessages(locale),
-    t: createTranslator(locale),
+    messages,
+    t: createTranslatorFromMessages(messages),
   };
 }

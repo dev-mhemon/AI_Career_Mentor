@@ -21,6 +21,7 @@ import {
   readClientLocale,
   useI18n,
   type Locale,
+  type TranslateFn,
 } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -129,8 +130,8 @@ export function validateUtcDateRange(
   from: string,
   to: string,
   locale: Locale = readClientLocale(),
+  t: TranslateFn = createTranslator(locale),
 ): string | null {
-  const t = createTranslator(locale);
   const fromMs = parseStrictUtcDateMs(from);
   if (fromMs === null) {
     return t('admin.usage.validation.invalidStartDate');
@@ -304,7 +305,7 @@ export function AdminUsageView({
   const handleUsageSubmit = useCallback(
     (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
-      const validationMsg = validateUtcDateRange(fromInput, toInput, locale);
+      const validationMsg = validateUtcDateRange(fromInput, toInput, locale, t);
       if (validationMsg) {
         setRangeError(validationMsg);
         return;
@@ -319,7 +320,7 @@ export function AdminUsageView({
         Boolean(usage),
       );
     },
-    [fetchUsage, fromInput, groupByInput, locale, toInput, usage],
+    [fetchUsage, fromInput, groupByInput, locale, t, toInput, usage],
   );
 
   const handlePresetChange = useCallback(
@@ -345,7 +346,7 @@ export function AdminUsageView({
   const handleGroupByChange = useCallback(
     (nextGroupBy: AdminUsageGroupBy) => {
       setGroupByInput(nextGroupBy);
-      const validationMsg = validateUtcDateRange(fromInput, toInput, locale);
+      const validationMsg = validateUtcDateRange(fromInput, toInput, locale, t);
       if (validationMsg) {
         setRangeError(validationMsg);
         return;
@@ -360,7 +361,7 @@ export function AdminUsageView({
         Boolean(usage),
       );
     },
-    [fetchUsage, fromInput, locale, toInput, usage],
+    [fetchUsage, fromInput, locale, t, toInput, usage],
   );
 
   const maxBucketRequests = useMemo(() => {
@@ -576,6 +577,7 @@ export function AdminUsageView({
                     fromInput,
                     toInput,
                     locale,
+                    t,
                   );
                   if (validationMsg) {
                     setRangeError(validationMsg);

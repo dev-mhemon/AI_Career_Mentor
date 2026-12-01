@@ -34,6 +34,7 @@ import {
   readClientLocale,
   useI18n,
   type Locale,
+  type TranslateFn,
 } from '@/lib/i18n';
 import { trackEvent } from '@/lib/telemetry/telemetry';
 import { toneToAlertVariant } from '@/components/ui/multi-step-form-wrapper';
@@ -60,8 +61,8 @@ export function validateBoundedText(
   max: number,
   noun: string,
   locale: Locale = readClientLocale(),
+  t: TranslateFn = createTranslator(locale),
 ): string | null {
-  const t = createTranslator(locale);
   const localizedNoun =
     noun === 'Goal'
       ? t('onboarding.goal.goalNoun')
@@ -480,7 +481,14 @@ export function GoalSetupForm({
   const validation =
     trimmedText.length === 0
       ? t('onboarding.goal.selectRoleError')
-      : validateBoundedText(text, GOAL_TEXT_MIN, GOAL_TEXT_MAX, 'Goal', locale);
+      : validateBoundedText(
+          text,
+          GOAL_TEXT_MIN,
+          GOAL_TEXT_MAX,
+          'Goal',
+          locale,
+          t,
+        );
   const showValidation = touched && validation !== null;
   const hoursCheck = validateDailyHours(dailyHours, locale);
   const showHoursValidation = hoursTouched && !hoursCheck.ok;
