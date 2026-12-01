@@ -5,9 +5,11 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { LearningPreference, ProfileResponse } from '@/lib/api/client';
 import {
-  mapApiError,
+  mappedApiErrorSource,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
   type M05Invoke,
-  type MappedError,
 } from '@/lib/api/error-mapper';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -90,7 +92,7 @@ export function PreferencesSetupForm({
   embedded = false,
   inModal = false,
 }: PreferencesSetupFormProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const isStandalone = mode === 'standalone';
   const isEmbedded = embedded || isStandalone || inModal;
   const router = useRouter();
@@ -99,7 +101,10 @@ export function PreferencesSetupForm({
   );
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [apiError, setApiError] = useState<MappedError | null>(null);
+  const [apiErrorSource, setApiErrorSource] = useState<ApiErrorSource | null>(
+    null,
+  );
+  const apiError = resolveApiError(apiErrorSource, { locale, messages });
 
   const preferenceOptions = useMemo(
     () =>
@@ -122,7 +127,7 @@ export function PreferencesSetupForm({
     event.preventDefault();
     if (!selected || pending) return;
     setPending(true);
-    setApiError(null);
+    setApiErrorSource(null);
     let result: Awaited<ReturnType<typeof invoke<'updatePreferences'>>>;
     try {
       result = await invoke('updatePreferences', {
@@ -130,12 +135,12 @@ export function PreferencesSetupForm({
       });
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err, { locale }));
+      setApiErrorSource(rawApiError(err));
       return;
     }
     if (!result.ok) {
       setPending(false);
-      setApiError(result.error);
+      setApiErrorSource(mappedApiErrorSource(result.error));
       return;
     }
     if (onSuccess) {

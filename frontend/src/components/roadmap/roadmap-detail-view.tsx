@@ -43,7 +43,12 @@ import {
   type SkillGapType,
   type UserMergeOrigin,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  mapApiError,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n, type TranslateFn } from '@/lib/i18n';
 import { AccordionItem } from '@/components/ui/accordion';
 import { Alert } from '@/components/ui/alert';
@@ -90,7 +95,7 @@ type MergesFetchState =
       items: MergeSummaryDTO[];
       nextCursor: string | null;
     }
-  | { key: string; status: 'error'; error: MappedError };
+  | { key: string; status: 'error'; error: ApiErrorSource };
 
 const MERGE_ORIGIN_LABEL_KEYS: Record<
   MergeOrigin,
@@ -369,7 +374,7 @@ function UndoIcon({ className }: { className?: string }) {
 
 type DetailFetchState =
   | { key: string; status: 'loaded'; roadmap: RoadmapDetailDTO }
-  | { key: string; status: 'error'; error: MappedError };
+  | { key: string; status: 'error'; error: ApiErrorSource };
 
 type VersionsFetchState =
   | {
@@ -378,7 +383,7 @@ type VersionsFetchState =
       items: RoadmapVersionDTO[];
       nextCursor: string | null;
     }
-  | { key: string; status: 'error'; error: MappedError };
+  | { key: string; status: 'error'; error: ApiErrorSource };
 
 type DetailFeedback =
   | {
@@ -673,7 +678,7 @@ export function RoadmapDetailView({
   initialTab,
   roadmapGeneratorEnabled = true,
 }: RoadmapDetailViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const drawerTitleId = useId();
   const detailTabListId = useId();
@@ -715,7 +720,9 @@ export function RoadmapDetailView({
     useState<RoadmapDetailDTO | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerError, setDrawerError] = useState<MappedError | null>(null);
+  const [drawerErrorSource, setDrawerErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const drawerError = resolveApiError(drawerErrorSource, { locale, messages });
   const [versionsReloadTick, setVersionsReloadTick] = useState(0);
   const [versionsState, setVersionsState] = useState<VersionsFetchState | null>(
     null,
@@ -740,10 +747,14 @@ export function RoadmapDetailView({
   const [mergeMutationErrorState, setMergeMutationErrorState] = useState<{
     roadmapId: string;
     mergeId: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
-  const [mergeListActionError, setMergeListActionError] =
-    useState<MappedError | null>(null);
+  const [mergeListActionErrorSource, setMergeListActionErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const mergeListActionError = resolveApiError(mergeListActionErrorSource, {
+    locale,
+    messages,
+  });
   const [expandedMergeState, setExpandedMergeState] = useState<{
     roadmapId: string;
     mergeId: string | null;
@@ -756,7 +767,7 @@ export function RoadmapDetailView({
   const [mergeDetailErrorState, setMergeDetailErrorState] = useState<{
     roadmapId: string;
     mergeId: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
   const [mergeModalState, setMergeModalState] = useState<{
     open: boolean;
@@ -779,7 +790,9 @@ export function RoadmapDetailView({
   const undoing = undoingScope === scopeKey;
   const switchingFocus = switchingFocusScope === scopeKey;
   const archiving = archivingScope === scopeKey;
-  const [actionError, setActionError] = useState<MappedError | null>(null);
+  const [actionErrorSource, setActionErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const actionError = resolveApiError(actionErrorSource, { locale, messages });
   const [feedback, setFeedback] = useState<DetailFeedback>(null);
   const [archiveToast, setArchiveToast] = useState<ArchiveToast>(null);
   const [hoursModalTarget, setHoursModalTarget] = useState<{
@@ -820,7 +833,7 @@ export function RoadmapDetailView({
         setFetchState({
           key: requestKey,
           status: 'error',
-          error: mapApiError(err),
+          error: rawApiError(err),
         });
       });
 
@@ -899,7 +912,7 @@ export function RoadmapDetailView({
         setVersionsState({
           key: versionsKey,
           status: 'error',
-          error: mapApiError(err),
+          error: rawApiError(err),
         });
       });
 
@@ -951,7 +964,7 @@ export function RoadmapDetailView({
         setMergesState({
           key: mergesKey,
           status: 'error',
-          error: mapApiError(err),
+          error: rawApiError(err),
         });
       });
 
@@ -973,7 +986,7 @@ export function RoadmapDetailView({
     loadMoreVersionsAbortRef.current = null;
     setLoadingSnapshotVersion(null);
     setLoadingMoreVersionsKey(null);
-    setDrawerError(null);
+    setDrawerErrorSource(null);
     if (!seededVersions) {
       setRefreshingVersions(true);
       if (shouldLoadVersions) {
@@ -1059,7 +1072,10 @@ export function RoadmapDetailView({
   const isLoading = activeState === null;
   const currentRoadmap =
     activeState?.status === 'loaded' ? activeState.roadmap : null;
-  const loadError = activeState?.status === 'error' ? activeState.error : null;
+  const loadError =
+    activeState?.status === 'error'
+      ? resolveApiError(activeState.error, { locale, messages })
+      : null;
 
   const displayedRoadmap = historicalSnapshot ?? currentRoadmap;
   const isViewingHistorical =
@@ -1185,7 +1201,7 @@ export function RoadmapDetailView({
     }
     if (version.version_no === currentRoadmap.version_no) {
       setHistoricalSnapshot(null);
-      setDrawerError(null);
+      setDrawerErrorSource(null);
       if (drawerOpen) {
         closeDrawer();
       }
@@ -1199,7 +1215,7 @@ export function RoadmapDetailView({
     const controller = new AbortController();
     snapshotAbortRef.current = controller;
     setLoadingSnapshotVersion(version.version_no);
-    setDrawerError(null);
+    setDrawerErrorSource(null);
     try {
       const snapshot = await getRoadmapVersion(
         accessToken,
@@ -1221,7 +1237,7 @@ export function RoadmapDetailView({
       if (sessionId !== drawerSessionRef.current || controller.signal.aborted) {
         return;
       }
-      setDrawerError(mapApiError(err));
+      setDrawerErrorSource(rawApiError(err));
     } finally {
       if (snapshotAbortRef.current === controller) {
         snapshotAbortRef.current = null;
@@ -1248,7 +1264,7 @@ export function RoadmapDetailView({
     const controller = new AbortController();
     loadMoreVersionsAbortRef.current = controller;
     setLoadingMoreVersionsKey(targetVersionsKey);
-    setDrawerError(null);
+    setDrawerErrorSource(null);
     try {
       const page = await listRoadmapVersions(
         accessToken,
@@ -1288,7 +1304,7 @@ export function RoadmapDetailView({
       ) {
         return;
       }
-      setDrawerError(mapApiError(err));
+      setDrawerErrorSource(rawApiError(err));
     } finally {
       if (loadMoreVersionsAbortRef.current === controller) {
         loadMoreVersionsAbortRef.current = null;
@@ -1312,7 +1328,7 @@ export function RoadmapDetailView({
     const startRequestKey = requestKey;
     const startRoadmap = currentRoadmap;
     setSwitchingFocusScope(startScope);
-    setActionError(null);
+    setActionErrorSource(null);
     setFeedback(null);
     try {
       const res = await focusRoadmap(accessToken, roadmapId);
@@ -1357,7 +1373,7 @@ export function RoadmapDetailView({
       if (!mountedRef.current || scopeKeyRef.current !== startScope) {
         return;
       }
-      setActionError(mapApiError(err));
+      setActionErrorSource(rawApiError(err));
     } finally {
       if (mountedRef.current) {
         setSwitchingFocusScope((prev) => (prev === startScope ? null : prev));
@@ -1403,7 +1419,7 @@ export function RoadmapDetailView({
       setMergeDetailErrorState({
         roadmapId,
         mergeId,
-        error: mapApiError(err),
+        error: rawApiError(err),
       });
     } finally {
       if (mergeDetailAbortRef.current === controller) {
@@ -1446,7 +1462,7 @@ export function RoadmapDetailView({
     const controller = new AbortController();
     loadMoreMergesAbortRef.current = controller;
     setLoadingMoreMergesKey(targetKey);
-    setMergeListActionError(null);
+    setMergeListActionErrorSource(null);
     try {
       const page = await listRoadmapMerges(
         accessToken,
@@ -1482,7 +1498,7 @@ export function RoadmapDetailView({
       ) {
         return;
       }
-      setMergeListActionError(mapApiError(err));
+      setMergeListActionErrorSource(rawApiError(err));
     } finally {
       if (loadMoreMergesAbortRef.current === controller) {
         loadMoreMergesAbortRef.current = null;
@@ -1568,14 +1584,14 @@ export function RoadmapDetailView({
         return res;
       } catch (err) {
         if (mountedRef.current && scopeKeyRef.current === startScope) {
-          const mapped = mapApiError(err);
+          const errorSource = rawApiError(err);
           setMergeMutationErrorState({
             roadmapId,
             mergeId: proposal.id,
-            error: mapped,
+            error: errorSource,
           });
           if (activeTabRef.current !== 'merges') {
-            setActionError(mapped);
+            setActionErrorSource(errorSource);
           }
         }
         throw err;
@@ -1625,14 +1641,14 @@ export function RoadmapDetailView({
         return res;
       } catch (err) {
         if (mountedRef.current && scopeKeyRef.current === startScope) {
-          const mapped = mapApiError(err);
+          const errorSource = rawApiError(err);
           setMergeMutationErrorState({
             roadmapId,
             mergeId: proposal.id,
-            error: mapped,
+            error: errorSource,
           });
           if (activeTabRef.current !== 'merges') {
-            setActionError(mapped);
+            setActionErrorSource(errorSource);
           }
         }
         throw err;
@@ -1654,7 +1670,7 @@ export function RoadmapDetailView({
     const startScope = `${accessToken}:${roadmapId}`;
     const expectedVersionNo = undoModalVersionNo ?? currentRoadmap.version_no;
     setUndoingScope(startScope);
-    setActionError(null);
+    setActionErrorSource(null);
     setFeedback(null);
     try {
       const res = await undoLastRoadmapMerge(
@@ -1683,7 +1699,7 @@ export function RoadmapDetailView({
       }
       const mapped = mapApiError(err);
       setUndoModalVersionNo(null);
-      setActionError(mapped);
+      setActionErrorSource(rawApiError(err));
       if (mapped.code === 'STALE_VERSION') {
         refreshAllAfterMergeMutation();
       } else {
@@ -1704,7 +1720,7 @@ export function RoadmapDetailView({
     const startRequestKey = requestKey;
     const startRoadmap = currentRoadmap;
     setArchivingScope(startScope);
-    setActionError(null);
+    setActionErrorSource(null);
     setFeedback(null);
     setArchiveToast(null);
     try {
@@ -1755,7 +1771,7 @@ export function RoadmapDetailView({
       if (!mountedRef.current || scopeKeyRef.current !== startScope) {
         return;
       }
-      setActionError(mapApiError(err));
+      setActionErrorSource(rawApiError(err));
       setArchiveModalOpen(false);
     } finally {
       if (mountedRef.current) {
@@ -2190,7 +2206,7 @@ export function RoadmapDetailView({
           role="alert"
           onRetry={() => setMergesReloadTick((prev) => prev + 1)}
         >
-          {activeMerges.error.message}
+          {resolveApiError(activeMerges.error, { locale, messages })?.message}
         </Alert>
       ) : activeMerges.items.length === 0 ? (
         <div className="rounded-xl border border-border-default bg-surface-raised p-6 text-body-sm text-text-secondary">
@@ -2207,7 +2223,10 @@ export function RoadmapDetailView({
               const loadedDetail = activeMergeDetailsById[mergeItem.id] ?? null;
               const itemError =
                 activeMergeDetailError?.mergeId === mergeItem.id
-                  ? activeMergeDetailError.error
+                  ? resolveApiError(activeMergeDetailError.error, {
+                      locale,
+                      messages,
+                    })
                   : null;
               const isLoadingItem =
                 loadingMergeId === mergeItem.id && !loadedDetail;
@@ -2342,7 +2361,10 @@ export function RoadmapDetailView({
                         externalError={
                           mergeMutationErrorState?.roadmapId === roadmapId &&
                           mergeMutationErrorState.mergeId === loadedDetail.id
-                            ? mergeMutationErrorState.error
+                            ? resolveApiError(mergeMutationErrorState.error, {
+                                locale,
+                                messages,
+                              })
                             : null
                         }
                         onClearExternalError={() =>
@@ -2453,7 +2475,7 @@ export function RoadmapDetailView({
             setVersionsReloadTick((prev) => prev + 1);
           }}
         >
-          {activeVersions.error.message}
+          {resolveApiError(activeVersions.error, { locale, messages })?.message}
         </Alert>
       ) : activeVersions.items.length === 0 ? (
         <p className="text-body-sm text-text-secondary">
@@ -3011,7 +3033,7 @@ export function RoadmapDetailView({
                   setVersionsReloadTick((prev) => prev + 1);
                 }}
               >
-                {activeVersions.error.message}
+                {resolveApiError(activeVersions.error, { locale, messages })?.message}
               </Alert>
             ) : activeVersions.items.length === 0 ? (
               <p className="text-body-sm text-text-secondary">

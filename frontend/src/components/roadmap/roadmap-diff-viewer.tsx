@@ -14,7 +14,12 @@ import {
   type MergeStatus,
   type RejectRoadmapMergeResultDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+  type MappedError,
+} from '@/lib/api/error-mapper';
 import {
   formatNumber,
   useI18n,
@@ -348,7 +353,7 @@ export function RoadmapDiffViewer({
   onReloadRequested,
   onClose,
 }: RoadmapDiffViewerProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const scopeKey = `${roadmapId}:${merge.id}:${merge.status}`;
   const scopeRef = useRef(scopeKey);
   const mountedRef = useRef(true);
@@ -363,7 +368,7 @@ export function RoadmapDiffViewer({
   } | null>(null);
   const [errorState, setErrorState] = useState<{
     scope: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
 
   useEffect(() => {
@@ -380,7 +385,9 @@ export function RoadmapDiffViewer({
   const ackLargeExpansion = ackState.scope === scopeKey && ackState.checked;
   const actionError =
     externalError ??
-    (errorState && errorState.scope === scopeKey ? errorState.error : null);
+    (errorState && errorState.scope === scopeKey
+      ? resolveApiError(errorState.error, { locale, messages })
+      : null);
   const submitting: 'accept' | 'reject' | null =
     externalSubmittingAction ??
     (submittingState && submittingState.mergeId === merge.id
@@ -461,7 +468,7 @@ export function RoadmapDiffViewer({
       setSubmittingState((prev) =>
         prev?.mergeId === targetMergeId ? null : prev,
       );
-      setErrorState({ scope: callScope, error: mapApiError(error) });
+      setErrorState({ scope: callScope, error: rawApiError(error) });
     }
   };
 
@@ -498,7 +505,7 @@ export function RoadmapDiffViewer({
       setSubmittingState((prev) =>
         prev?.mergeId === targetMergeId ? null : prev,
       );
-      setErrorState({ scope: callScope, error: mapApiError(error) });
+      setErrorState({ scope: callScope, error: rawApiError(error) });
     }
   };
 

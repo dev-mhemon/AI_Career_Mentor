@@ -8,8 +8,13 @@ import {
   type JobResultRefDTO,
   type JobStatusDTO,
 } from '@/lib/api/client';
-import { mapApiError } from '@/lib/api/error-mapper';
-import { useI18n } from '@/lib/i18n';
+import {
+  mapApiError,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
+import { useI18n, type Locale, type Messages } from '@/lib/i18n';
 import { Button } from './button';
 import { cn } from './cn';
 import { AlertCircleIcon, CheckCircleIcon, SpinnerIcon } from './icons';
@@ -51,7 +56,7 @@ interface PolledSnapshot {
 interface PollFailureSnapshot {
   jobId: string;
   accessToken: string | undefined;
-  message: string;
+  error: ApiErrorSource;
 }
 
 function getRetryAfterSeconds(job: JobAcceptedDTO | JobStatusDTO): number {
@@ -68,12 +73,15 @@ function getRetryAfterSeconds(job: JobAcceptedDTO | JobStatusDTO): number {
 function resolveJobFailureCopy(
   jobError: JobStatusDTO['error'],
   fallbackMessage: string,
+  locale: Locale,
+  messages: Messages,
 ): string {
   if (!jobError?.code) {
     return fallbackMessage;
   }
   return mapApiError(
     new ApiError(502, '', jobError.code, undefined, [], jobError.retryable),
+    { locale, messages },
   ).message;
 }
 
@@ -94,7 +102,7 @@ export function AILoadingState({
   skeletonCount = 3,
   className,
 }: AILoadingStateProps) {
-  const { t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const [polled, setPolled] = useState<PolledSnapshot | null>(null);
   const [pollFailure, setPollFailure] = useState<PollFailureSnapshot | null>(
     null,
@@ -134,7 +142,8 @@ export function AILoadingState({
     pollFailure &&
     pollFailure.jobId === job.job_id &&
     pollFailure.accessToken === accessToken
-      ? pollFailure.message
+      ? (resolveApiError(pollFailure.error, { locale, messages })?.message ??
+        null)
       : null;
 
   const uiState: AILoadingUIState = activePollFailure
@@ -213,11 +222,10 @@ export function AILoadingState({
         ) {
           return;
         }
-        const mapped = mapApiError(error);
         setPollFailure({
           jobId: requestedJobId,
           accessToken,
-          message: mapped.message,
+          error: rawApiError(error),
         });
       }
     };
@@ -243,7 +251,12 @@ export function AILoadingState({
         : uiState === 'succeeded'
           ? t('ai.loading.statusSucceeded')
           : activePollFailure ??
-            resolveJobFailureCopy(effectiveError, t('ai.loading.fallbackError'));
+            resolveJobFailureCopy(
+              effectiveError,
+              t('ai.loading.fallbackError'),
+              locale,
+              messages,
+            );
 
   const chipLabel =
     uiState === 'queued'

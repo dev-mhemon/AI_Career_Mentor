@@ -14,7 +14,11 @@ import {
   type RoadmapStatus,
   type RoadmapSummaryDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n, type TranslateFn } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -193,7 +197,7 @@ type HubFetchState =
   | {
       key: string;
       status: 'error';
-      error: MappedError;
+      error: ApiErrorSource;
     };
 
 type HubFeedback =
@@ -350,7 +354,7 @@ export function RoadmapsHubView({
   preferredDailyHours = null,
   initialPage,
 }: RoadmapsHubViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const tabsUid = useId();
   const tabRefs = useRef<Record<HubFilter, HTMLButtonElement | null>>({
@@ -367,7 +371,9 @@ export function RoadmapsHubView({
   const [fetchState, setFetchState] = useState<HubFetchState | null>(null);
   const [savedCounts, setSavedCounts] = useState<SavedCountsState>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [actionError, setActionError] = useState<MappedError | null>(null);
+  const [actionErrorSource, setActionErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const actionError = resolveApiError(actionErrorSource, { locale, messages });
   const [feedback, setFeedback] = useState<HubFeedback>(null);
   const [archiveToast, setArchiveToast] = useState<ArchiveToast>(null);
   const [focusingId, setFocusingId] = useState<string | null>(null);
@@ -469,7 +475,7 @@ export function RoadmapsHubView({
         setFetchState({
           key: requestKey,
           status: 'error',
-          error: mapApiError(err),
+          error: rawApiError(err),
         });
       });
 
@@ -506,7 +512,7 @@ export function RoadmapsHubView({
     loadMoreAbortRef.current = null;
     setFilter(nextId);
     setLoadingMore(false);
-    setActionError(null);
+    setActionErrorSource(null);
   };
 
   const handleTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -541,7 +547,10 @@ export function RoadmapsHubView({
   const displayedItems = sortRoadmapsForHub(items);
   const nextCursor =
     activeState?.status === 'loaded' ? activeState.nextCursor : null;
-  const loadError = activeState?.status === 'error' ? activeState.error : null;
+  const loadError =
+    activeState?.status === 'error'
+      ? resolveApiError(activeState.error, { locale, messages })
+      : null;
 
   const handleLoadMore = async () => {
     if (
@@ -562,7 +571,7 @@ export function RoadmapsHubView({
     loadMoreAbortRef.current = controller;
 
     setLoadingMore(true);
-    setActionError(null);
+    setActionErrorSource(null);
     try {
       const page = await listRoadmaps(
         accessToken,
@@ -629,7 +638,7 @@ export function RoadmapsHubView({
       if (loadGen !== requestGenRef.current || controller.signal.aborted) {
         return;
       }
-      setActionError(mapApiError(err));
+      setActionErrorSource(rawApiError(err));
     } finally {
       if (loadMoreAbortRef.current === controller) {
         loadMoreAbortRef.current = null;
@@ -648,7 +657,7 @@ export function RoadmapsHubView({
     const mutationRequestKey = requestKey;
     const mutationNextCursor = nextCursor;
     setFocusingId(roadmap.id);
-    setActionError(null);
+    setActionErrorSource(null);
     setFeedback(null);
     try {
       const result = await focusRoadmap(accessToken, roadmap.id);
@@ -682,7 +691,7 @@ export function RoadmapsHubView({
         openHoursModal();
       }
     } catch (err) {
-      setActionError(mapApiError(err));
+      setActionErrorSource(rawApiError(err));
     } finally {
       setFocusingId(null);
     }
@@ -699,7 +708,7 @@ export function RoadmapsHubView({
     const mutationFilter = filter;
     const mutationNextCursor = nextCursor;
     setArchivingId(target.id);
-    setActionError(null);
+    setActionErrorSource(null);
     setFeedback(null);
     setArchiveToast(null);
     try {
@@ -765,7 +774,7 @@ export function RoadmapsHubView({
       );
       setArchiveTarget(null);
     } catch (err) {
-      setActionError(mapApiError(err));
+      setActionErrorSource(rawApiError(err));
       setArchiveTarget(null);
     } finally {
       setArchivingId(null);

@@ -17,9 +17,11 @@ import type {
   UnresolvedSkillDTO,
 } from '@/lib/api/client';
 import {
-  mapApiError,
+  mappedApiErrorSource,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
   type M05Invoke,
-  type MappedError,
 } from '@/lib/api/error-mapper';
 import {
   APPROVED_SKILL_CATALOG_OPTIONS,
@@ -210,7 +212,7 @@ export function SkillsSetupForm({
   embedded = false,
   inModal = false,
 }: SkillsSetupFormProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const isStandalone = mode === 'standalone';
   const isEmbedded = embedded || isStandalone || inModal;
   const router = useRouter();
@@ -247,7 +249,10 @@ export function SkillsSetupForm({
   >(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [apiError, setApiError] = useState<MappedError | null>(null);
+  const [apiErrorSource, setApiErrorSource] = useState<ApiErrorSource | null>(
+    null,
+  );
+  const apiError = resolveApiError(apiErrorSource, { locale, messages });
 
   useEffect(() => {
     onPendingChange?.(pending);
@@ -336,7 +341,7 @@ export function SkillsSetupForm({
     setDraftError(null);
     clearInlineUnrecognizedWarning();
     setNotice(null);
-    setApiError(null);
+    setApiErrorSource(null);
     noneRef.current = false;
     setNone(false);
     commitEntries([
@@ -366,7 +371,7 @@ export function SkillsSetupForm({
     setDraftError(null);
     clearInlineUnrecognizedWarning();
     setNotice(null);
-    setApiError(null);
+    setApiErrorSource(null);
     noneRef.current = false;
     setNone(false);
 
@@ -390,7 +395,7 @@ export function SkillsSetupForm({
     const removed = entriesRef.current.find((e) => e.key === target);
     commitEntries(entriesRef.current.filter((e) => e.key !== target));
     setDraftError(null);
-    setApiError(null);
+    setApiErrorSource(null);
     setNotice(removed ? { type: 'removed', label: removed.label } : null);
   }
 
@@ -401,7 +406,7 @@ export function SkillsSetupForm({
     setDraftError(null);
     setUnresolvedQueue([]);
     setNotice(null);
-    setApiError(null);
+    setApiErrorSource(null);
     if (next) {
       commitEntries([]); // None clears pills and creates no artificial skills (R07)
     }
@@ -424,7 +429,7 @@ export function SkillsSetupForm({
       return;
     }
 
-    setApiError(null);
+    setApiErrorSource(null);
     setDraftError(null);
 
     if (source === 'local_catalog') {
@@ -448,12 +453,12 @@ export function SkillsSetupForm({
       });
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err, { locale }));
+      setApiErrorSource(rawApiError(err));
       return;
     }
     setPending(false);
     if (!result.ok) {
-      setApiError(result.error);
+      setApiErrorSource(mappedApiErrorSource(result.error));
       return;
     }
     if (!appendValidSkill(candidateName)) {
@@ -471,7 +476,7 @@ export function SkillsSetupForm({
     if (!canSubmit) return;
 
     setPending(true);
-    setApiError(null);
+    setApiErrorSource(null);
     const requestToken = ++saveRequestTokenRef.current;
     const namesToSave = entries.map((e) => e.label);
     let result: Awaited<ReturnType<typeof invoke<'updateSkills'>>>;
@@ -483,13 +488,13 @@ export function SkillsSetupForm({
     } catch (err) {
       if (saveRequestTokenRef.current !== requestToken) return;
       setPending(false);
-      setApiError(mapApiError(err, { locale }));
+      setApiErrorSource(rawApiError(err));
       return;
     }
     if (saveRequestTokenRef.current !== requestToken) return;
     if (!result.ok) {
       setPending(false);
-      setApiError(result.error);
+      setApiErrorSource(mappedApiErrorSource(result.error));
       return;
     }
     const pendingAliases = normalizeUnresolvedQueue(

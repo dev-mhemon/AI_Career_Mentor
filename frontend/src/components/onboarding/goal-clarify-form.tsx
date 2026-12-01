@@ -18,9 +18,11 @@ import type {
 } from '@/lib/api/client';
 import { ApiError } from '@/lib/api/client';
 import {
-  mapApiError,
+  mappedApiErrorSource,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
   type M05Invoke,
-  type MappedError,
 } from '@/lib/api/error-mapper';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -118,8 +120,10 @@ export function doesGoalMatchRole(
 export interface GoalClarifyFormProps {
   /** Goal loaded server-side from EP-C03 or passed from wizard state; `null` when unavailable. */
   goal: CareerGoalResponse | null;
-  /** Target career level selected in Step 4; falls back to `goal.suggested_level`. */
+  /** Target career level carried into Step 5; explicit local selections override `goal.target_level`, while inherited values yield to the latest server `goal.target_level`. */
   initialTargetLevel?: CareerLevel | null;
+  /** Whether `initialTargetLevel` reflects an explicit local selection rather than an inherited server snapshot. Defaults to `true` when `initialTargetLevel` is provided. */
+  initialTargetLevelExplicit?: boolean;
   /** Authenticated user ID for clearing account-scoped Step 4 drafts on confirmation. */
   userId?: string;
   /** Draft storage scope isolating onboarding Step 4 drafts from inline Career Profile add drafts. */
@@ -154,6 +158,7 @@ export interface GoalClarifyFormProps {
 export function GoalClarifyForm({
   goal: initialGoal,
   initialTargetLevel = null,
+  initialTargetLevelExplicit = true,
   userId,
   draftScope = 'onboarding',
   loadError,
@@ -168,7 +173,7 @@ export function GoalClarifyForm({
   onBack,
   embedded = false,
 }: GoalClarifyFormProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const [syncedPropGoal, setSyncedPropGoal] =
     useState<CareerGoalResponse | null>(initialGoal);
@@ -182,7 +187,10 @@ export function GoalClarifyForm({
       null,
   );
   const [pending, setPending] = useState(false);
-  const [apiError, setApiError] = useState<MappedError | null>(null);
+  const [apiErrorSource, setApiErrorSource] = useState<ApiErrorSource | null>(
+    null,
+  );
+  const apiError = resolveApiError(apiErrorSource, { locale, messages });
 
   useEffect(() => {
     onPendingChange?.(pending);
@@ -214,10 +222,12 @@ export function GoalClarifyForm({
     () => null,
   );
   const draft = parseGoalDraft(rawDraft);
-  const persistedGoalLevel: CareerLevel | null =
-    goal && !goal.target_level
-      ? (readPendingGoalTargetLevels(userId)[goal.id] ?? null)
-      : null;
+  const isEditableGoal =
+    goal !== null &&
+    (goal.status === 'clarifying' || goal.status === 'awaiting_confirmation');
+  const persistedGoalLevel: CareerLevel | null = isEditableGoal
+    ? (readPendingGoalTargetLevels(userId)[goal.id] ?? null)
+    : null;
   const draftTargetLevel: CareerLevel | null =
     goal &&
     !goal.target_level &&
@@ -227,11 +237,17 @@ export function GoalClarifyForm({
       ? draft.targetLevel
       : null;
 
+  const explicitInitialTargetLevel: CareerLevel | null =
+    initialTargetLevelExplicit && initialTargetLevel ? initialTargetLevel : null;
+  const fallbackInitialTargetLevel: CareerLevel | null =
+    !initialTargetLevelExplicit && initialTargetLevel ? initialTargetLevel : null;
+
   const resolvedLevel: CareerLevel =
     draftTargetLevel ??
-    initialTargetLevel ??
+    explicitInitialTargetLevel ??
     persistedGoalLevel ??
     goal?.target_level ??
+    fallbackInitialTargetLevel ??
     goal?.suggested_level ??
     'junior';
   const answerError = validateBoundedText(
@@ -265,7 +281,7 @@ export function GoalClarifyForm({
     setAnswerTouched(true);
     if (!goal || answerError !== null || pending) return;
     setPending(true);
-    setApiError(null);
+    setApiErrorSource(null);
     let result: Awaited<ReturnType<typeof invoke<'submitGoalClarification'>>>;
     try {
       result = await invoke('submitGoalClarification', {
@@ -274,11 +290,11 @@ export function GoalClarifyForm({
       });
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err, { locale }));
+      setApiErrorSource(rawApiError(err));
       return;
     }
     if (!result.ok) {
-      setApiError(result.error);
+      setApiErrorSource(mappedApiErrorSource(result.error));
       if (
         result.error.code === 'CLARIFICATION_LIMIT_REACHED' ||
         result.error.code === 'INVALID_STATE_TRANSITION'
@@ -304,7 +320,7 @@ export function GoalClarifyForm({
     event.preventDefault();
     if (!goal || !roleId || !resolvedLevel || pending) return;
     setPending(true);
-    setApiError(null);
+    setApiErrorSource(null);
     let result: Awaited<ReturnType<typeof invoke<'confirmCareerGoal'>>>;
     try {
       result = await invoke('confirmCareerGoal', {
@@ -313,11 +329,11 @@ export function GoalClarifyForm({
       });
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err, { locale }));
+      setApiErrorSource(rawApiError(err));
       return;
     }
     if (!result.ok) {
-      setApiError(result.error);
+      setApiErrorSource(mappedApiErrorSource(result.error));
       if (
         result.error.code === 'ROLE_MISMATCH' ||
         result.error.code === 'INVALID_STATE_TRANSITION' ||

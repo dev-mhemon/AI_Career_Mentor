@@ -6,7 +6,11 @@ import {
   type AdminUserDetailDTO,
   type AdminUserStatus,
 } from '@/lib/api/client';
-import { mapApiError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -81,15 +85,18 @@ function UserStatusModalInner({
   onClose,
   onSuccess,
 }: UserStatusModalInnerProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const nextStatus: AdminUserStatus =
     user.status === 'active' ? 'suspended' : 'active';
   const isSuspending = nextStatus === 'suspended';
 
   const [reason, setReason] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitErrorSource, setSubmitErrorSource] =
+    useState<ApiErrorSource | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submitError =
+    resolveApiError(submitErrorSource, { locale, messages })?.message ?? null;
 
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -129,7 +136,7 @@ function UserStatusModalInner({
     }
 
     setValidationError(null);
-    setSubmitError(null);
+    setSubmitErrorSource(null);
     inFlightRef.current = true;
     setSubmitting(true);
 
@@ -147,8 +154,7 @@ function UserStatusModalInner({
       if (!mountedRef.current || activeTokenRef.current !== requestToken) {
         return;
       }
-      const mapped = mapApiError(err);
-      setSubmitError(mapped.message);
+      setSubmitErrorSource(rawApiError(err));
     } finally {
       inFlightRef.current = false;
       if (mountedRef.current) {

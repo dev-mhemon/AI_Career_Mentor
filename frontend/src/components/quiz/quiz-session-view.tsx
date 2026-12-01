@@ -14,7 +14,12 @@ import {
   type QuizAttemptDTO,
   type QuizResultDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  mapApiError,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { trackEvent } from '@/lib/telemetry/telemetry';
 import { Alert } from '@/components/ui/alert';
@@ -166,7 +171,7 @@ export function QuizSessionView({
   quizPracticeEnabled = true,
   aiPracticeReviewEnabled = true,
 }: QuizSessionViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const [activeAttemptId, setActiveAttemptId] =
     useState<string>(initialAttemptId);
@@ -179,13 +184,13 @@ export function QuizSessionView({
   );
   const [loadErrorState, setLoadErrorState] = useState<{
     key: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
 
   const attemptRequestKey = `${accessToken}:${activeAttemptId}:${reloadTick}`;
   const loadError =
     loadErrorState && loadErrorState.key === attemptRequestKey
-      ? loadErrorState.error
+      ? resolveApiError(loadErrorState.error, { locale, messages })
       : null;
 
   const activeAttempt =
@@ -207,7 +212,9 @@ export function QuizSessionView({
   const [submittingQuiz, setSubmittingQuiz] = useState(false);
   const [confirmUnansweredOpen, setConfirmUnansweredOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [actionError, setActionError] = useState<MappedError | null>(null);
+  const [actionErrorSource, setActionErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const actionError = resolveApiError(actionErrorSource, { locale, messages });
   const [autosaveStatus, setAutosaveStatus] = useState<
     'idle' | 'saving' | 'saved' | 'error_backed_up' | 'error_unsaved'
   >('idle');
@@ -361,7 +368,7 @@ export function QuizSessionView({
         }
         setLoadErrorState({
           key: attemptRequestKey,
-          error: mapApiError(err),
+          error: rawApiError(err),
         });
       });
 
@@ -632,7 +639,7 @@ export function QuizSessionView({
       questionId: string,
       updater: (prev: QuizDraftAnswer | undefined) => QuizDraftAnswer,
     ) => {
-      setActionError(null);
+      setActionErrorSource(null);
       const base =
         draftsRef.current.attemptId === activeAttemptId
           ? draftsRef.current.answers
@@ -675,12 +682,12 @@ export function QuizSessionView({
       return;
     }
     setStartingQuiz(true);
-    setActionError(null);
+    setActionErrorSource(null);
     try {
       const started = await startQuizAttempt(accessToken, activeAttemptId);
       setAttemptState({ id: activeAttemptId, attempt: started });
     } catch (err) {
-      setActionError(mapApiError(err));
+      setActionErrorSource(rawApiError(err));
     } finally {
       setStartingQuiz(false);
     }
@@ -736,16 +743,9 @@ export function QuizSessionView({
 
     if (!hasAnsweredQuestion) {
       setConfirmUnansweredOpen(false);
-      setActionError({
-        message: t('quiz.session.noAnswersError'),
-        tone: 'warning',
-        status: 422,
-        code: 'NO_ANSWERS_SUBMITTED',
-        fieldErrors: {},
-        retryAfterSeconds: null,
-        retryable: false,
-        requiresSignIn: false,
-      });
+      setActionErrorSource(
+        rawApiError(new ApiError(422, '', 'NO_ANSWERS_SUBMITTED')),
+      );
       return;
     }
 
@@ -761,7 +761,7 @@ export function QuizSessionView({
     }
 
     setSubmittingQuiz(true);
-    setActionError(null);
+    setActionErrorSource(null);
 
     if (!submitIdemKeyRef.current) {
       submitIdemKeyRef.current = createIdempotencyKey();
@@ -845,7 +845,7 @@ export function QuizSessionView({
         editableEpochRef.current += 1;
         submitIdemKeyRef.current = null;
         setConfirmUnansweredOpen(false);
-        setActionError(null);
+        setActionErrorSource(null);
         setReloadTick((prev) => prev + 1);
       } else {
         setConfirmUnansweredOpen(false);
@@ -854,7 +854,7 @@ export function QuizSessionView({
           setNowMs(now);
           setCooldownUntilMs(now + mapped.retryAfterSeconds * 1_000);
         }
-        setActionError(mapped);
+        setActionErrorSource(rawApiError(err));
         // Resume autosave for unsaved edits when submit fails
         if (
           pendingPatchIdsRef.current.size > 0 &&
@@ -1413,7 +1413,7 @@ export function QuizSessionView({
           aiPracticeReviewEnabled={aiPracticeReviewEnabled}
           onNavigateAttempt={(newId) => {
             setUnlockSummary(null);
-            setActionError(null);
+            setActionErrorSource(null);
             setActiveAttemptId(newId);
             router.push(`/quiz/${encodeURIComponent(newId)}`);
           }}

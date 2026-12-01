@@ -18,10 +18,12 @@ import type {
   ProfileResponse,
 } from '@/lib/api/client';
 import {
-  mapApiError,
+  mappedApiErrorSource,
+  rawApiError,
+  resolveApiError,
   type ActionResult,
+  type ApiErrorSource,
   type M05Invoke,
-  type MappedError,
 } from '@/lib/api/error-mapper';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -413,7 +415,7 @@ export function GoalSetupForm({
   embedded = false,
   inModal = false,
 }: GoalSetupFormProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const fieldId = useId();
   const goalInputId = `${fieldId}-goal`;
@@ -468,7 +470,10 @@ export function GoalSetupForm({
   const [hoursTouched, setHoursTouched] = useState(false);
   const [levelTouched, setLevelTouched] = useState(false);
   const [pending, setPending] = useState(false);
-  const [apiError, setApiError] = useState<MappedError | null>(null);
+  const [apiErrorSource, setApiErrorSource] = useState<ApiErrorSource | null>(
+    null,
+  );
+  const apiError = resolveApiError(apiErrorSource, { locale, messages });
 
   useEffect(() => {
     onPendingChange?.(pending);
@@ -540,7 +545,7 @@ export function GoalSetupForm({
       draftScope,
     );
     if (apiError && apiError.code !== 'ROADMAP_LIMIT_REACHED') {
-      setApiError(null);
+      setApiErrorSource(null);
     }
   }
 
@@ -592,7 +597,7 @@ export function GoalSetupForm({
     setLevelTouched(true);
     if (loadError || validation !== null || !hoursCheck.ok || targetLevel === '' || pending) return;
     setPending(true);
-    setApiError(null);
+    setApiErrorSource(null);
     writeGoalDraft(
       {
         goal: trimmedText,
@@ -610,7 +615,7 @@ export function GoalSetupForm({
       });
       if (!hoursResult.ok) {
         setPending(false);
-        setApiError(hoursResult.error);
+        setApiErrorSource(mappedApiErrorSource(hoursResult.error));
         return;
       }
       onLearningSettingsSaved?.(hoursResult.data);
@@ -638,7 +643,7 @@ export function GoalSetupForm({
 
       if (!result.ok) {
         setPending(false);
-        setApiError(result.error); // input text, daily hours & target level are preserved for retry
+        setApiErrorSource(mappedApiErrorSource(result.error)); // input text, daily hours & target level are preserved for retry
         return;
       }
       trackEvent({
@@ -683,7 +688,7 @@ export function GoalSetupForm({
       router.push('/onboarding');
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err, { locale }));
+      setApiErrorSource(rawApiError(err));
     }
   }
 
@@ -794,7 +799,7 @@ export function GoalSetupForm({
                       draftScope,
                     );
                     if (apiError && apiError.code !== 'ROADMAP_LIMIT_REACHED') {
-                      setApiError(null);
+                      setApiErrorSource(null);
                     }
                   }}
                   onKeyDown={handleGoalKeyDown}
@@ -905,7 +910,7 @@ export function GoalSetupForm({
                   draftScope,
                 );
                 if (apiError && apiError.code !== 'ROADMAP_LIMIT_REACHED') {
-                  setApiError(null);
+                  setApiErrorSource(null);
                 }
               }}
               onBlur={() => setHoursTouched(true)}
@@ -945,7 +950,7 @@ export function GoalSetupForm({
                   draftScope,
                 );
                 if (apiError && apiError.code !== 'ROADMAP_LIMIT_REACHED') {
-                  setApiError(null);
+                  setApiErrorSource(null);
                 }
               }}
               onBlur={() => setLevelTouched(true)}

@@ -15,7 +15,11 @@ import {
   type AdminUserDetailDTO,
   type AdminUserSummaryDTO,
 } from '@/lib/api/client';
-import { mapApiError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -59,12 +63,15 @@ export function UserFeatureOverridePanel({
   globalRefreshNonce,
   onOverrideSaved,
 }: UserFeatureOverridePanelProps) {
-  const { t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const [searchInput, setSearchInput] = useState('');
   const [searchResults, setSearchResults] = useState<AdminUserSummaryDTO[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchExecuted, setSearchExecuted] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchErrorSource, setSearchErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const searchError =
+    resolveApiError(searchErrorSource, { locale, messages })?.message ?? null;
 
   const [selectedUserId, setSelectedUserId] = useState<string | null>(
     initialUserId,
@@ -81,7 +88,7 @@ export function UserFeatureOverridePanel({
       searchAbortRef.current = controller;
 
       setSearchLoading(true);
-      setSearchError(null);
+      setSearchErrorSource(null);
 
       try {
         const res = await listAdminUsers(
@@ -95,7 +102,7 @@ export function UserFeatureOverridePanel({
         }
       } catch (err) {
         if (controller.signal.aborted) return;
-        setSearchError(mapApiError(err).message);
+        setSearchErrorSource(rawApiError(err));
         setSearchExecuted(true);
       } finally {
         if (!controller.signal.aborted) {
@@ -125,7 +132,7 @@ export function UserFeatureOverridePanel({
         setSearchResults([]);
         setSearchExecuted(false);
         setSearchLoading(false);
-        setSearchError(null);
+        setSearchErrorSource(null);
         return;
       }
 
@@ -141,7 +148,7 @@ export function UserFeatureOverridePanel({
     setSelectedUserId(userId);
     setSearchResults([]);
     setSearchExecuted(false);
-    setSearchError(null);
+    setSearchErrorSource(null);
   }, []);
 
   const handleSearchSubmit = useCallback(
@@ -327,13 +334,19 @@ function SelectedUserOverrideMatrix({
   onOverrideSaved,
   onChangeUser,
 }: SelectedUserOverrideMatrixProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const [detail, setDetail] = useState<AdminUserDetailDTO | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [loadErrorSource, setLoadErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const [mutationErrorSource, setMutationErrorSource] =
+    useState<ApiErrorSource | null>(null);
   const [savingKey, setSavingKey] = useState<AdminFeatureKey | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
+  const loadError =
+    resolveApiError(loadErrorSource, { locale, messages })?.message ?? null;
+  const mutationError =
+    resolveApiError(mutationErrorSource, { locale, messages })?.message ?? null;
 
   const mountedRef = useRef(true);
   const activeTokenRef = useRef(accessToken);
@@ -371,7 +384,7 @@ function SelectedUserOverrideMatrix({
           mutationEpochRef.current === fetchEpoch
         ) {
           setDetail(res);
-          setLoadError(null);
+          setLoadErrorSource(null);
           setLoading(false);
         }
       })
@@ -384,7 +397,7 @@ function SelectedUserOverrideMatrix({
           !controller.signal.aborted &&
           mutationEpochRef.current === fetchEpoch
         ) {
-          setLoadError(mapApiError(err).message);
+          setLoadErrorSource(rawApiError(err));
           setLoading(false);
         }
       });
@@ -411,7 +424,7 @@ function SelectedUserOverrideMatrix({
       abortPendingDetail();
 
       setSavingKey(featureKey);
-      setMutationError(null);
+      setMutationErrorSource(null);
 
       const requestToken = activeTokenRef.current;
       try {
@@ -454,7 +467,7 @@ function SelectedUserOverrideMatrix({
           return;
         }
         // Pessimistic: preserve override error and resume any aborted detail reload.
-        setMutationError(mapApiError(err).message);
+        setMutationErrorSource(rawApiError(err));
         if (abortedPendingReload) {
           setRetryNonce((n) => n + 1);
         }
@@ -495,7 +508,7 @@ function SelectedUserOverrideMatrix({
             size="md"
             onClick={() => {
               setLoading(true);
-              setLoadError(null);
+              setLoadErrorSource(null);
               setRetryNonce((n) => n + 1);
             }}
           >

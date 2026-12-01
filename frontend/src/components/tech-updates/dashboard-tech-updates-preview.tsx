@@ -6,7 +6,11 @@ import {
   listTechnologyUpdates,
   type TechnologyUpdateListDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatDate, useI18n } from '@/lib/i18n';
 import {
   getActionTimingChipClass,
@@ -31,7 +35,7 @@ type ScopedPreviewState = {
   token: string;
   status: 'loading' | 'ready' | 'error';
   listData: TechnologyUpdateListDTO | null;
-  error: MappedError | null;
+  error: ApiErrorSource | null;
 };
 
 /**
@@ -45,7 +49,7 @@ export function DashboardTechUpdatesPreview({
   accessToken,
   enabled,
 }: DashboardTechUpdatesPreviewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const [reloadTick, setReloadTick] = useState(0);
   const [scopedState, setScopedState] = useState<ScopedPreviewState>(() => ({
     token: accessToken,
@@ -86,7 +90,7 @@ export function DashboardTechUpdatesPreview({
           token: accessToken,
           status: 'error',
           listData: null,
-          error: mapApiError(err, { feature: 'technology_update' }),
+          error: rawApiError(err, { feature: 'technology_update' }),
         });
       }
     })();
@@ -104,7 +108,10 @@ export function DashboardTechUpdatesPreview({
     scopedState.token !== accessToken ? 'loading' : scopedState.status;
   const listData =
     scopedState.token === accessToken ? scopedState.listData : null;
-  const error = scopedState.token === accessToken ? scopedState.error : null;
+  const error =
+    scopedState.token === accessToken
+      ? resolveApiError(scopedState.error, { locale, messages })
+      : null;
   const latestItem = listData?.items[0] ?? null;
 
   return (

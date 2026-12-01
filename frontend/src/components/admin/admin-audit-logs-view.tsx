@@ -9,7 +9,11 @@ import {
   type FormEvent,
 } from 'react';
 import { listAdminAuditLogs, type AuditLogDTO } from '@/lib/api/client';
-import { mapApiError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n, type TranslateFn } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -71,7 +75,7 @@ const textInputClass =
  * Displays filtered, keyset-paginated, immutable admin audit records with zero private user text.
  */
 export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, t, messages } = useI18n();
   const [filtersDraft, setFiltersDraft] =
     useState<AuditFilters>(EMPTY_AUDIT_FILTERS);
   const [activeFilters, setActiveFilters] =
@@ -86,7 +90,9 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
   );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errorSource, setErrorSource] = useState<ApiErrorSource | null>(null);
+  const error =
+    resolveApiError(errorSource, { locale, messages })?.message ?? null;
 
   const abortRef = useRef<AbortController | null>(null);
   const activeQueryRef = useRef<{
@@ -113,7 +119,7 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
       } else {
         setLoading(true);
       }
-      setError(null);
+      setErrorSource(null);
 
       try {
         const res = await listAdminAuditLogs(
@@ -143,7 +149,7 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
         }
       } catch (err) {
         if (controller.signal.aborted) return;
-        setError(mapApiError(err).message);
+        setErrorSource(rawApiError(err));
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -191,7 +197,7 @@ export function AdminAuditLogsView({ accessToken }: AdminAuditLogsViewProps) {
       })
       .catch((err: unknown) => {
         if (active && !controller.signal.aborted) {
-          setError(mapApiError(err).message);
+          setErrorSource(rawApiError(err));
           setLoading(false);
           setRefreshing(false);
         }

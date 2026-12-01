@@ -13,7 +13,11 @@ import {
   type RoadmapSummaryDTO,
   type SkillProgressDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatDate, formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -136,7 +140,7 @@ export function ProgressView({
   initialHistoryNextCursor = null,
   initialRoadmaps,
 }: ProgressViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const tabListId = useId();
   const [activeTab, setActiveTab] = useState<ProgressTabKey>('overview');
   const [selectedRoadmapId, setSelectedRoadmapId] = useState<string>('');
@@ -165,11 +169,11 @@ export function ProgressView({
   } | null>(null);
   const [progressErrorState, setProgressErrorState] = useState<{
     key: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
   const [skillsPaginationErrorState, setSkillsPaginationErrorState] = useState<{
     key: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
   const [loadingMoreSkillsKey, setLoadingMoreSkillsKey] = useState<
     string | null
@@ -182,11 +186,11 @@ export function ProgressView({
   } | null>(null);
   const [historyErrorState, setHistoryErrorState] = useState<{
     key: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
   const [loadMoreHistoryErrorState, setLoadMoreHistoryErrorState] = useState<{
     key: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
   const [loadingMoreHistoryKey, setLoadingMoreHistoryKey] = useState<
     string | null
@@ -329,7 +333,7 @@ export function ProgressView({
         }
         setProgressErrorState({
           key: progressQueryKey,
-          error: mapApiError(err),
+          error: rawApiError(err),
         });
       });
 
@@ -375,7 +379,7 @@ export function ProgressView({
         }
         setHistoryErrorState({
           key: historyQueryKey,
-          error: mapApiError(err),
+          error: rawApiError(err),
         });
       });
 
@@ -415,12 +419,12 @@ export function ProgressView({
       : seededProgress;
   const activeProgressError =
     progressErrorState && progressErrorState.key === progressQueryKey
-      ? progressErrorState.error
+      ? resolveApiError(progressErrorState.error, { locale, messages })
       : null;
   const activeSkillsPaginationError =
     skillsPaginationErrorState &&
     skillsPaginationErrorState.key === progressQueryKey
-      ? skillsPaginationErrorState.error
+      ? resolveApiError(skillsPaginationErrorState.error, { locale, messages })
       : null;
   const isLoadingProgress =
     activeProgressData === null && activeProgressError === null;
@@ -448,12 +452,12 @@ export function ProgressView({
   );
   const activeHistoryError =
     historyErrorState && historyErrorState.key === historyQueryKey
-      ? historyErrorState.error
+      ? resolveApiError(historyErrorState.error, { locale, messages })
       : null;
   const activeLoadMoreHistoryError =
     loadMoreHistoryErrorState &&
     loadMoreHistoryErrorState.key === historyQueryKey
-      ? loadMoreHistoryErrorState.error
+      ? resolveApiError(loadMoreHistoryErrorState.error, { locale, messages })
       : null;
   const isLoadingHistory =
     activeHistoryData === null && activeHistoryError === null;
@@ -542,7 +546,7 @@ export function ProgressView({
       }
       setSkillsPaginationErrorState({
         key: captureKey,
-        error: mapApiError(err),
+        error: rawApiError(err),
       });
     } finally {
       if (loadMoreSkillsReqIdRef.current === reqId) {
@@ -591,7 +595,7 @@ export function ProgressView({
       }
       setLoadMoreHistoryErrorState({
         key: captureKey,
-        error: mapApiError(err),
+        error: rawApiError(err),
       });
     } finally {
       if (loadMoreHistoryReqIdRef.current === reqId) {

@@ -13,7 +13,12 @@ import {
   type JobResultRefDTO,
   type JobStatusDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+  type MappedError,
+} from '@/lib/api/error-mapper';
 import { useI18n } from '@/lib/i18n';
 import { AILoadingState } from '@/components/ui/ai-loading-state';
 import { Alert } from '@/components/ui/alert';
@@ -78,14 +83,30 @@ export function RoadmapGenerateHandoff({
   renderLayout,
   className,
 }: RoadmapGenerateHandoffProps) {
-  const { t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const resolvedButtonLabel = buttonLabel ?? t('roadmap.generate.buttonLabel');
   const [submitting, setSubmitting] = useState(false);
   const [acceptedJob, setAcceptedJob] = useState<JobAcceptedDTO | null>(null);
   const [jobTerminated, setJobTerminated] = useState(false);
-  const [mappedError, setMappedError] = useState<MappedError | null>(null);
+  const [errorSource, setErrorSource] = useState<
+    ApiErrorSource | { kind: 'missing_id' } | null
+  >(null);
   const [errorResetKey, setErrorResetKey] = useState(0);
+  const mappedError: MappedError | null =
+    errorSource === null
+      ? null
+      : errorSource.kind === 'missing_id'
+        ? {
+            message: t('roadmap.generate.missingIdError'),
+            tone: 'warning',
+            status: null,
+            fieldErrors: {},
+            retryAfterSeconds: null,
+            retryable: false,
+            requiresSignIn: false,
+          }
+        : resolveApiError(errorSource, { locale, messages });
 
   // Reuses the same client UUID only when retrying an ambiguous/transient HTTP submission
   // of the identical payload; cleared on `202` acceptance, deterministic rejection, or confirmed `429 RATE_LIMITED`.
@@ -134,7 +155,7 @@ export function RoadmapGenerateHandoff({
 
     pendingKeyRef.current = { signature, key: idempotencyKey };
     setSubmitting(true);
-    setMappedError(null);
+    setErrorSource(null);
 
     try {
       const job = onGenerateRoadmap
@@ -152,7 +173,7 @@ export function RoadmapGenerateHandoff({
       ) {
         pendingKeyRef.current = null;
       }
-      setMappedError(mapApiError(err));
+      setErrorSource(rawApiError(err));
       setErrorResetKey((prev) => prev + 1);
     } finally {
       setSubmitting(false);
@@ -162,15 +183,7 @@ export function RoadmapGenerateHandoff({
   const handleJobSucceeded = (resultRef: JobResultRefDTO) => {
     const roadmapId = resultRef?.id?.trim();
     if (!roadmapId) {
-      setMappedError({
-        message: t('roadmap.generate.missingIdError'),
-        tone: 'warning',
-        status: null,
-        fieldErrors: {},
-        retryAfterSeconds: null,
-        retryable: false,
-        requiresSignIn: false,
-      });
+      setErrorSource({ kind: 'missing_id' });
       return;
     }
     navigateToDraft(roadmapId);

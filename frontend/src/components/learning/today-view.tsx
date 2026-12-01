@@ -16,7 +16,11 @@ import {
   type LearningResourceDTO,
   type TodayResponseDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { trackEvent } from '@/lib/telemetry/telemetry';
 import { AILoadingState } from '@/components/ui/ai-loading-state';
@@ -46,7 +50,7 @@ export interface TodayViewProps {
 
 type FetchState =
   | { key: string; status: 'loaded'; today: TodayResponseDTO }
-  | { key: string; status: 'error'; error: MappedError };
+  | { key: string; status: 'error'; error: ApiErrorSource };
 
 const primaryLinkClass =
   'inline-flex h-10 min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-action-primary-background px-5 text-label-lg font-medium leading-none text-action-primary-foreground shadow-xs transition-colors duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active sm:w-auto';
@@ -68,7 +72,7 @@ export function TodayView({
   quizPracticeEnabled = true,
   initialToday,
 }: TodayViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const [reloadTick, setReloadTick] = useState(0);
   const [fetchState, setFetchState] = useState<FetchState | null>(null);
@@ -90,7 +94,7 @@ export function TodayView({
   } | null>(null);
   const [quizGenErrorState, setQuizGenErrorState] = useState<{
     planItemId: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
 
   const requestGenRef = useRef(0);
@@ -153,7 +157,7 @@ export function TodayView({
         setFetchState({
           key: requestKey,
           status: 'error',
-          error: mapApiError(err),
+          error: rawApiError(err),
         });
       });
 
@@ -170,7 +174,10 @@ export function TodayView({
 
   const isLoading = activeState === null;
   const today = activeState?.status === 'loaded' ? activeState.today : null;
-  const loadError = activeState?.status === 'error' ? activeState.error : null;
+  const loadError =
+    activeState?.status === 'error'
+      ? resolveApiError(activeState.error, { locale, messages })
+      : null;
 
   const activeTopicId =
     today?.status === 'ready' ? (today.topic?.topic_id ?? null) : null;
@@ -261,7 +268,7 @@ export function TodayView({
   const quizGenError =
     activePlanItemId !== null &&
     quizGenErrorState?.planItemId === activePlanItemId
-      ? quizGenErrorState.error
+      ? resolveApiError(quizGenErrorState.error, { locale, messages })
       : null;
 
   const handleLaunchQuiz = async () => {
@@ -307,7 +314,6 @@ export function TodayView({
         router.push(`/quiz/${encodeURIComponent(outcome.attempt_id)}`);
       }
     } catch (err) {
-      const mapped = mapApiError(err);
       if (
         err instanceof ApiError &&
         (err.statusCode === 400 ||
@@ -323,7 +329,7 @@ export function TodayView({
       if (!mountedRef.current || currentPlanItemIdRef.current !== planItemId) {
         return;
       }
-      setQuizGenErrorState({ planItemId, error: mapped });
+      setQuizGenErrorState({ planItemId, error: rawApiError(err) });
     } finally {
       if (mountedRef.current) {
         setGeneratingQuizItemId((prev) => (prev === planItemId ? null : prev));
@@ -735,7 +741,7 @@ export function TodayView({
                       );
                       setQuizGenErrorState({
                         planItemId: activePlanItemId,
-                        error: mapApiError(
+                        error: rawApiError(
                           new ApiError(
                             422,
                             status.error?.message ?? '',
