@@ -394,7 +394,7 @@ export function DashboardLearningSection({
                     type="button"
                     variant="secondary"
                     onClick={() => void refreshToday()}
-                    className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
+                    className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto"
                   >
                     <RefreshCwIcon className="block h-4 w-4 shrink-0" />
                     <span>{t('dashboard.learning.retryToday')}</span>
@@ -549,7 +549,7 @@ export function DashboardLearningSection({
                           loading={focusingId === rm.id}
                           disabled={Boolean(focusingId)}
                           onClick={() => void handleSetFocus(rm)}
-                          className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
+                          className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto"
                         >
                           <span>{t('dashboard.learning.setAsFocus')}</span>
                         </Button>

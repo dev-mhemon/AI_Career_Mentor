@@ -221,6 +221,16 @@ export const enProfileSettings = {
         switchToBangla: 'Switch interface language to Bangla',
         switchToEnglish: 'Switch interface language to English',
       },
+      appearance: {
+        heading: 'Appearance',
+        description:
+          'Switch between Light and Dark mode across the workspace. Changes apply immediately.',
+        groupAria: 'Theme appearance selection',
+        lightLabel: 'Light',
+        darkLabel: 'Dark',
+        switchToLight: 'Switch appearance to Light mode',
+        switchToDark: 'Switch appearance to Dark mode',
+      },
     },
     contact: {
       heading: 'Contact Channels',
@@ -511,6 +521,16 @@ export const bnProfileSettings = {
         enLabel: 'ইংরেজি',
         switchToBangla: 'ইন্টারফেসের ভাষা বাংলায় পরিবর্তন করুন',
         switchToEnglish: 'ইন্টারফেসের ভাষা ইংরেজিতে পরিবর্তন করুন',
+      },
+      appearance: {
+        heading: 'থিম ও দৃশ্যমানতা',
+        description:
+          'পুরো ওয়ার্কস্পেসের জন্য লাইট অথবা ডার্ক মোড নির্বাচন করুন। পরিবর্তন সাথে সাথে কার্যকর হবে।',
+        groupAria: 'থিম নির্বাচন',
+        lightLabel: 'লাইট',
+        darkLabel: 'ডার্ক',
+        switchToLight: 'থিম লাইট মোডে পরিবর্তন করুন',
+        switchToDark: 'থিম ডার্ক মোডে পরিবর্তন করুন',
       },
     },
     contact: {

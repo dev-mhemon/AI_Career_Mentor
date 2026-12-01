@@ -993,7 +993,7 @@ export function QuizSessionView({
               type="button"
               variant="secondary"
               onClick={() => setReloadTick((prev) => prev + 1)}
-              className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
+              className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto"
             >
               <RefreshCwIcon className="block h-4 w-4 shrink-0" />
               <span>{t('quiz.session.tryAgain')}</span>
@@ -1124,13 +1124,13 @@ export function QuizSessionView({
                   >
                     {autosaveStatus === 'saving' && (
                       <>
-                        <ClockIcon className="block h-3.5 w-3.5 shrink-0 text-teal-600" />
+                        <ClockIcon className="block h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
                         <span>{t('quiz.session.autosaveSaving')}</span>
                       </>
                     )}
                     {autosaveStatus === 'saved' && (
                       <>
-                        <CheckCircleIcon className="block h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                        <CheckCircleIcon className="block h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                         <span>{t('quiz.session.autosaveSaved')}</span>
                       </>
                     )}
@@ -1228,10 +1228,10 @@ export function QuizSessionView({
                           isFr
                             ? answered
                               ? 'border-indigo-600 bg-indigo-600 text-white shadow-2xs hover:bg-indigo-700 dark:border-indigo-500 dark:bg-indigo-500 dark:text-white'
-                              : 'border-indigo-200 bg-indigo-50/60 text-indigo-700 hover:border-indigo-400 hover:bg-indigo-100/60 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-200 dark:hover:border-indigo-500'
+                              : 'border-indigo-200 bg-indigo-50/60 text-indigo-700 hover:border-indigo-400 hover:bg-indigo-100/60 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-200 dark:hover:border-indigo-500 dark:hover:bg-indigo-900/50'
                             : answered
                               ? 'border-teal-600 bg-teal-600 text-white shadow-2xs hover:bg-teal-700 dark:border-teal-500 dark:bg-teal-500 dark:text-slate-950'
-                              : 'border-slate-200 bg-white text-slate-700 hover:border-teal-400 hover:bg-teal-50/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-teal-500',
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-teal-400 hover:bg-teal-50/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-teal-500 dark:hover:bg-teal-500/15',
                         )}
                       >
                         <span>{formattedIndex}</span>

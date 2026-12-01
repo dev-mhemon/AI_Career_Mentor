@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { SVGProps } from "react";
+import { PublicHeader } from "@/components/ui/header";
 import { CheckCircleIcon, CheckIcon } from "@/components/ui/icons";
-import { LanguageSwitcher } from "@/components/ui/language-switcher";
 import { hasAuthenticatedAppSession } from "@/lib/auth/user";
 import { getServerTranslations } from "@/lib/i18n/server";
 
@@ -324,53 +324,15 @@ export default async function LandingPage() {
   return (
     <div className="flex flex-1 flex-col bg-surface-canvas text-text-primary">
       {/* 1. Sticky Glass Navbar */}
-      <header className="sticky top-0 z-(--z-header) border-b border-border-subtle bg-surface-canvas/80 backdrop-blur-md">
-        <div className="mx-auto flex min-h-16 w-full max-w-6xl items-center justify-between gap-4 px-4 py-2 sm:px-6 lg:px-8">
-          <Link
-            href="/"
-            className="inline-flex min-h-11 items-center gap-2.5 rounded-md px-1 text-heading-sm font-semibold tracking-tight text-text-primary transition-colors duration-(--duration-fast) ease-standard hover:text-text-brand"
-          >
-            <span
-              aria-hidden="true"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary-600 to-accent-600 text-static-white shadow-sm"
-            >
-              <BrandGeometricMark width={19} height={19} />
-            </span>
-            <span>{t("common.brandName")}</span>
-          </Link>
-
-          <nav
-            aria-label={t("landing.nav.primaryAria")}
-            className="hidden items-center gap-1 rounded-full border border-border-default/80 bg-surface-default/85 p-1 shadow-xs backdrop-blur-sm md:inline-flex"
-          >
-            {navLinks.map((item) => (
-              <a
-                key={item.href}
-                href={item.href}
-                className="inline-flex min-h-11 items-center rounded-full px-3.5 text-label font-medium text-text-secondary transition-colors duration-(--duration-fast) ease-standard hover:bg-action-ghost-background-hover hover:text-text-primary"
-              >
-                {item.label}
-              </a>
-            ))}
-          </nav>
-
-          <div className="flex items-center gap-2">
-            <LanguageSwitcher />
-            <Link
-              href={signInHref}
-              className="inline-flex min-h-11 items-center justify-center rounded-md px-3.5 text-label font-medium text-text-secondary transition-colors duration-(--duration-fast) ease-standard hover:bg-action-ghost-background-hover hover:text-text-primary"
-            >
-              {t("landing.nav.signIn")}
-            </Link>
-            <Link
-              href={getStartedHref}
-              className="inline-flex min-h-11 items-center justify-center rounded-md bg-action-primary-background px-4 text-label font-semibold text-action-primary-foreground shadow-[0_0_24px_-4px_color-mix(in_oklab,var(--color-primary-500)_55%,transparent)] transition-all duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active"
-            >
-              {t("landing.nav.getStartedFree")}
-            </Link>
-          </div>
-        </div>
-      </header>
+      <PublicHeader
+        nav={navLinks}
+        navAriaLabel={t("landing.nav.primaryAria")}
+        authenticated={isAuthenticated}
+        signInHref={signInHref}
+        signInLabel={t("landing.nav.signIn")}
+        primaryCtaHref={getStartedHref}
+        primaryCtaLabel={t("landing.nav.getStartedFree")}
+      />
 
       <main
         id="main-content"
@@ -1167,8 +1129,8 @@ export default async function LandingPage() {
         {/* 5. Flagship Tier-1 SaaS Bottom Conversion CTA Card */}
         <section className="py-16 sm:py-24">
           <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 lg:px-8">
-            <div className="rounded-3xl bg-gradient-to-b from-teal-400/30 via-slate-700/40 to-slate-900/80 p-px shadow-2xl">
-              <div className="relative overflow-hidden rounded-[23px] bg-slate-950 px-8 py-12 text-white sm:px-14 sm:py-16">
+            <div className="rounded-3xl bg-gradient-to-b from-teal-400/30 via-slate-700/40 to-slate-900/80 p-px shadow-2xl dark:from-teal-400/40 dark:via-slate-600/50 dark:to-slate-800/80">
+              <div className="relative overflow-hidden rounded-[23px] bg-slate-950 px-8 py-12 text-white dark:bg-[#0F172A] sm:px-14 sm:py-16">
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-teal-400/40 to-transparent"

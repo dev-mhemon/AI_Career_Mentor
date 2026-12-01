@@ -19,11 +19,12 @@ import {
 } from '@/lib/profile/actions';
 import type { ProfileResponse } from '@/lib/api/client';
 import { useI18n } from '@/lib/i18n';
+import { runThemeCircularTransition, useTheme } from '@/lib/theme';
 import { Alert } from '@/components/ui/alert';
 import { Toast } from '@/components/ui/toast';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { AlertCircleIcon } from '@/components/ui/icons';
+import { AlertCircleIcon, MoonIcon, SunIcon } from '@/components/ui/icons';
 import { cn } from '@/components/ui/cn';
 
 const COMMON_TIMEZONES: readonly string[] = [
@@ -332,6 +333,82 @@ const InterfaceLanguagePreference = memo(function InterfaceLanguagePreference() 
 });
 
 /**
+ * In-page Light / Dark theme preference control synced with `useTheme()` and the `acm_theme` cookie.
+ * Rendered outside the `EP-P04` `<form>` so `updateLearningSettingsAction` payload stays strictly
+ * `{ timezone, preferred_daily_hours }`.
+ */
+const AppearancePreference = memo(function AppearancePreference() {
+  const { theme, setTheme } = useTheme();
+  const { t } = useI18n();
+  const isLight = theme === 'light';
+  const isDark = theme === 'dark';
+
+  return (
+    <div className="mt-6 border-t border-border-subtle pt-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-1">
+          <h3
+            id="appearance-preference-heading"
+            className="text-label-lg font-medium text-text-primary"
+          >
+            {t('settings.learning.appearance.heading')}
+          </h3>
+          <p className="text-body-sm text-text-secondary">
+            {t('settings.learning.appearance.description')}
+          </p>
+        </div>
+
+        <div
+          role="group"
+          aria-label={t('settings.learning.appearance.groupAria')}
+          data-testid="settings-theme-selector"
+          className="inline-flex shrink-0 self-start rounded-lg border border-border-default bg-surface-sunken p-1 sm:self-center"
+        >
+          <button
+            type="button"
+            aria-pressed={isLight}
+            title={t('settings.learning.appearance.switchToLight')}
+            onClick={(event) => {
+              if (!isLight) {
+                runThemeCircularTransition('light', setTheme, event.currentTarget);
+              }
+            }}
+            className={cn(
+              'inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3.5 py-1.5 text-label font-medium transition-colors duration-(--duration-fast) ease-standard focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring',
+              isLight
+                ? 'bg-action-primary-background text-action-primary-foreground shadow-2xs'
+                : 'text-text-secondary hover:text-text-primary',
+            )}
+          >
+            <SunIcon className="h-3.5 w-3.5" />
+            <span>{t('settings.learning.appearance.lightLabel')}</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={isDark}
+            title={t('settings.learning.appearance.switchToDark')}
+            onClick={(event) => {
+              if (!isDark) {
+                runThemeCircularTransition('dark', setTheme, event.currentTarget);
+              }
+            }}
+            className={cn(
+              'inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3.5 py-1.5 text-label font-medium transition-colors duration-(--duration-fast) ease-standard focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring',
+              isDark
+                ? 'bg-action-primary-background text-action-primary-foreground shadow-2xs'
+                : 'text-text-secondary hover:text-text-primary',
+            )}
+          >
+            <MoonIcon className="h-3.5 w-3.5" />
+            <span>{t('settings.learning.appearance.darkLabel')}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/**
  * Properties for the `LearningSettingsForm` component on Screen 22 (`/settings`).
  */
 export interface LearningSettingsFormProps {
@@ -550,6 +627,7 @@ export function LearningSettingsForm({
           {t('settings.learning.suspendedNotice')}
         </p>
         <InterfaceLanguagePreference />
+        <AppearancePreference />
       </section>
     );
   }
@@ -652,6 +730,7 @@ export function LearningSettingsForm({
       </form>
 
       <InterfaceLanguagePreference />
+      <AppearancePreference />
     </section>
   );
 }

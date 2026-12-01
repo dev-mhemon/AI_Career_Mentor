@@ -3,7 +3,6 @@
 import { memo } from 'react';
 import { useI18n } from '@/lib/i18n';
 import { cn } from './cn';
-import { GlobeIcon } from './icons';
 
 export interface LanguageSwitcherProps {
   className?: string;
@@ -30,14 +29,10 @@ export const LanguageSwitcher = memo(function LanguageSwitcher({
       aria-label={labels.groupLabel}
       data-testid="language-switcher"
       className={cn(
-        'inline-flex shrink-0 items-center gap-0.5 rounded-full border border-slate-200 bg-slate-100/90 p-0.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-300',
+        'inline-flex h-9 shrink-0 items-center gap-0.5 rounded-full border border-slate-200/90 bg-slate-100/90 p-0.5 text-xs font-medium text-slate-600 dark:border-slate-700/80 dark:bg-slate-800/90 dark:text-slate-300',
         className,
       )}
     >
-      <GlobeIcon
-        aria-hidden="true"
-        className="ml-1.5 mr-0.5 h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400"
-      />
       <span className="sr-only">BN / EN</span>
       <button
         type="button"
@@ -47,7 +42,7 @@ export const LanguageSwitcher = memo(function LanguageSwitcher({
           if (!isBn) setLocale('bn');
         }}
         className={cn(
-          'inline-flex min-h-7 cursor-pointer items-center justify-center rounded-full px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500',
+          'inline-flex h-full cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-2.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500',
           isBn
             ? 'bg-teal-600 text-white shadow-2xs dark:bg-teal-500 dark:text-slate-950'
             : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white',
@@ -63,7 +58,7 @@ export const LanguageSwitcher = memo(function LanguageSwitcher({
           if (!isEn) setLocale('en');
         }}
         className={cn(
-          'inline-flex min-h-7 cursor-pointer items-center justify-center rounded-full px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500',
+          'inline-flex h-full cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-2.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500',
           isEn
             ? 'bg-teal-600 text-white shadow-2xs dark:bg-teal-500 dark:text-slate-950'
             : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white',

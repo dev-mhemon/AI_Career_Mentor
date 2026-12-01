@@ -27,6 +27,7 @@ import {
   BellIcon,
   CheckCircleIcon,
   ChevronDownIcon,
+  CloseIcon,
   InfoIcon,
   LogOutIcon,
   MenuIcon,
@@ -35,6 +36,7 @@ import {
   UserIcon,
 } from './icons';
 import { LanguageSwitcher } from './language-switcher';
+import { ThemeToggle } from './theme-toggle';
 
 export type HeaderVariant = 'public' | 'authenticated' | 'admin';
 
@@ -289,44 +291,343 @@ const ReconnectedBanner = memo(function ReconnectedBanner({
   );
 });
 
-const PublicHeader = memo(function PublicHeader({
-  items,
-  actions,
-  showOffline,
-  showReconnected,
-  messages,
-}: {
-  items: HeaderNavItem[];
+function PublicBrandMark() {
+  return (
+    <svg
+      width={19}
+      height={19}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.85}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable={false}
+    >
+      <path d="M12 2.5 20.5 7.5v9L12 21.5 3.5 16.5v-9L12 2.5Z" />
+      <path d="M12 7v10" />
+      <path d="m7.5 10.5 4.5-3.5 4.5 3.5" />
+      <circle cx="12" cy="14.5" r="1.5" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export interface PublicHeaderProps {
+  /** Center navigation links (e.g. landing page section anchors or public nav links). */
+  nav?: HeaderNavItem[];
+  /** Accessible label for the primary center `<nav>` landmark. */
+  navAriaLabel?: string;
+  /** Whether the visitor has an active authenticated session (used for default public nav hrefs). */
+  authenticated?: boolean;
+  /** Optional explicit Sign In link rendered in the right utility cluster (landing header mode). */
+  signInHref?: string;
+  signInLabel?: string;
+  /** Optional explicit primary CTA button rendered in the right utility cluster (landing header mode). */
+  primaryCtaHref?: string;
+  primaryCtaLabel?: string;
+  /** Optional extra right-side slot. */
   actions?: React.ReactNode;
-  showOffline: boolean;
-  showReconnected: boolean;
-  messages: Messages;
-}) {
+  /** Force offline banner state; defaults to browser connectivity. */
+  offline?: boolean;
+}
+
+export const PublicHeader = memo(function PublicHeader({
+  nav,
+  navAriaLabel,
+  authenticated = false,
+  signInHref,
+  signInLabel,
+  primaryCtaHref,
+  primaryCtaLabel,
+  actions,
+  offline,
+}: PublicHeaderProps) {
+  const pathname = useSafePathname();
+  const { messages } = useI18n();
+  const mobileMenuId = useId();
+  const headerRef = useRef<HTMLElement>(null);
+  const mobileMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const mobileMenuPanelRef = useRef<HTMLDivElement>(null);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [prevPathname, setPrevPathname] = useState(pathname);
+
+  if (prevPathname !== pathname) {
+    setPrevPathname(pathname);
+    if (isMobileMenuOpen) {
+      setIsMobileMenuOpen(false);
+    }
+  }
+
+  const browserConnectivity = useSyncExternalStore(
+    subscribeConnectivity,
+    getConnectivitySnapshot,
+    getServerConnectivity,
+  );
+  const bannerState: ConnectivityBannerState =
+    offline === true
+      ? 'offline'
+      : offline === false
+        ? 'online'
+        : browserConnectivity;
+  const showOffline = bannerState === 'offline';
+  const showReconnected = bannerState === 'reconnected';
+
+  const hasExplicitAuthCtas = Boolean(signInHref || primaryCtaHref);
+  const items = useMemo(
+    () => nav ?? buildPublicNav(messages, authenticated),
+    [nav, messages, authenticated],
+  );
+  const resolvedNavAriaLabel = navAriaLabel ?? messages.nav.sidebar.primaryNavAria;
+  const showResponsiveMenu = hasExplicitAuthCtas && items.length > 0;
+
+  // Reset mobile menu disclosure when widening to desktop breakpoint (xl: >= 1280px)
+  useEffect(() => {
+    if (!showResponsiveMenu) return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+
+    const mql = window.matchMedia('(min-width: 1280px)');
+    const handleViewportChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        setIsMobileMenuOpen(false);
+      }
+    };
+
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handleViewportChange);
+      return () => mql.removeEventListener('change', handleViewportChange);
+    }
+    mql.addListener?.(handleViewportChange);
+    return () => {
+      mql.removeListener?.(handleViewportChange);
+    };
+  }, [showResponsiveMenu]);
+
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+
+    function isNodeInDisclosure(node: Node | null): boolean {
+      if (!node) return false;
+      return Boolean(
+        mobileMenuTriggerRef.current?.contains(node) ||
+          mobileMenuPanelRef.current?.contains(node),
+      );
+    }
+
+    function handlePointerDown(event: PointerEvent) {
+      const target = event.target as Node | null;
+      if (target && headerRef.current && !headerRef.current.contains(target)) {
+        setIsMobileMenuOpen(false);
+      }
+    }
+
+    function handleFocusIn(event: FocusEvent) {
+      const target = event.target as Node | null;
+      if (target && headerRef.current && !headerRef.current.contains(target)) {
+        setIsMobileMenuOpen(false);
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      const activeEl = document.activeElement;
+      if (!isNodeInDisclosure(activeEl)) {
+        return;
+      }
+      event.preventDefault();
+      setIsMobileMenuOpen(false);
+      mobileMenuTriggerRef.current?.focus();
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('focusin', handleFocusIn);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('focusin', handleFocusIn);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isMobileMenuOpen]);
+
+  const renderNavLink = (
+    item: HeaderNavItem,
+    className: string,
+    onClick?: () => void,
+  ) => {
+    if (item.href.startsWith('#')) {
+      return (
+        <a
+          key={`${item.href}:${item.label}`}
+          href={item.href}
+          onClick={onClick}
+          className={className}
+        >
+          {item.label}
+        </a>
+      );
+    }
+    return (
+      <Link
+        key={`${item.href}:${item.label}`}
+        href={item.href}
+        onClick={onClick}
+        className={className}
+      >
+        {item.label}
+      </Link>
+    );
+  };
+
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-16 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-slate-200/80 bg-white/95 px-4 text-slate-900 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95 dark:text-slate-100 lg:px-8">
-        <Link
-          href="/"
-          className="flex min-h-11 items-center text-heading-sm font-semibold transition-colors hover:text-teal-700 dark:hover:text-teal-300"
-        >
-          {messages.common.brandName}
-        </Link>
-        <nav
-          aria-label={messages.nav.sidebar.primaryNavAria}
-          className="flex flex-wrap items-center gap-1"
-        >
-          {items.map((i) => (
-            <Link
-              key={`${i.href}:${i.label}`}
-              href={i.href}
-              className="flex min-h-11 items-center rounded-md px-3 text-label-lg text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+      <header
+        ref={headerRef}
+        className="sticky top-0 z-(--z-header) border-b border-slate-200/80 bg-white/85 text-slate-900 backdrop-blur-md transition-colors dark:border-slate-800/80 dark:bg-slate-950/85 dark:text-slate-100"
+      >
+        <div className="mx-auto flex h-[68px] w-full max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8 xl:grid xl:grid-cols-[1fr_auto_1fr] xl:items-center xl:gap-6">
+          {/* Left: Brand logo */}
+          <Link
+            href="/"
+            className="inline-flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-1 text-heading-sm font-semibold tracking-tight text-slate-900 transition-colors hover:text-teal-700 dark:text-slate-50 dark:hover:text-teal-300 xl:col-start-1 xl:justify-self-start"
+          >
+            <span
+              aria-hidden="true"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary-600 to-accent-600 text-static-white shadow-xs"
             >
-              {i.label}
-            </Link>
-          ))}
-          <LanguageSwitcher className="ml-1" />
-          {actions}
-        </nav>
+              <PublicBrandMark />
+            </span>
+            <span className="whitespace-nowrap">{messages.common.brandName}</span>
+          </Link>
+
+          {/* Middle: Centered navigation menus */}
+          {items.length > 0 && (
+            <nav
+              aria-label={resolvedNavAriaLabel}
+              className={cn(
+                'items-center gap-6 xl:col-start-2 xl:justify-self-center',
+                showResponsiveMenu ? 'hidden xl:flex' : 'flex flex-wrap gap-x-5 gap-y-1',
+              )}
+            >
+              {items.map((item) =>
+                renderNavLink(
+                  item,
+                  'inline-flex min-h-10 shrink-0 items-center whitespace-nowrap rounded-md px-1 text-sm font-medium text-slate-600 transition-colors hover:text-slate-950 dark:text-slate-300 dark:hover:text-white',
+                ),
+              )}
+            </nav>
+          )}
+
+          {/* Right: Utility & auth actions */}
+          <div className="flex shrink-0 items-center gap-2 sm:gap-2.5 xl:col-start-3 xl:justify-self-end">
+            <ThemeToggle />
+            <LanguageSwitcher />
+
+            {hasExplicitAuthCtas && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'mx-0.5 h-5 w-px bg-slate-200 dark:bg-slate-800',
+                    showResponsiveMenu ? 'hidden sm:block' : 'block',
+                  )}
+                />
+                {signInHref && (
+                  <Link
+                    href={signInHref}
+                    className={cn(
+                      'min-h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-2.5 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100/90 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-white',
+                      showResponsiveMenu ? 'hidden sm:inline-flex' : 'inline-flex',
+                    )}
+                  >
+                    {signInLabel ?? messages.nav.signIn}
+                  </Link>
+                )}
+                {primaryCtaHref && (
+                  <Link
+                    href={primaryCtaHref}
+                    className={cn(
+                      'min-h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg bg-action-primary-background px-3.5 text-sm font-semibold text-action-primary-foreground shadow-[0_0_20px_-4px_color-mix(in_oklab,var(--color-primary-500)_45%,transparent)] transition-all hover:bg-action-primary-background-hover active:bg-action-primary-background-active',
+                      showResponsiveMenu ? 'hidden sm:inline-flex' : 'inline-flex',
+                    )}
+                  >
+                    {primaryCtaLabel ?? messages.nav.createAccount}
+                  </Link>
+                )}
+              </>
+            )}
+
+            {actions}
+
+            {showResponsiveMenu && (
+              <button
+                ref={mobileMenuTriggerRef}
+                type="button"
+                aria-label={
+                  isMobileMenuOpen
+                    ? messages.header.publicMenu.closeMenu
+                    : messages.header.publicMenu.openMenu
+                }
+                aria-expanded={isMobileMenuOpen}
+                aria-controls={mobileMenuId}
+                onClick={() => setIsMobileMenuOpen((prev) => !prev)}
+                className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200/90 bg-slate-100/80 text-slate-700 transition-colors hover:bg-slate-200/70 hover:text-slate-950 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700/80 dark:hover:text-white xl:hidden"
+              >
+                {isMobileMenuOpen ? (
+                  <CloseIcon className="h-4 w-4" />
+                ) : (
+                  <MenuIcon className="h-4 w-4" />
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Responsive mobile/tablet section navigation dropdown (< xl) */}
+        {showResponsiveMenu && isMobileMenuOpen && (
+          <div
+            ref={mobileMenuPanelRef}
+            id={mobileMenuId}
+            className="border-t border-slate-200/80 bg-white/95 px-4 py-3 shadow-lg backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/95 sm:px-6 xl:hidden"
+          >
+            <nav
+              aria-label={messages.header.publicMenu.mobileNavAria}
+              className="mx-auto flex max-w-7xl flex-col gap-1"
+            >
+              {items.map((item) =>
+                renderNavLink(
+                  item,
+                  'flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-slate-800/80 dark:hover:text-white',
+                  () => setIsMobileMenuOpen(false),
+                ),
+              )}
+
+              {(signInHref || primaryCtaHref) && (
+                <div className="mt-2 flex flex-col gap-2 border-t border-slate-200/80 pt-3 dark:border-slate-800/80 sm:hidden">
+                  {signInHref && (
+                    <Link
+                      href={signInHref}
+                      onClick={() => setIsMobileMenuOpen(false)}
+                      className="flex min-h-11 items-center justify-center rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      {signInLabel ?? messages.nav.signIn}
+                    </Link>
+                  )}
+                  {primaryCtaHref && (
+                    <Link
+                      href={primaryCtaHref}
+                      onClick={() => setIsMobileMenuOpen(false)}
+                      className="flex min-h-11 items-center justify-center rounded-lg bg-action-primary-background px-4 text-sm font-semibold text-action-primary-foreground transition-colors hover:bg-action-primary-background-hover"
+                    >
+                      {primaryCtaLabel ?? messages.nav.createAccount}
+                    </Link>
+                  )}
+                </div>
+              )}
+            </nav>
+          </div>
+        )}
       </header>
       {showOffline && (
         <OfflineBanner message={messages.header.connectivity.offline} />
@@ -386,7 +687,7 @@ const HeaderQuickSearch = memo(function HeaderQuickSearch({
           id={searchListboxId}
           role="region"
           aria-label={messages.header.quickSearch.resultsAriaLabel}
-          className="absolute left-0 top-full z-50 mt-2 w-72 rounded-xl border border-slate-200/80 bg-white py-2 shadow-lg ring-1 ring-slate-900/5 dark:border-slate-800 dark:bg-slate-900"
+          className="absolute left-0 top-full z-50 mt-2 w-72 rounded-xl border border-slate-200/80 bg-white py-2 shadow-lg ring-1 ring-slate-900/5 dark:border-slate-800 dark:bg-slate-900 dark:ring-white/10"
         >
           {filteredRoutes.length > 0 ? (
             <ul className="flex flex-col">
@@ -449,7 +750,7 @@ const HeaderNotifications = memo(function HeaderNotifications({
           id={notificationsId}
           role="dialog"
           aria-label={messages.header.notifications.ariaLabel}
-          className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-slate-200/80 bg-white p-4 shadow-lg ring-1 ring-slate-900/5 dark:border-slate-800 dark:bg-slate-900"
+          className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-slate-200/80 bg-white p-4 shadow-lg ring-1 ring-slate-900/5 dark:border-slate-800 dark:bg-slate-900 dark:ring-white/10"
         >
           <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
             {messages.header.notifications.title}
@@ -546,7 +847,7 @@ const HeaderUserMenu = memo(function HeaderUserMenu({
           role="menu"
           aria-label={messages.header.userMenu.menuAriaLabel}
           onKeyDown={onMenuKeyDown}
-          className="absolute right-0 top-full z-50 mt-2 w-56 rounded-xl border border-slate-200/80 bg-white py-2 shadow-lg ring-1 ring-slate-900/5 dark:border-slate-800 dark:bg-slate-900"
+          className="absolute right-0 top-full z-50 mt-2 w-56 rounded-xl border border-slate-200/80 bg-white py-2 shadow-lg ring-1 ring-slate-900/5 dark:border-slate-800 dark:bg-slate-900 dark:ring-white/10"
         >
           <div className="border-b border-slate-100 px-4 py-2 text-xs font-semibold text-slate-500 dark:border-slate-800 dark:text-slate-400">
             {isAdmin
@@ -862,21 +1163,19 @@ export const Header = memo(function Header({
 
   if (variant === 'public') {
     const isAuthenticated = authenticated ?? hasUser;
-    const items = nav ?? buildPublicNav(messages, isAuthenticated);
     return (
       <PublicHeader
-        items={items}
+        nav={nav}
+        authenticated={isAuthenticated}
         actions={actions}
-        showOffline={showOffline}
-        showReconnected={showReconnected}
-        messages={messages}
+        offline={offline}
       />
     );
   }
 
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95 lg:px-8">
+      <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/85 lg:px-8">
         {/* Left Area: Mobile drawer trigger + Quick Search pill */}
         <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:flex-initial sm:gap-3">
           {onOpenMobileMenu && (
@@ -908,7 +1207,9 @@ export const Header = memo(function Header({
         </div>
 
         {/* Right Utility & User Profile Area */}
-        <div className="flex shrink-0 items-center gap-2 sm:gap-3.5">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+          <ThemeToggle />
+
           {!isAdminVariant && (
             <>
               <LanguageSwitcher />
@@ -921,13 +1222,13 @@ export const Header = memo(function Header({
                 messages={messages}
                 onToggle={handleToggleNotifications}
               />
-
-              <span
-                aria-hidden="true"
-                className="h-6 w-px bg-slate-200 dark:bg-slate-800"
-              />
             </>
           )}
+
+          <span
+            aria-hidden="true"
+            className="h-6 w-px bg-slate-200 dark:bg-slate-800"
+          />
 
           {/* User Profile Trigger & Dropdown Menu */}
           <HeaderUserMenu

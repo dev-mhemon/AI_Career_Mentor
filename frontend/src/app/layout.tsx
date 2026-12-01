@@ -2,6 +2,8 @@ import type { Metadata, Viewport } from 'next';
 import { inter, geist, hindSiliguri, jetbrainsMono } from '@/fonts';
 import { I18nProvider } from '@/lib/i18n';
 import { getServerLocale } from '@/lib/i18n/server';
+import { ThemeProvider } from '@/lib/theme';
+import { getServerTheme } from '@/lib/theme/server';
 import './globals.css';
 
 export const viewport: Viewport = {
@@ -28,18 +30,24 @@ export const metadata: Metadata = {
 };
 
 export default async function RootLayout({ children }: LayoutProps<'/'>) {
-  const locale = await getServerLocale();
+  const [locale, theme] = await Promise.all([
+    getServerLocale(),
+    getServerTheme(),
+  ]);
 
   return (
     <html
       lang={locale}
+      data-theme={theme}
       suppressHydrationWarning
-      className={`${inter.variable} ${geist.variable} ${hindSiliguri.variable} ${jetbrainsMono.variable} h-full antialiased`}
+      className={`${inter.variable} ${geist.variable} ${hindSiliguri.variable} ${jetbrainsMono.variable} h-full antialiased${theme === 'dark' ? ' dark' : ''}`}
     >
       <body suppressHydrationWarning className="min-h-full flex flex-col">
-        <I18nProvider initialLocale={locale}>
-          <div className="flex flex-1 flex-col">{children}</div>
-        </I18nProvider>
+        <ThemeProvider initialTheme={theme}>
+          <I18nProvider initialLocale={locale}>
+            <div className="flex flex-1 flex-col">{children}</div>
+          </I18nProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

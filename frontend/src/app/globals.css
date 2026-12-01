@@ -1,6 +1,17 @@
 @import "tailwindcss";
 @import "../styles/tokens.css";
 
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  color-scheme: light;
+}
+
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
 html {
   scrollbar-gutter: stable;
 }
@@ -15,6 +26,41 @@ body {
 
 ::selection {
   background: var(--surface-selection);
+}
+
+/* Freeze element-level CSS transitions while a theme View Transition is capturing/animating */
+html[data-theme-transition],
+html[data-theme-transition] *,
+html[data-theme-transition] *::before,
+html[data-theme-transition] *::after {
+  transition: none !important;
+}
+
+/* Circular Reveal View Transition for Light <-> Dark theme switching */
+::view-transition-image-pair(root) {
+  isolation: auto;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+html[data-theme-transition="to-dark"]::view-transition-old(root) {
+  z-index: 1;
+}
+
+html[data-theme-transition="to-dark"]::view-transition-new(root) {
+  z-index: 9999;
+}
+
+html[data-theme-transition="to-light"]::view-transition-new(root) {
+  z-index: 1;
+}
+
+html[data-theme-transition="to-light"]::view-transition-old(root) {
+  z-index: 9999;
 }
 
 @layer base {
@@ -62,14 +108,28 @@ body {
   }
 }
 
-input:-webkit-autofill {
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
   animation-name: autofill-start;
   animation-duration: 0.01ms;
+  -webkit-box-shadow: 0 0 0 1000px var(--surface-default) inset;
+  box-shadow: 0 0 0 1000px var(--surface-default) inset;
+  -webkit-text-fill-color: var(--text-primary);
+  caret-color: var(--text-primary);
+  transition: background-color 99999s ease-in-out 0s;
 }
 
-input:autofill {
+input:autofill,
+textarea:autofill,
+select:autofill {
   animation-name: autofill-start;
   animation-duration: 0.01ms;
+  box-shadow: 0 0 0 1000px var(--surface-default) inset;
+  -webkit-text-fill-color: var(--text-primary);
+  caret-color: var(--text-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {

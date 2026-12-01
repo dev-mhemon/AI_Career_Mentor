@@ -75,7 +75,7 @@ export function ConfirmUnansweredModal({
           variant="secondary"
           disabled={submitting}
           onClick={onClose}
-          className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
+          className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto"
         >
           <span>{t('quiz.confirmModal.goBack')}</span>
         </Button>

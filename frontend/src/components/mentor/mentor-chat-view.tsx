@@ -1685,7 +1685,7 @@ export function MentorChatView({
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <Link
                   href="/roadmaps"
-                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-teal-300 bg-white px-3 py-1.5 text-xs font-semibold leading-tight text-teal-800 hover:bg-teal-50 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-200"
+                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-teal-300 bg-white px-3 py-1.5 text-xs font-semibold leading-tight text-teal-800 hover:bg-teal-50 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-200 dark:hover:bg-teal-950/60"
                 >
                   <CompassIcon className="block h-3.5 w-3.5 shrink-0 -translate-y-[0.5px]" />
                   <span className="translate-y-[0.5px] leading-tight">
@@ -1696,7 +1696,7 @@ export function MentorChatView({
                   type="button"
                   disabled={!aiMentorEnabled || creatingContext !== null}
                   onClick={() => void handleCreateConversation('general')}
-                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold leading-tight text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold leading-tight text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <span className="translate-y-[0.5px] leading-tight">
                     {t('mentor.chat.startGeneralChat')}

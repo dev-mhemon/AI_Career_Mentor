@@ -296,7 +296,7 @@ export function PracticeReviewCard({
                   retrying || !aiPracticeReviewEnabled || isRawTextExpired
                 }
                 onClick={() => onRetryReview(reviewId)}
-                className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
+                className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto"
               >
                 <RefreshCwIcon className="block h-3.5 w-3.5 shrink-0" />
                 <span>{t('quiz.review.retryAiReview')}</span>
@@ -324,7 +324,7 @@ export function PracticeReviewCard({
                 size="sm"
                 variant="secondary"
                 onClick={() => onRetryFeedbackLoad(reviewId)}
-                className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
+                className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto"
               >
                 <RefreshCwIcon className="block h-3.5 w-3.5 shrink-0" />
                 <span>{t('quiz.review.retryFeedback')}</span>

@@ -98,13 +98,7 @@ ${opacity.join('\n')}
 ${semDecl(semLight)}
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    color-scheme: dark;
-${semDecl(semDark).replace(/^/gm, '  ')}
-  }
-}
-
+.dark,
 [data-theme='dark'] {
   color-scheme: dark;
 ${semDecl(semDark)}

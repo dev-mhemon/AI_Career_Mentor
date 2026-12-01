@@ -20,6 +20,12 @@ export const en = {
       switchToBangla: 'Switch language to Bangla',
       switchToEnglish: 'Switch language to English',
     },
+    themeToggle: {
+      switchToDark: 'Switch to dark mode',
+      switchToLight: 'Switch to light mode',
+      lightLabel: 'Light',
+      darkLabel: 'Dark',
+    },
     actions: {
       retry: 'Retry',
       cancel: 'Cancel',
@@ -111,6 +117,11 @@ export const en = {
     connectivity: {
       offline: 'You are offline. Reconnect to continue learning.',
       reconnected: 'Back online. Your connection has been restored.',
+    },
+    publicMenu: {
+      openMenu: 'Open navigation menu',
+      closeMenu: 'Close navigation menu',
+      mobileNavAria: 'Mobile navigation',
     },
   },
   footer: {

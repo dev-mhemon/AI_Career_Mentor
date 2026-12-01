@@ -118,7 +118,7 @@ export function BottomNavigation({
       role="navigation"
       aria-label={messages.nav.bottomNav.ariaLabel}
       className={cn(
-        'fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur pb-[env(safe-area-inset-bottom)] dark:border-slate-800 dark:bg-slate-900/95 md:hidden',
+        'fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] dark:border-slate-800/90 dark:bg-slate-950/95 md:hidden',
         className,
       )}
     >

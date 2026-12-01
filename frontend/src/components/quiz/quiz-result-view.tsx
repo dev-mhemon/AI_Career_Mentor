@@ -608,7 +608,7 @@ export function QuizResultView({
             type="button"
             variant="secondary"
             onClick={() => setReloadTick((prev) => prev + 1)}
-            className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
+            className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto"
           >
             <RefreshCwIcon className="block h-4 w-4 shrink-0" />
             <span>{t('quiz.result.retryLoadingResults')}</span>
@@ -797,7 +797,7 @@ export function QuizResultView({
                 cooldownRemainingSeconds > 0
               }
               onClick={() => void handleRetryQuiz()}
-              className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
+              className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto"
             >
               <RefreshCwIcon className="block h-4 w-4 shrink-0" />
               <span>

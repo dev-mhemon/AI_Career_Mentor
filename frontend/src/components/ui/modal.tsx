@@ -555,7 +555,7 @@ function ModalInner({
     <ModalContext.Provider value={contextValue}>
       <div
         {...backdropDismiss}
-        className="fixed inset-0 z-(--z-modal) flex overflow-y-auto bg-slate-900/45 p-4 backdrop-blur-[1px] sm:p-6"
+        className="fixed inset-0 z-(--z-modal) flex overflow-y-auto bg-slate-900/45 p-4 backdrop-blur-[1px] dark:bg-slate-950/75 sm:p-6"
       >
         <div
           ref={panel}
@@ -567,7 +567,7 @@ function ModalInner({
           aria-label={resolvedAriaLabel}
           onKeyDown={onKey}
           className={cn(
-            'relative z-10 m-auto flex max-h-[90dvh] w-full flex-col overflow-y-auto rounded-2xl border border-border-default bg-surface-raised text-text-primary shadow-xl outline-none focus:outline-none focus-visible:outline-none',
+            'relative z-10 m-auto flex max-h-[90dvh] w-full flex-col overflow-y-auto rounded-2xl border border-border-default bg-surface-raised text-text-primary shadow-xl outline-none focus:outline-none focus-visible:outline-none dark:ring-1 dark:ring-white/10',
             SIZE_CLASS[resolvedSize],
             className,
           )}

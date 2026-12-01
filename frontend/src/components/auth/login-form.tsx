@@ -4,6 +4,7 @@ import {
   memo,
   type AnimationEvent,
   type ChangeEvent,
+  type FocusEvent,
   type KeyboardEvent,
   type SyntheticEvent,
   useActionState,
@@ -40,12 +41,15 @@ import {
   clearVerificationDraft,
 } from "@/lib/auth/verification-draft";
 import {
+  clearLastLoginChannel,
   clearOAuthLoginHint,
   clearOAuthLoginHintCookie,
   clearPostResetLoginHint,
   clearRememberedLogin,
   clearRememberedLoginCookie,
   createPostResetLoginHint,
+  getLastLoginChannelServerSnapshot,
+  getLastLoginChannelSnapshot,
   getOAuthLoginHintClearedSnapshot,
   getOAuthLoginHintServerSnapshot,
   getOAuthLoginHintSnapshot,
@@ -56,12 +60,15 @@ import {
   isOAuthLoginHintCleared,
   loadOAuthLoginHint,
   loadRememberedLogin,
+  parseLastLoginChannel,
   parseOAuthLoginHint,
   parsePostResetLoginHint,
   parseRememberedLoginHint,
+  saveLastLoginChannel,
   saveOAuthLoginHint,
   savePostResetLoginHint,
   saveRememberedLogin,
+  subscribeLastLoginChannel,
   subscribeOAuthLoginHint,
   subscribePostResetLoginHint,
   subscribeRememberedLogin,
@@ -247,6 +254,11 @@ export function LoginForm({
     getEffectivePostResetStorageSnapshot,
     getPostResetLoginHintServerSnapshot,
   );
+  const storedLastChannelRaw = useSyncExternalStore(
+    subscribeLastLoginChannel,
+    getLastLoginChannelSnapshot,
+    getLastLoginChannelServerSnapshot,
+  );
   const shouldClearSavedLogin =
     clearSavedLogin ||
     initialRememberedLogin === null ||
@@ -317,6 +329,14 @@ export function LoginForm({
     storedOAuthHintRaw,
   ]);
 
+  const rememberedLastChannel = useMemo(
+    () =>
+      shouldClearSavedLogin
+        ? null
+        : parseLastLoginChannel(storedLastChannelRaw),
+    [shouldClearSavedLogin, storedLastChannelRaw],
+  );
+
   const [tabOverride, setTabOverride] = useState<Channel | null>(null);
   const [emailOverride, setEmailOverride] = useState<string | null>(null);
   const [phoneOverride, setPhoneOverride] = useState<string | null>(null);
@@ -326,7 +346,12 @@ export function LoginForm({
   const [password, setPassword] = useState("");
 
   const activeTab =
-    tabOverride ?? effectiveResetChannel ?? effectiveHint?.channel ?? "email";
+    tabOverride ??
+    effectiveResetChannel ??
+    effectiveHint?.channel ??
+    validatedInitialChannel ??
+    rememberedLastChannel ??
+    "email";
   const defaultEmailValue = effectiveResetPrefill
     ? effectiveResetPrefill.channel === "email"
       ? effectiveResetPrefill.identifier
@@ -438,6 +463,7 @@ export function LoginForm({
     if (shouldClearSavedLogin) {
       clearRememberedLogin();
       clearOAuthLoginHint();
+      clearLastLoginChannel();
       return;
     }
     if (!didInitialSeedRef.current) {
@@ -628,7 +654,47 @@ export function LoginForm({
   >(null);
   const emailAutofillActiveRef = useRef(false);
   const phoneAutofillActiveRef = useRef(false);
-  const didCheckMountAutofillRef = useRef(false);
+  const userManualInputRef = useRef(false);
+  const mountAutofillTimersRef = useRef<{
+    rafId: number | null;
+    timeoutIds: number[];
+  }>({ rafId: null, timeoutIds: [] });
+  const gestureRecheckRef = useRef<{
+    rafId: number | null;
+    timeoutId: number | null;
+  }>({ rafId: null, timeoutId: null });
+
+  const cancelMountAutofillChecks = useCallback(() => {
+    const timers = mountAutofillTimersRef.current;
+    if (
+      timers.rafId !== null &&
+      typeof window !== "undefined" &&
+      typeof window.cancelAnimationFrame === "function"
+    ) {
+      window.cancelAnimationFrame(timers.rafId);
+    }
+    timers.rafId = null;
+    if (typeof window !== "undefined") {
+      for (const id of timers.timeoutIds) {
+        window.clearTimeout(id);
+      }
+    }
+    timers.timeoutIds = [];
+
+    const gesture = gestureRecheckRef.current;
+    if (
+      gesture.rafId !== null &&
+      typeof window !== "undefined" &&
+      typeof window.cancelAnimationFrame === "function"
+    ) {
+      window.cancelAnimationFrame(gesture.rafId);
+    }
+    gesture.rafId = null;
+    if (gesture.timeoutId !== null && typeof window !== "undefined") {
+      window.clearTimeout(gesture.timeoutId);
+    }
+    gesture.timeoutId = null;
+  }, []);
 
   const dismissServerField = useCallback(
     (field: string) =>
@@ -659,6 +725,7 @@ export function LoginForm({
   const syncSameChannelEmailAutofill = useCallback(
     (rawValue: string) => {
       if (!rawValue) return;
+      saveLastLoginChannel("email");
       if (rawValue !== emailValueRef.current) {
         setEmailOverride(rawValue);
       }
@@ -675,6 +742,7 @@ export function LoginForm({
       if (!rawValue) return;
       const display = sanitizeBdPhoneDisplay(rawValue);
       if (!display) return;
+      saveLastLoginChannel("phone");
       if (display !== phoneValueRef.current) {
         setPhoneOverride(display);
       }
@@ -693,6 +761,7 @@ export function LoginForm({
       syncAutofilledPassword();
       emailAutofillActiveRef.current = false;
       phoneAutofillActiveRef.current = false;
+      saveLastLoginChannel("phone");
       setTabOverride("phone");
       setPhoneOverride(normalizedPhone);
       setEmailOverride("");
@@ -712,6 +781,7 @@ export function LoginForm({
       syncAutofilledPassword();
       emailAutofillActiveRef.current = false;
       phoneAutofillActiveRef.current = false;
+      saveLastLoginChannel("email");
       setTabOverride("email");
       setEmailOverride(normalizedEmail);
       setPhoneOverride("");
@@ -724,46 +794,168 @@ export function LoginForm({
     [dismissServerField, setFieldError, syncAutofilledPassword],
   );
 
-  useEffect(() => {
-    if (didCheckMountAutofillRef.current) return;
-    didCheckMountAutofillRef.current = true;
-    const timer = window.setTimeout(() => {
-      if (isInputAutofilled(passwordInputRef.current)) {
+  const inspectDomAutofill = useCallback(
+    (allowUnmatchedDomValue: boolean): boolean => {
+      let handled = false;
+      const passwordEl = passwordInputRef.current;
+      if (
+        passwordEl &&
+        (isInputAutofilled(passwordEl) ||
+          (allowUnmatchedDomValue &&
+            Boolean(passwordEl.value) &&
+            passwordEl.value !== passwordRef.current))
+      ) {
         syncAutofilledPassword();
+        handled = true;
       }
+
       if (activeTabRef.current === "email") {
         const emailEl = emailInputRef.current;
-        if (emailEl && isInputAutofilled(emailEl)) {
+        if (emailEl) {
           const rawValue = emailEl.value;
-          if (!routeAutofilledEmailValue(rawValue) && rawValue) {
-            syncSameChannelEmailAutofill(rawValue);
+          const matchesAutofill =
+            isInputAutofilled(emailEl) || emailAutofillActiveRef.current;
+          const hasUnsyncedPreHydrationValue =
+            allowUnmatchedDomValue &&
+            !userManualInputRef.current &&
+            Boolean(rawValue) &&
+            rawValue !== emailValueRef.current;
+
+          if (matchesAutofill || hasUnsyncedPreHydrationValue) {
+            if (routeAutofilledEmailValue(rawValue)) {
+              return true;
+            }
+            if (rawValue && rawValue !== emailValueRef.current) {
+              syncSameChannelEmailAutofill(rawValue);
+              return true;
+            }
           }
         }
       } else {
         const phoneEl = phoneInputRef.current;
-        if (phoneEl && isInputAutofilled(phoneEl)) {
+        if (phoneEl) {
           const rawValue = phoneEl.value;
-          if (!routeAutofilledPhoneValue(rawValue) && rawValue) {
-            syncSameChannelPhoneAutofill(rawValue);
+          const matchesAutofill =
+            isInputAutofilled(phoneEl) || phoneAutofillActiveRef.current;
+          const hasUnsyncedPreHydrationValue =
+            allowUnmatchedDomValue &&
+            !userManualInputRef.current &&
+            Boolean(rawValue) &&
+            sanitizeBdPhoneDisplay(rawValue) !== phoneValueRef.current;
+
+          if (matchesAutofill || hasUnsyncedPreHydrationValue) {
+            if (routeAutofilledPhoneValue(rawValue)) {
+              return true;
+            }
+            if (
+              rawValue &&
+              sanitizeBdPhoneDisplay(rawValue) !== phoneValueRef.current
+            ) {
+              syncSameChannelPhoneAutofill(rawValue);
+              return true;
+            }
           }
         }
       }
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [
-    routeAutofilledEmailValue,
-    routeAutofilledPhoneValue,
-    syncAutofilledPassword,
-    syncSameChannelEmailAutofill,
-    syncSameChannelPhoneAutofill,
-  ]);
+
+      return handled;
+    },
+    [
+      routeAutofilledEmailValue,
+      routeAutofilledPhoneValue,
+      syncAutofilledPassword,
+      syncSameChannelEmailAutofill,
+      syncSameChannelPhoneAutofill,
+    ],
+  );
+
+  // Layer 2: Post-hydration immediate + delayed autofill rechecks (0ms, rAF, 150ms, 450ms),
+  // cancelled immediately on unmount, manual user keydown, or tab switch.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const runRecheck = () => {
+      if (userManualInputRef.current) return;
+      inspectDomAutofill(true);
+    };
+
+    const timers = mountAutofillTimersRef.current;
+    timers.timeoutIds.push(window.setTimeout(runRecheck, 0));
+    if (typeof window.requestAnimationFrame === "function") {
+      timers.rafId = window.requestAnimationFrame(() => {
+        timers.rafId = null;
+        runRecheck();
+      });
+    }
+    timers.timeoutIds.push(window.setTimeout(runRecheck, 150));
+    timers.timeoutIds.push(window.setTimeout(runRecheck, 450));
+
+    return () => {
+      cancelMountAutofillChecks();
+    };
+  }, [cancelMountAutofillChecks, inspectDomAutofill]);
+
+  // Layer 3: First user-gesture autofill sync for browsers that hide autofilled .value
+  // behind a user-gesture privacy gate until initial pointerdown/focus.
+  const triggerGestureAutofillSync = useCallback(() => {
+    const allowUnmatched = !userManualInputRef.current;
+    if (inspectDomAutofill(allowUnmatched) || !allowUnmatched) {
+      return;
+    }
+    if (typeof window === "undefined") return;
+
+    const gesture = gestureRecheckRef.current;
+    if (
+      gesture.rafId !== null &&
+      typeof window.cancelAnimationFrame === "function"
+    ) {
+      window.cancelAnimationFrame(gesture.rafId);
+      gesture.rafId = null;
+    }
+    if (gesture.timeoutId !== null) {
+      window.clearTimeout(gesture.timeoutId);
+      gesture.timeoutId = null;
+    }
+
+    const followUp = () => {
+      if (!userManualInputRef.current) {
+        inspectDomAutofill(true);
+      }
+    };
+
+    if (typeof window.requestAnimationFrame === "function") {
+      gesture.rafId = window.requestAnimationFrame(() => {
+        gesture.rafId = null;
+        followUp();
+      });
+    } else {
+      gesture.timeoutId = window.setTimeout(() => {
+        gesture.timeoutId = null;
+        followUp();
+      }, 0);
+    }
+  }, [inspectDomAutofill]);
+
+  const handleFormPointerDownCapture = useCallback(() => {
+    triggerGestureAutofillSync();
+  }, [triggerGestureAutofillSync]);
+
+  const handleFormFocusCapture = useCallback(
+    (e: FocusEvent<HTMLFormElement>) => {
+      onFormActivity(e);
+      triggerGestureAutofillSync();
+    },
+    [onFormActivity, triggerGestureAutofillSync],
+  );
 
   const handleTabChange = useCallback(
     (id: string) => {
+      cancelMountAutofillChecks();
       syncAutofilledPassword();
       emailAutofillActiveRef.current = false;
       phoneAutofillActiveRef.current = false;
-      setTabOverride(id as Channel);
+      const nextChannel = id as Channel;
+      saveLastLoginChannel(nextChannel);
+      setTabOverride(nextChannel);
       setClientErrors({});
       const currentState = stateRef.current;
       if (currentState?.fieldErrors) {
@@ -774,7 +966,7 @@ export function LoginForm({
       }
       dismissAlert();
     },
-    [dismissAlert, syncAutofilledPassword],
+    [cancelMountAutofillChecks, dismissAlert, syncAutofilledPassword],
   );
 
   const handleFormReset = useCallback((e: SyntheticEvent<HTMLFormElement>) => {
@@ -786,11 +978,19 @@ export function LoginForm({
     (e: KeyboardEvent<HTMLFormElement>) => {
       if (e.target === emailInputRef.current) {
         emailAutofillActiveRef.current = false;
+        if (e.key !== "Tab") {
+          userManualInputRef.current = true;
+          cancelMountAutofillChecks();
+        }
       } else if (e.target === phoneInputRef.current) {
         phoneAutofillActiveRef.current = false;
+        if (e.key !== "Tab") {
+          userManualInputRef.current = true;
+          cancelMountAutofillChecks();
+        }
       }
     },
-    [],
+    [cancelMountAutofillChecks],
   );
 
   const handleEmailAnimationStart = useCallback(
@@ -842,13 +1042,22 @@ export function LoginForm({
       if (isAutofill && routeAutofilledEmailValue(e.target.value)) {
         return;
       }
+      if (!isAutofill) {
+        userManualInputRef.current = true;
+        cancelMountAutofillChecks();
+      }
       setEmailOverride(e.target.value);
       dismissServerField("email");
       dismissServerField("phone");
       dismissServerField("identifier");
       setFieldError("identifier", undefined);
     },
-    [dismissServerField, routeAutofilledEmailValue, setFieldError],
+    [
+      cancelMountAutofillChecks,
+      dismissServerField,
+      routeAutofilledEmailValue,
+      setFieldError,
+    ],
   );
 
   const handlePhoneChange = useCallback(
@@ -858,13 +1067,22 @@ export function LoginForm({
       if (isAutofill && routeAutofilledPhoneValue(e.target.value)) {
         return;
       }
+      if (!isAutofill) {
+        userManualInputRef.current = true;
+        cancelMountAutofillChecks();
+      }
       setPhoneOverride(e.target.value);
       dismissServerField("email");
       dismissServerField("phone");
       dismissServerField("identifier");
       setFieldError("identifier", undefined);
     },
-    [dismissServerField, routeAutofilledPhoneValue, setFieldError],
+    [
+      cancelMountAutofillChecks,
+      dismissServerField,
+      routeAutofilledPhoneValue,
+      setFieldError,
+    ],
   );
 
   const handlePasswordChange = useCallback(
@@ -951,7 +1169,8 @@ export function LoginForm({
         <form
           action={formAction}
           noValidate
-          onFocusCapture={onFormActivity}
+          onPointerDownCapture={handleFormPointerDownCapture}
+          onFocusCapture={handleFormFocusCapture}
           onChangeCapture={onFormActivity}
           onKeyDownCapture={handleFormKeyDownCapture}
           onReset={handleFormReset}
@@ -989,6 +1208,7 @@ export function LoginForm({
             setPhoneOverride(phoneValue);
             setKeepSignedInOverride(keepSignedIn);
             if (id.ok) {
+              saveLastLoginChannel(activeTab);
               if (activeTab === "email") {
                 const emailEl = form.elements.namedItem(
                   "email",

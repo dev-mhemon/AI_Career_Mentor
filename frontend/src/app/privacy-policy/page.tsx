@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LanguageSwitcher } from "@/components/ui/language-switcher";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { getServerTranslations } from "@/lib/i18n/server";
 
 const PRIVACY_CONTACT_EMAIL =
@@ -66,18 +67,19 @@ export default async function PrivacyPolicyPage() {
 
           <nav
             aria-label={t("privacy.navAria")}
-            className="flex items-center gap-2"
+            className="flex shrink-0 items-center gap-2 sm:gap-2.5"
           >
+            <ThemeToggle />
             <LanguageSwitcher />
             <Link
               href="/"
-              className="inline-flex min-h-11 items-center justify-center rounded-md px-3 text-label font-medium text-text-secondary transition-colors duration-(--duration-fast) ease-standard hover:bg-action-ghost-background-hover hover:text-text-primary"
+              className="inline-flex min-h-11 shrink-0 items-center justify-center whitespace-nowrap rounded-md px-3 text-label font-medium text-text-secondary transition-colors duration-(--duration-fast) ease-standard hover:bg-action-ghost-background-hover hover:text-text-primary"
             >
               {t("nav.home")}
             </Link>
             <Link
               href="/login"
-              className="inline-flex min-h-11 items-center justify-center rounded-md bg-action-primary-background px-4 text-label font-semibold text-action-primary-foreground transition-colors duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active"
+              className="inline-flex min-h-11 shrink-0 items-center justify-center whitespace-nowrap rounded-md bg-action-primary-background px-4 text-label font-semibold text-action-primary-foreground transition-colors duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active"
             >
               {t("landing.nav.signIn")}
             </Link>

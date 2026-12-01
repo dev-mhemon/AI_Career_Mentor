@@ -409,12 +409,12 @@ export function GoalClarifyForm({
           embedded={embedded}
           heading={t('onboarding.clarify.clarifyingHeading')}
           description={
-            <span className="mt-1.5 inline-flex items-center gap-2 rounded-full border border-teal-200/80 bg-teal-50/80 px-3.5 py-1 text-sm">
-              <TargetIcon className="h-3.5 w-3.5 shrink-0 text-teal-600" />
-              <span className="font-normal text-slate-600">
+            <span className="mt-1.5 inline-flex items-center gap-2 rounded-full border border-teal-200/80 bg-teal-50/80 px-3.5 py-1 text-sm dark:border-teal-500/30 dark:bg-teal-500/15">
+              <TargetIcon className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-300" />
+              <span className="font-normal text-slate-600 dark:text-slate-300">
                 {t('onboarding.clarify.goalBadgePrefix')}
               </span>
-              <span dir="auto" className="font-semibold text-teal-900">
+              <span dir="auto" className="font-semibold text-teal-900 dark:text-teal-200">
                 {goal.goal_text}
               </span>
             </span>

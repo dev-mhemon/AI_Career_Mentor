@@ -25,6 +25,12 @@ export const bn: Messages = {
       switchToBangla: 'বাংলা ভাষায় পরিবর্তন করুন',
       switchToEnglish: 'ইংরেজি ভাষায় পরিবর্তন করুন',
     },
+    themeToggle: {
+      switchToDark: 'ডার্ক মোডে পরিবর্তন করুন',
+      switchToLight: 'লাইট মোডে পরিবর্তন করুন',
+      lightLabel: 'লাইট',
+      darkLabel: 'ডার্ক',
+    },
     actions: {
       retry: 'আবার চেষ্টা করুন',
       cancel: 'বাতিল করুন',
@@ -116,6 +122,11 @@ export const bn: Messages = {
     connectivity: {
       offline: 'আপনি অফলাইনে আছেন। পড়াশোনা চালিয়ে যেতে ইন্টারনেটে যুক্ত হোন।',
       reconnected: 'ইন্টারনেট সংযোগ পুনরায় স্থাপিত হয়েছে।',
+    },
+    publicMenu: {
+      openMenu: 'নেভিগেশন মেনু খুলুন',
+      closeMenu: 'নেভিগেশন মেনু বন্ধ করুন',
+      mobileNavAria: 'মোবাইল নেভিগেশন',
     },
   },
   footer: {

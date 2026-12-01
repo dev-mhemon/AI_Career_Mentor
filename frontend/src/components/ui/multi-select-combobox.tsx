@@ -82,14 +82,15 @@ const PILL_TONE_CLASSES: Record<MultiSelectPillTone, string> = {
   default:
     'border-teal-500 bg-teal-500/15 text-text-brand hover:bg-teal-500/20',
   warning:
-    'border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100/70',
-  pending: 'border-slate-300 bg-slate-50 text-slate-700',
+    'border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100/70 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25',
+  pending:
+    'border-slate-300 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200',
 };
 
 const STATUS_TONE_CLASSES: Record<MultiSelectPillTone, string> = {
   default: 'text-text-secondary',
-  warning: 'text-amber-800',
-  pending: 'text-slate-500',
+  warning: 'text-amber-800 dark:text-amber-300',
+  pending: 'text-slate-500 dark:text-slate-400',
 };
 
 /**
@@ -400,7 +401,7 @@ export function MultiSelectCombobox({
                       onRemove(item.id);
                       inputRef.current?.focus();
                     }}
-                    className="ml-0.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-rose-100 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:text-text-disabled"
+                    className="ml-0.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-rose-100 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring dark:text-slate-400 dark:hover:bg-rose-500/20 dark:hover:text-rose-300 disabled:cursor-not-allowed disabled:text-text-disabled"
                   >
                     <CloseIcon className="h-3 w-3" aria-hidden="true" />
                   </button>
@@ -452,7 +453,7 @@ export function MultiSelectCombobox({
         {showEnterHint && (
           <kbd
             aria-hidden="true"
-            className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-500 shadow-2xs transition-opacity duration-150"
+            className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-500 shadow-2xs transition-opacity duration-150 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
           >
             {t('ui.combobox.enterHint')}
           </kbd>
@@ -488,7 +489,7 @@ export function MultiSelectCombobox({
                 className={cn(
                   'flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-body-sm transition-colors',
                   highlighted
-                    ? 'bg-teal-50 text-teal-900'
+                    ? 'bg-teal-50 text-teal-900 dark:bg-teal-500/15 dark:text-teal-200'
                     : 'text-text-primary hover:bg-surface-subtle',
                 )}
               >

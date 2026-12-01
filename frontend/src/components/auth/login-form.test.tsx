@@ -7,6 +7,7 @@ import {
 } from "@/lib/auth/verification-draft";
 import {
   clearOAuthLoginHint,
+  LAST_LOGIN_CHANNEL_STORAGE_KEY,
   OAUTH_HINT_CLEARED_STORAGE_KEY,
   OAUTH_HINT_COOKIE,
   OAUTH_HINT_STORAGE_KEY,
@@ -1390,5 +1391,207 @@ describe("LoginForm", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: /^phone$/i }));
     expect(screen.getByLabelText(/^phone number$/i)).toHaveValue("");
+  });
+
+  it("remembers the last used Phone channel across /login refresh without Keep Signed In, while still letting reset prefill override to Email", () => {
+    const { unmount } = render(<LoginForm />);
+
+    // User switches to Phone tab and refreshes /login (remount)
+    fireEvent.click(screen.getByRole("tab", { name: /^phone$/i }));
+    expect(window.localStorage.getItem(LAST_LOGIN_CHANNEL_STORAGE_KEY)).toBe(
+      "phone",
+    );
+    unmount();
+
+    const { unmount: unmountRefreshed } = render(<LoginForm />);
+    expect(screen.getByRole("tab", { name: /^phone$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByLabelText(/^phone number$/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^email$/i)).not.toBeInTheDocument();
+    unmountRefreshed();
+
+    // Reset password prefill explicitly targeting Email must take precedence over remembered 'phone' channel
+    render(
+      <LoginForm
+        successMessage="Password reset successfully. Please sign in with your new password."
+        initialResetLogin={{ channel: "email", identifier: "reset@example.com" }}
+      />,
+    );
+    expect(screen.getByRole("tab", { name: /^email$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByLabelText(/^email$/i)).toHaveValue("reset@example.com");
+  });
+
+  it("catches delayed post-hydration browser autofill (150ms/450ms) on refresh and routes phone -> Phone tab without interfering with manual typing", () => {
+    vi.useFakeTimers();
+    try {
+      const { unmount } = render(<LoginForm />);
+      const emailInput = screen.getByLabelText(/^email$/i) as HTMLInputElement;
+      const passwordInput = screen.getByLabelText(/^password$/i) as HTMLInputElement;
+
+      // Simulate Chrome populating DOM values asynchronously 150ms after hydration without firing animationstart/change
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      valueSetter?.call(emailInput, "01712345678");
+      valueSetter?.call(passwordInput, "DelayedAutofill!1");
+
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+
+      expect(screen.getByRole("tab", { name: /^phone$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(screen.getByLabelText(/^phone number$/i)).toHaveValue("01712345678");
+      expect(screen.getByLabelText(/^password$/i)).toHaveValue("DelayedAutofill!1");
+      expect(window.localStorage.getItem(LAST_LOGIN_CHANNEL_STORAGE_KEY)).toBe(
+        "phone",
+      );
+      unmount();
+
+      // Verify delayed timers are cancelled on manual typing so 01629795421@gmail.com stays on Email tab
+      window.localStorage.clear();
+      render(<LoginForm />);
+      const freshEmail = screen.getByLabelText(/^email$/i) as HTMLInputElement;
+      fireEvent.keyDown(freshEmail, { key: "0" });
+      fireEvent.change(freshEmail, { target: { value: "01629795421" } });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(screen.getByRole("tab", { name: /^email$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      fireEvent.change(freshEmail, {
+        target: { value: "01629795421@gmail.com" },
+      });
+      expect(screen.getByLabelText(/^email$/i)).toHaveValue(
+        "01629795421@gmail.com",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("syncs and routes Chrome gesture-gated autofill on first pointerdown/focus without interfering with manual input", () => {
+    vi.useFakeTimers();
+    try {
+      render(<LoginForm />);
+      const emailInput = screen.getByLabelText(/^email$/i) as HTMLInputElement;
+      const passwordInput = screen.getByLabelText(/^password$/i) as HTMLInputElement;
+      const form = emailInput.closest("form")!;
+
+      // Mount timers finish while Chrome keeps .value hidden behind its privacy gate
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(screen.getByRole("tab", { name: /^email$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      // Chrome exposes autofilled DOM values upon the very first user gesture (pointerdown / focus)
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      valueSetter?.call(emailInput, "+8801629795421");
+      valueSetter?.call(passwordInput, "GestureSecret!9");
+
+      fireEvent.pointerDown(form);
+
+      expect(screen.getByRole("tab", { name: /^phone$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(screen.getByLabelText(/^phone number$/i)).toHaveValue("01629795421");
+      expect(screen.getByLabelText(/^password$/i)).toHaveValue("GestureSecret!9");
+      expect(window.localStorage.getItem(LAST_LOGIN_CHANNEL_STORAGE_KEY)).toBe(
+        "phone",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("syncs and routes Chrome gesture-gated autofill on initial focus for a pristine form", () => {
+    vi.useFakeTimers();
+    try {
+      render(<LoginForm />);
+      const emailInput = screen.getByLabelText(/^email$/i) as HTMLInputElement;
+      const passwordInput = screen.getByLabelText(/^password$/i) as HTMLInputElement;
+      const form = emailInput.closest("form")!;
+
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(screen.getByRole("tab", { name: /^email$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      valueSetter?.call(emailInput, "01712345678");
+      valueSetter?.call(passwordInput, "FocusGesture!7");
+
+      fireEvent.focus(form);
+
+      expect(screen.getByRole("tab", { name: /^phone$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(screen.getByLabelText(/^phone number$/i)).toHaveValue("01712345678");
+      expect(screen.getByLabelText(/^password$/i)).toHaveValue("FocusGesture!7");
+      expect(window.localStorage.getItem(LAST_LOGIN_CHANNEL_STORAGE_KEY)).toBe(
+        "phone",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps Email tab selected when manual non-Tab keyDown precedes a phone-like DOM value plus pointerDown and focus gestures", () => {
+    vi.useFakeTimers();
+    try {
+      render(<LoginForm />);
+      const emailInput = screen.getByLabelText(/^email$/i) as HTMLInputElement;
+      const form = emailInput.closest("form")!;
+
+      // User begins manual input on the Email field (sets userManualInputRef = true)
+      fireEvent.keyDown(emailInput, { key: "0" });
+
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      valueSetter?.call(emailInput, "01629795421");
+
+      fireEvent.pointerDown(form);
+      fireEvent.focus(form);
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+
+      expect(screen.getByRole("tab", { name: /^email$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(screen.queryByLabelText(/^phone number$/i)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -939,7 +939,7 @@ function RequestMergeModalContent({
                   <fieldset className="space-y-2.5">
                     <legend className="text-label font-medium text-text-primary">
                       {t('roadmap.mergeModal.selectNewLevelLegend')}{' '}
-                      <span className="text-rose-600" aria-hidden="true">
+                      <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">
                         *
                       </span>
                     </legend>
@@ -1046,7 +1046,7 @@ function RequestMergeModalContent({
                     ) : (
                       <>
                         {t('roadmap.mergeModal.instructionLabel')}{' '}
-                        <span className="text-rose-600" aria-hidden="true">
+                        <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">
                           *
                         </span>
                       </>

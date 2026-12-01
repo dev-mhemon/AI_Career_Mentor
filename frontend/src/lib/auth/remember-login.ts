@@ -12,6 +12,7 @@ import {
 export const LOGIN_HINT_COOKIE = 'mentor_login_hint';
 export const REMEMBERED_LOGIN_COOKIE_NAME = LOGIN_HINT_COOKIE;
 export const REMEMBERED_LOGIN_STORAGE_KEY = 'mentor_remembered_login';
+export const LAST_LOGIN_CHANNEL_STORAGE_KEY = 'acm_last_login_channel';
 export const POST_RESET_LOGIN_HINT_COOKIE = 'mentor_post_reset_login_hint';
 export const POST_RESET_LOGIN_HINT_STORAGE_KEY = 'mentor_post_reset_login_hint';
 export const POST_RESET_LOGIN_HINT_MAX_AGE = 300;
@@ -366,6 +367,82 @@ export function clearRememberedLogin(): void {
 
 export const clearRememberedLoginHint = clearRememberedLogin;
 export const clearRememberedLoginStorage = clearRememberedLogin;
+
+const lastChannelListeners = new Set<() => void>();
+
+function notifyLastLoginChannelListeners(): void {
+  lastChannelListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // Isolate listener errors so remaining subscribers still execute
+    }
+  });
+}
+
+export function parseLastLoginChannel(
+  raw: string | undefined | null,
+): LoginChannel | null {
+  if (raw === 'email' || raw === 'phone') {
+    return raw;
+  }
+  return null;
+}
+
+export function subscribeLastLoginChannel(listener: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  lastChannelListeners.add(listener);
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === null || e.key === LAST_LOGIN_CHANNEL_STORAGE_KEY) {
+      listener();
+    }
+  };
+  window.addEventListener('storage', handleStorage);
+  return () => {
+    lastChannelListeners.delete(listener);
+    window.removeEventListener('storage', handleStorage);
+  };
+}
+
+export function getLastLoginChannelSnapshot(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(LAST_LOGIN_CHANNEL_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function getLastLoginChannelServerSnapshot(): string | null {
+  return null;
+}
+
+export function saveLastLoginChannel(channel: LoginChannel): void {
+  if (typeof window === 'undefined') return;
+  if (channel !== 'email' && channel !== 'phone') return;
+  try {
+    if (window.localStorage.getItem(LAST_LOGIN_CHANNEL_STORAGE_KEY) !== channel) {
+      window.localStorage.setItem(LAST_LOGIN_CHANNEL_STORAGE_KEY, channel);
+      notifyLastLoginChannelListeners();
+    }
+  } catch {
+    // Ignore storage quota or private browsing write errors
+  }
+}
+
+export function clearLastLoginChannel(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const existed =
+      window.localStorage.getItem(LAST_LOGIN_CHANNEL_STORAGE_KEY) !== null;
+    window.localStorage.removeItem(LAST_LOGIN_CHANNEL_STORAGE_KEY);
+    if (existed) {
+      notifyLastLoginChannelListeners();
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 function sanitizeAvatarUrl(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;

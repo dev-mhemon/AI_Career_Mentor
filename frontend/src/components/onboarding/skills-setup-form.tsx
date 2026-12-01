@@ -185,7 +185,7 @@ function findCatalogSubstringCandidates(
 }
 
 const CANDIDATE_PILL_CLASS =
-  'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 shadow-2xs transition-colors hover:border-teal-300 hover:bg-teal-100 hover:text-teal-900 active:bg-teal-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)';
+  'inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 shadow-2xs transition-colors hover:border-teal-300 hover:bg-teal-100 hover:text-teal-900 active:bg-teal-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring dark:border-teal-500/35 dark:bg-teal-500/15 dark:text-teal-200 dark:hover:border-teal-400/50 dark:hover:bg-teal-500/25 dark:hover:text-teal-100 dark:active:bg-teal-500/30 disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)';
 
 /**
  * Screen 08 (`/onboarding`, Step 2 of 5) and standalone/modal skills editor (`/career-profile`).
@@ -660,7 +660,7 @@ export function SkillsSetupForm({
                   className="flex items-center justify-between gap-2 rounded-lg border border-feedback-warning-border bg-feedback-warning-background px-3 py-2 text-caption font-medium leading-snug text-feedback-warning-text"
                 >
                   <span className="flex items-center gap-2">
-                    <WarningIcon className="h-4 w-4 shrink-0 text-amber-600" />
+                    <WarningIcon className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                     <span dir="auto">
                       {t('onboarding.skills.unrecognizedSkill', {
                         skill: unrecognizedSkill,

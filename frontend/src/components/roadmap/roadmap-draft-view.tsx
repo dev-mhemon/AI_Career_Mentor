@@ -1083,7 +1083,7 @@ export function RoadmapDraftView({
                 'w-full justify-center whitespace-nowrap transition-colors sm:w-auto',
                 canSubmitRevision
                   ? 'border-teal-600 bg-teal-50 font-semibold text-teal-800 shadow-xs hover:border-teal-700 hover:bg-teal-100 dark:border-teal-500 dark:bg-teal-950/60 dark:text-teal-200 dark:hover:bg-teal-900/70'
-                  : 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 shadow-none hover:border-slate-200 hover:bg-slate-100 hover:text-slate-400 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-500',
+                  : 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 shadow-none hover:border-slate-200 hover:bg-slate-100 hover:text-slate-400 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-500 dark:hover:border-slate-800 dark:hover:bg-slate-800/60 dark:hover:text-slate-500',
               )}
             >
               <SparklesIcon

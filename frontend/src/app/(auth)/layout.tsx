@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LanguageSwitcher } from "@/components/ui/language-switcher";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { getServerTranslations } from "@/lib/i18n/server";
 
 export const metadata: Metadata = {
@@ -11,7 +12,7 @@ export const metadata: Metadata = {
 
 /**
  * Layout for auth routes (/login, /register, /verify, /forgot-password, /reset-password).
- * Brand header + responsive top-right LanguageSwitcher + elevated card on a subtle canvas.
+ * Brand header + responsive top-right ThemeToggle & LanguageSwitcher + elevated card on a subtle canvas.
  */
 export default async function AuthLayout({
   children,
@@ -22,7 +23,8 @@ export default async function AuthLayout({
 
   return (
     <div className="relative flex flex-1 flex-col items-center justify-center bg-surface-canvas px-4 py-8 sm:py-12">
-      <div className="mb-4 flex w-full max-w-6xl justify-end sm:absolute sm:top-4 sm:right-6 sm:mb-0">
+      <div className="mb-4 flex w-full max-w-6xl items-center justify-end gap-2.5 sm:absolute sm:top-4 sm:right-6 sm:mb-0">
+        <ThemeToggle />
         <LanguageSwitcher />
       </div>
       <div className="flex w-full flex-col gap-6" style={{ maxWidth: "var(--size-form-max)" }}>

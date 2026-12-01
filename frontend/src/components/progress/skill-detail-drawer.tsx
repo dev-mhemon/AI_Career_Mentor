@@ -162,7 +162,7 @@ export function SkillDetailDrawer({
                 type="button"
                 variant="secondary"
                 onClick={() => setReloadTick((prev) => prev + 1)}
-                className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
+                className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto"
               >
                 <RefreshCwIcon className="block h-4 w-4 shrink-0" />
                 <span>{t('progress.detail.tryAgain')}</span>
@@ -258,7 +258,7 @@ export function SkillDetailDrawer({
                     <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold leading-none text-slate-900 dark:text-slate-100">
                       {lvl.evidence_summary.retry_improved === true ? (
                         <>
-                          <CheckCircleIcon className="block h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                          <CheckCircleIcon className="block h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                           <span>{t('progress.detail.improvedOnRetry')}</span>
                         </>
                       ) : (
@@ -307,7 +307,7 @@ export function SkillDetailDrawer({
           type="button"
           variant="secondary"
           onClick={onClose}
-          className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:w-auto"
+          className="w-full shrink-0 justify-center whitespace-nowrap border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 sm:w-auto"
         >
           <span>{t('progress.detail.close')}</span>
         </Button>
