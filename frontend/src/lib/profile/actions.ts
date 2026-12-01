@@ -2,6 +2,7 @@
 
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { withSingleSessionRefresh } from '@/lib/auth/actions';
+import { getServerTranslations } from '@/lib/i18n/server';
 import {
   getProfile,
   updateProfile,
@@ -12,13 +13,40 @@ import {
   type ExperienceLevel,
   type ProfileResponse,
   type UpdateProfileBody,
-  type UpdateLearningSettingsBody,
 } from '@/lib/api/client';
+import { normalizeBdPhone, normalizeEmail } from '@/lib/validation/auth-schemas';
+import {
+  isNonSyntheticEmail,
+  isValidIanaTimezone,
+  normalizeFullName,
+  parseValidDailyHours,
+  validateCurrentRole,
+  validateDailyHours,
+  validateEducation,
+  validateExperienceLevel,
+  validateFullName,
+  validateIanaTimezone,
+  validateOptionalBdPhone,
+  validateOptionalEmail,
+} from '@/lib/validation/profile-schemas';
 
 /**
- * Supported form field keys on Screen 07 (`/onboarding/profile`).
+ * Contact prefill and verification state passed into Screen 07 Profile Setup.
+ */
+export interface ProfileContactInfo {
+  email: string;
+  emailVerified: boolean;
+  phone: string;
+  phoneVerified: boolean;
+}
+
+/**
+ * Supported form field keys on Screen 07 (`/onboarding`).
  */
 export type ProfileSetupFieldKey =
+  | 'full_name'
+  | 'email'
+  | 'phone'
   | 'current_role'
   | 'education'
   | 'experience_level'
@@ -33,9 +61,12 @@ export type ProfileSetupFieldKey =
 export type LearningSettingsFieldKey = 'timezone' | 'preferred_daily_hours';
 
 /**
- * Preserved form input values for Screen 07 (`/onboarding/profile`).
+ * Preserved form input values for Screen 07 (`/onboarding`).
  */
 export interface ProfileSetupFormValues {
+  full_name: string;
+  email: string;
+  phone: string;
   current_role: string;
   education: string;
   experience_level: string;
@@ -53,7 +84,7 @@ export interface LearningSettingsFormValues {
 }
 
 /**
- * State returned by `saveProfileSetupAction` for Screen 07 (`/onboarding/profile`).
+ * State returned by `saveProfileSetupAction` for Screen 07 (`/onboarding`).
  */
 export interface ProfileSetupActionState {
   success?: boolean;
@@ -84,32 +115,41 @@ export interface LearningSettingsActionState {
   redirectTo?: string;
 }
 
-const VALID_EXPERIENCE_LEVELS: readonly ExperienceLevel[] = [
-  'beginner',
-  'junior',
-  'mid',
-  'senior',
-];
-
-/**
- * Checks whether a string is a valid C05 `experience_level` enum value.
- */
-function isValidExperienceLevel(value: string): value is ExperienceLevel {
-  return (VALID_EXPERIENCE_LEVELS as readonly string[]).includes(value);
+function readFormString(formData: FormData, key: string): string {
+  const entry = formData.get(key);
+  return typeof entry === 'string' ? entry : '';
 }
 
-/**
- * Validates whether a string is a non-empty recognized IANA time zone identifier.
- */
-function isValidIanaTimezone(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  try {
-    Intl.DateTimeFormat(undefined, { timeZone: trimmed });
-    return true;
-  } catch {
-    return false;
+function extractUserProfileMeta(meta: unknown): {
+  fullName?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+} {
+  if (!meta || typeof meta !== 'object') {
+    return {};
   }
+  const record = meta as Record<string, unknown>;
+  const rawName =
+    typeof record.full_name === 'string' && record.full_name.trim()
+      ? normalizeFullName(record.full_name)
+      : typeof record.name === 'string' && record.name.trim()
+        ? normalizeFullName(record.name)
+        : undefined;
+  const contactEmail =
+    typeof record.contact_email === 'string' &&
+    isNonSyntheticEmail(record.contact_email)
+      ? normalizeEmail(record.contact_email)
+      : undefined;
+  const contactPhone =
+    typeof record.contact_phone === 'string' && record.contact_phone.trim()
+      ? (normalizeBdPhone(record.contact_phone) ?? record.contact_phone.trim())
+      : undefined;
+
+  return {
+    ...(rawName !== undefined ? { fullName: rawName } : {}),
+    ...(contactEmail !== undefined ? { contactEmail } : {}),
+    ...(contactPhone !== undefined ? { contactPhone } : {}),
+  };
 }
 
 /**
@@ -146,10 +186,20 @@ function isUnauthorizedError(err: unknown): boolean {
 export async function loadProfileForSetup(): Promise<{
   profile: ProfileResponse | null;
   userId?: string;
+  fullName?: string;
+  contactEmail?: string;
+  contactPhone?: string;
   loadError?: string;
   unauthorized?: boolean;
   suspended?: boolean;
 }> {
+  let sessionUserId: string | undefined;
+  let sessionMeta: {
+    fullName?: string;
+    contactEmail?: string;
+    contactPhone?: string;
+  } = {};
+
   try {
     const supabase = await createSupabaseServerClient({ readOnly: true });
     const {
@@ -160,68 +210,93 @@ export async function loadProfileForSetup(): Promise<{
       return { profile: null, unauthorized: true };
     }
 
+    sessionUserId = session.user?.id;
+    sessionMeta = extractUserProfileMeta(session.user?.user_metadata);
+
+    if (typeof supabase.auth.getUser === 'function') {
+      try {
+        const userResult = await supabase.auth.getUser();
+        const liveUser = userResult?.data?.user;
+        if (liveUser) {
+          sessionMeta = extractUserProfileMeta(liveUser.user_metadata);
+        }
+      } catch {
+        // Ignore non-fatal metadata lookup failures and keep session metadata
+      }
+    }
+
     const profile = await getProfile(session.access_token);
 
-    const result: {
-      profile: ProfileResponse | null;
-      userId?: string;
-      loadError?: string;
-      unauthorized?: boolean;
-      suspended?: boolean;
-    } = { profile };
-    if (session.user?.id) {
-      result.userId = session.user.id;
-    }
-    return result;
+    return {
+      profile,
+      ...(sessionUserId ? { userId: sessionUserId } : {}),
+      ...sessionMeta,
+    };
   } catch (err) {
     if (isUnauthorizedError(err)) {
       return { profile: null, unauthorized: true };
     }
+    const { t } = await getServerTranslations();
     if (err instanceof ApiError) {
       if (err.statusCode === 403 && err.code === 'ACCOUNT_SUSPENDED') {
         return { profile: null, suspended: true };
       }
       return {
         profile: null,
-        loadError: err.message || 'Unable to load saved profile details. Please retry before saving.',
+        ...(sessionUserId ? { userId: sessionUserId } : {}),
+        ...sessionMeta,
+        loadError: err.message || t('onboarding.actions.unableToLoadProfile'),
       };
     }
     if (err instanceof NetworkError) {
       return {
         profile: null,
-        loadError: 'Unable to reach the server to load learning settings. Please retry before saving.',
+        ...(sessionUserId ? { userId: sessionUserId } : {}),
+        ...sessionMeta,
+        loadError: t('onboarding.actions.unableToLoadLearningSettings'),
       };
     }
     return {
       profile: null,
-      loadError: 'Unable to load saved profile details. Please retry before saving.',
+      ...(sessionUserId ? { userId: sessionUserId } : {}),
+      ...sessionMeta,
+      loadError: t('onboarding.actions.unableToLoadProfile'),
     };
   }
 }
 
 /**
- * Server action for Screen 07 (`/onboarding/profile`) that validates and saves profile background (EP-P02) and learning settings (EP-P04).
+ * Server action for Screen 07 (`/onboarding`) that validates and saves profile background (EP-P02), learning settings (EP-P04), and user metadata.
  */
 export async function saveProfileSetupAction(
   _prevState: ProfileSetupActionState,
   formData: FormData,
 ): Promise<ProfileSetupActionState> {
-  const currentRoleRaw = (formData.get('current_role') as string | null) ?? '';
+  const { locale, t } = await getServerTranslations();
+  const fullNameRaw = readFormString(formData, 'full_name');
+  const emailRaw = readFormString(formData, 'email');
+  const phoneRaw = readFormString(formData, 'phone');
+  const currentRoleRaw = readFormString(formData, 'current_role');
   const educationRaw =
-    (formData.get('education') as string | null) ??
-    (formData.get('education_level') as string | null) ??
-    '';
-  const experienceLevelRaw = (formData.get('experience_level') as string | null) ?? '';
-  const existingSkillsNoneRaw = (formData.get('existing_skills_none') as string | null) ?? 'false';
+    readFormString(formData, 'education') ||
+    readFormString(formData, 'education_level');
+  const experienceLevelRaw = readFormString(formData, 'experience_level');
+  const existingSkillsNoneRaw =
+    readFormString(formData, 'existing_skills_none') || 'false';
   const existingSkillsNoneTouched =
-    (formData.get('existing_skills_none_touched') as string | null) === 'true';
-  const timezoneRaw = (formData.get('timezone') as string | null) ?? '';
-  const hoursRaw = (formData.get('preferred_daily_hours') as string | null) ?? '';
+    readFormString(formData, 'existing_skills_none_touched') === 'true';
+  const timezoneRaw = readFormString(formData, 'timezone');
+  const hoursRaw = readFormString(formData, 'preferred_daily_hours');
 
+  const full_name = normalizeFullName(fullNameRaw);
+  const emailCheck = validateOptionalEmail(emailRaw, locale);
+  const phoneCheck = validateOptionalBdPhone(phoneRaw, locale);
+  const email = emailCheck.ok ? emailCheck.value : normalizeEmail(emailRaw);
+  const phone = phoneCheck.ok ? phoneCheck.value : phoneRaw.trim();
   const current_role = currentRoleRaw.trim();
   const education = educationRaw.trim();
   const educationTouched = formData.has('education_touched')
-    ? (formData.get('education_touched') as string | null) === 'true'
+    ? readFormString(formData, 'education_touched') === 'true'
     : education.length > 0;
   const experience_level = experienceLevelRaw.trim();
   const existing_skills_none =
@@ -230,6 +305,9 @@ export async function saveProfileSetupAction(
   const preferred_daily_hours = hoursRaw.trim();
 
   const values: ProfileSetupFormValues = {
+    full_name,
+    email,
+    phone,
     current_role,
     education,
     experience_level,
@@ -240,41 +318,58 @@ export async function saveProfileSetupAction(
 
   const fieldErrors: Partial<Record<ProfileSetupFieldKey, string>> = {};
 
-  if (!current_role) {
-    fieldErrors.current_role = 'Current role or profession is required.';
-  } else if (current_role.length > 120) {
-    fieldErrors.current_role = 'Current role must be 120 characters or fewer.';
+  const fullNameRes = validateFullName(fullNameRaw, locale);
+  if (!fullNameRes.ok) {
+    fieldErrors.full_name = fullNameRes.error;
   }
 
-  if (education.length > 200) {
-    fieldErrors.education = 'Education must be 200 characters or fewer.';
+  if (!emailCheck.ok) {
+    fieldErrors.email = emailCheck.error;
+  }
+  if (!phoneCheck.ok) {
+    fieldErrors.phone = phoneCheck.error;
+  }
+  if (emailCheck.ok && phoneCheck.ok && !email && !phone) {
+    fieldErrors.email = t('onboarding.actions.enterValidEmailOrPhone');
   }
 
-  if (!experience_level || !isValidExperienceLevel(experience_level)) {
-    fieldErrors.experience_level =
-      'Please select your experience level (Beginner, Junior, Mid, or Senior).';
+  const currentRoleRes = validateCurrentRole(currentRoleRaw, locale);
+  if (!currentRoleRes.ok) {
+    fieldErrors.current_role = currentRoleRes.error;
   }
 
-  let parsedHours: number | undefined;
-  if (preferred_daily_hours !== '') {
-    const num = Number(preferred_daily_hours);
-    if (
-      !Number.isFinite(num) ||
-      num < 0.5 ||
-      num > 12 ||
-      !Number.isInteger(num * 2)
-    ) {
-      fieldErrors.preferred_daily_hours =
-        'Preferred daily hours must be between 0.5 and 12 in 0.5-hour increments.';
-    } else {
-      parsedHours = num;
-    }
+  const educationRes = validateEducation(educationRaw, locale);
+  if (!educationRes.ok) {
+    fieldErrors.education = educationRes.error;
+  }
+
+  const experienceRes = validateExperienceLevel(experienceLevelRaw, locale);
+  if (!experienceRes.ok) {
+    fieldErrors.experience_level = experienceRes.error;
+  } else if (existing_skills_none && experienceRes.value !== 'beginner') {
+    fieldErrors.existing_skills_none = t(
+      'onboarding.actions.beginnerModeOnlyForBeginner',
+    );
+  }
+
+  const timezoneRes = validateIanaTimezone(timezoneRaw, locale);
+  if (!timezoneRes.ok) {
+    fieldErrors.timezone = timezoneRes.error;
+  }
+
+  const hasDailyHours = preferred_daily_hours.length > 0;
+  const dailyHoursRes = hasDailyHours
+    ? validateDailyHours(hoursRaw, locale)
+    : null;
+  if (dailyHoursRes && !dailyHoursRes.ok) {
+    fieldErrors.preferred_daily_hours = dailyHoursRes.error;
   }
 
   let committedProfile: ProfileResponse | null | undefined = _prevState.profile;
 
   if (Object.keys(fieldErrors).length > 0) {
-    const firstMessage = Object.values(fieldErrors)[0] ?? 'Please fix the highlighted fields.';
+    const firstMessage =
+      Object.values(fieldErrors)[0] ?? t('errors.fixHighlightedFields');
     return {
       error: firstMessage,
       code: 'VALIDATION_FAILED',
@@ -292,22 +387,20 @@ export async function saveProfileSetupAction(
 
     if (!session?.access_token) {
       return {
-        error: 'Authentication session is required. Please sign in again.',
+        error: t('onboarding.actions.authSessionRequired'),
         code: 'AUTH_REQUIRED',
         values,
         ...(committedProfile !== undefined ? { profile: committedProfile } : {}),
       };
     }
 
-    const learningBody: UpdateLearningSettingsBody = {};
-    if (timezone.length > 0) {
-      learningBody.timezone = timezone;
-    }
-    if (parsedHours !== undefined) {
-      learningBody.preferred_daily_hours = parsedHours;
-    }
-
-    if (Object.keys(learningBody).length > 0) {
+    if (timezoneRes.ok) {
+      const learningBody: { timezone: string; preferred_daily_hours?: number } = {
+        timezone: timezoneRes.value,
+        ...(dailyHoursRes?.ok
+          ? { preferred_daily_hours: dailyHoursRes.value }
+          : {}),
+      };
       committedProfile = await withSingleSessionRefresh(
         supabase,
         session,
@@ -316,13 +409,15 @@ export async function saveProfileSetupAction(
     }
 
     const profileBody: UpdateProfileBody = {
-      current_role,
-      experience_level: experience_level as ExperienceLevel,
+      current_role: currentRoleRes.ok ? currentRoleRes.value : current_role,
+      experience_level: (experienceRes.ok
+        ? experienceRes.value
+        : experience_level) as ExperienceLevel,
     };
 
     if (educationTouched) {
-      profileBody.education = education;
-      profileBody.education_level = education;
+      profileBody.education = educationRes.ok ? educationRes.value : education;
+      profileBody.education_level = profileBody.education;
     }
 
     if (existing_skills_none) {
@@ -338,11 +433,39 @@ export async function saveProfileSetupAction(
     );
     committedProfile = updatedProfile;
 
+    if (typeof supabase.auth.updateUser === 'function') {
+      const primaryEmail = isNonSyntheticEmail(session.user?.email)
+        ? normalizeEmail(session.user!.email!)
+        : '';
+      const primaryPhone = session.user?.phone
+        ? (normalizeBdPhone(session.user.phone) ?? session.user.phone.trim())
+        : '';
+
+      const { error: metaError } = await supabase.auth.updateUser({
+        data: {
+          full_name: fullNameRes.ok ? fullNameRes.value : full_name,
+          contact_email: email && email !== primaryEmail ? email : null,
+          contact_phone: phone && phone !== primaryPhone ? phone : null,
+        },
+      });
+      if (metaError) {
+        return {
+          error: t('onboarding.actions.partialSaveMetadataError'),
+          retryable: true,
+          profile: updatedProfile,
+          values,
+        };
+      }
+    }
+
     return {
       success: true,
-      message: 'প্রোফাইল সংরক্ষিত হয়েছে (Profile saved successfully).',
+      message: t('onboarding.actions.profileSavedSuccess'),
       profile: updatedProfile,
       values: {
+        full_name: fullNameRes.ok ? fullNameRes.value : full_name,
+        email,
+        phone,
         current_role: updatedProfile.current_role ?? current_role,
         education: updatedProfile.education ?? '',
         experience_level: updatedProfile.experience_level ?? experience_level,
@@ -361,7 +484,7 @@ export async function saveProfileSetupAction(
     }
     if (err instanceof NetworkError) {
       return {
-        error: 'Unable to reach the server. Please try again.',
+        error: t('onboarding.actions.unableToReachServer'),
         retryable: true,
         values,
         ...(committedProfile !== undefined ? { profile: committedProfile } : {}),
@@ -390,7 +513,7 @@ export async function saveProfileSetupAction(
       };
     }
     return {
-      error: 'An unexpected error occurred while saving your profile.',
+      error: t('onboarding.actions.unexpectedProfileSaveError'),
       retryable: true,
       values,
       ...(committedProfile !== undefined ? { profile: committedProfile } : {}),
@@ -406,6 +529,7 @@ export async function updateLearningSettingsAction(
   _prevState: LearningSettingsActionState,
   formData: FormData,
 ): Promise<LearningSettingsActionState> {
+  const { t } = await getServerTranslations();
   const timezoneEntry = formData.get('timezone');
   const hoursEntry = formData.get('preferred_daily_hours');
 
@@ -423,34 +547,24 @@ export async function updateLearningSettingsAction(
   const fieldErrors: Partial<Record<LearningSettingsFieldKey, string>> = {};
 
   if (!timezone) {
-    fieldErrors.timezone = 'Timezone is required.';
+    fieldErrors.timezone = t('onboarding.actions.timezoneRequired');
   } else if (!isValidIanaTimezone(timezone)) {
-    fieldErrors.timezone =
-      'Please enter a valid IANA timezone (e.g. Asia/Dhaka, UTC).';
+    fieldErrors.timezone = t('onboarding.actions.timezoneInvalid');
   }
 
   let parsedHours = NaN;
-  if (!preferred_daily_hours) {
-    fieldErrors.preferred_daily_hours =
-      'Preferred daily hours must be between 0.5 and 12 in 0.5-hour increments.';
+  const parsedValid = parseValidDailyHours(preferred_daily_hours);
+  if (parsedValid === null) {
+    fieldErrors.preferred_daily_hours = t(
+      'onboarding.actions.dailyHoursRangeError',
+    );
   } else {
-    const num = Number(preferred_daily_hours);
-    if (
-      !Number.isFinite(num) ||
-      num < 0.5 ||
-      num > 12 ||
-      !Number.isInteger(num * 2)
-    ) {
-      fieldErrors.preferred_daily_hours =
-        'Preferred daily hours must be between 0.5 and 12 in 0.5-hour increments.';
-    } else {
-      parsedHours = num;
-    }
+    parsedHours = parsedValid;
   }
 
   if (Object.keys(fieldErrors).length > 0) {
     const firstMessage =
-      Object.values(fieldErrors)[0] ?? 'Please fix the highlighted fields.';
+      Object.values(fieldErrors)[0] ?? t('errors.fixHighlightedFields');
     return {
       error: firstMessage,
       code: 'VALIDATION_FAILED',
@@ -467,7 +581,7 @@ export async function updateLearningSettingsAction(
 
     if (!session?.access_token) {
       return {
-        error: 'Authentication session is required. Please sign in again.',
+        error: t('onboarding.actions.authSessionRequired'),
         code: 'AUTH_REQUIRED',
         values,
       };
@@ -485,7 +599,7 @@ export async function updateLearningSettingsAction(
 
     if (!updatedProfile) {
       return {
-        error: 'Authentication session expired. Please sign in again.',
+        error: t('onboarding.actions.authSessionExpired'),
         code: 'AUTH_REQUIRED',
         redirectTo: '/login',
         values,
@@ -494,8 +608,7 @@ export async function updateLearningSettingsAction(
 
     return {
       success: true,
-      message:
-        'শেখার সেটিংস সংরক্ষিত হয়েছে (Learning settings saved successfully).',
+      message: t('onboarding.actions.learningSettingsSavedSuccess'),
       profile: updatedProfile,
       values: {
         timezone: updatedProfile.timezone ?? timezone,
@@ -512,7 +625,7 @@ export async function updateLearningSettingsAction(
     }
     if (err instanceof NetworkError) {
       return {
-        error: 'Unable to reach the server. Please try again.',
+        error: t('onboarding.actions.unableToReachServer'),
         retryable: true,
         values,
       };
@@ -542,7 +655,7 @@ export async function updateLearningSettingsAction(
       };
     }
     return {
-      error: 'An unexpected error occurred while saving your learning settings.',
+      error: t('onboarding.actions.unexpectedLearningSettingsError'),
       retryable: true,
       values,
     };

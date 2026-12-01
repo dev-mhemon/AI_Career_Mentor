@@ -1,5 +1,11 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
+import {
+  applyRememberPreference,
+  buildRememberMeCookie,
+  REMEMBER_ME_COOKIE,
+  resolveRememberCookieValue,
+} from "@/lib/supabase/remember";
 
 /**
  * Next.js 16 Proxy — lightweight edge interceptor.
@@ -15,10 +21,44 @@ import { createServerClient } from "@supabase/ssr";
  *  - Replace NestJS guards
  */
 
-const PROTECTED_ROUTES = ["/dashboard", "/onboarding", "/settings"];
+const PUBLIC_ROUTES = ["/privacy-policy"];
+
+function isPublicRoute(pathname: string): boolean {
+  return PUBLIC_ROUTES.some(
+    (route) => pathname === route || pathname.startsWith(`${route}/`),
+  );
+}
+
+const PROTECTED_ROUTES = [
+  "/dashboard",
+  "/today",
+  "/daily-plan",
+  "/progress",
+  "/roadmaps",
+  "/quiz",
+  "/profile",
+  "/career-profile",
+  "/career-goals",
+  "/mentor",
+  "/tech-updates",
+  "/onboarding",
+  "/settings",
+  "/admin",
+];
 
 export async function proxy(request: NextRequest) {
-  let supabaseResponse = NextResponse.next({ request });
+  const pathname = request.nextUrl.pathname;
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-pathname", pathname);
+  let supabaseResponse = NextResponse.next({
+    request: { headers: requestHeaders },
+  });
+
+  // Public static routes (e.g., Privacy Policy for OAuth review & crawlers)
+  // bypass Supabase session checks and never redirect unauthenticated visitors.
+  if (isPublicRoute(pathname)) {
+    return supabaseResponse;
+  }
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -30,13 +70,35 @@ export async function proxy(request: NextRequest) {
         },
         setAll(cookiesToSet) {
           // Forward set-cookie instructions into the request and response.
+          const rememberPref = resolveRememberCookieValue(
+            request.cookies.get(REMEMBER_ME_COOKIE)?.value,
+          );
           cookiesToSet.forEach(({ name, value }) =>
             request.cookies.set(name, value),
           );
-          supabaseResponse = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options),
+          const refreshedHeaders = new Headers(request.headers);
+          refreshedHeaders.set("x-pathname", pathname);
+          supabaseResponse = NextResponse.next({
+            request: { headers: refreshedHeaders },
+          });
+          cookiesToSet.forEach(({ name, value, options }) => {
+            supabaseResponse.cookies.set(
+              name,
+              value,
+              applyRememberPreference(value, options, rememberPref),
+            );
+          });
+          const rememberCookie = buildRememberMeCookie(
+            rememberPref,
+            cookiesToSet,
           );
+          if (rememberCookie) {
+            supabaseResponse.cookies.set(
+              rememberCookie.name,
+              rememberCookie.value,
+              rememberCookie.options,
+            );
+          }
         },
       },
     },
@@ -47,8 +109,6 @@ export async function proxy(request: NextRequest) {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-
-  const pathname = request.nextUrl.pathname;
 
   // Unauthenticated users trying to access protected routes → /login
   if (!user && PROTECTED_ROUTES.some((r) => pathname.startsWith(r))) {

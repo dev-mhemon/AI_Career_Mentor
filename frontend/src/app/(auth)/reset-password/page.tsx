@@ -13,13 +13,5 @@ export default async function ResetPasswordPage() {
     redirect("/dashboard");
   }
 
-  return (
-    <>
-      <h1 className="mb-2 text-2xl font-bold text-foreground">Set New Password</h1>
-      <p className="mb-6 text-sm text-foreground/60">
-        Enter the 6-digit verification code you received and choose a new password.
-      </p>
-      <ResetPasswordForm />
-    </>
-  );
+  return <ResetPasswordForm />;
 }

@@ -4,6 +4,7 @@ import type { Request } from 'express';
 import type { EntityManager } from 'typeorm';
 import { type INestApplication, HttpException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ThrottlerModule } from '@nestjs/throttler';
 import request from 'supertest';
 import { configureHttp, fail } from '../../common/http.js';
 import { AuthController } from '../controllers/auth.controller.js';
@@ -382,7 +383,7 @@ describe('AuthService session approval boundary', () => {
       ),
     ).toBe(false);
     expect(database.transaction).toHaveBeenCalledWith(
-      null,
+      userId,
       expect.any(Function),
       false,
       false,
@@ -580,27 +581,29 @@ describe('AuthService session approval boundary', () => {
         status: 403,
         response: { code: 'UNVERIFIED_ACCOUNT' },
       });
-      expect(query).toHaveBeenNthCalledWith(
-        1,
-        'SELECT id FROM public.users WHERE id = $1 FOR UPDATE',
-        [userId],
+      expect(database.transaction).toHaveBeenCalledWith(
+        userId,
+        expect.any(Function),
+        false,
+        false,
+        false,
       );
       expect(query).toHaveBeenNthCalledWith(
-        2,
+        1,
         'SELECT pg_advisory_xact_lock(hashtext($1::text))',
         [userId],
       );
       expect(query).toHaveBeenNthCalledWith(
-        3,
+        2,
         'SELECT EXISTS (SELECT 1 FROM auth.users WHERE id = $1::uuid) AS auth_user_exists',
         [userId],
       );
-      expect(query).toHaveBeenNthCalledWith(4, 'SET LOCAL ROLE service_role');
+      expect(query).toHaveBeenNthCalledWith(3, 'SET LOCAL ROLE service_role');
       expect(approvals.approve).not.toHaveBeenCalled();
     },
   );
 
-  it('locks public.users row before hashtext(userId) on bootstrap upsert to match user-ID transaction lock order', async () => {
+  it('passes userId to DatabaseService.transaction so public.users row lock precedes hashtext(userId) on bootstrap upsert', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
@@ -667,18 +670,17 @@ describe('AuthService session approval boundary', () => {
       'google',
     );
 
-    expect(txArgs[0]?.[0]).toBeNull();
-    const rowLockIdx = executedSql.findIndex((sql) =>
-      sql.includes('SELECT id FROM public.users WHERE id = $1 FOR UPDATE'),
-    );
+    expect(txArgs[0]?.[0]).toBe(userId);
+    expect(txArgs[0]?.[2]).toBe(false);
+    expect(txArgs[0]?.[3]).toBe(false);
+    expect(txArgs[0]?.[4]).toBe(false);
     const advisoryIdx = executedSql.findIndex((sql) =>
       sql.includes('pg_advisory_xact_lock(hashtext($1::text))'),
     );
     const upsertIdx = executedSql.findIndex((sql) =>
       sql.includes('INSERT INTO public.users'),
     );
-    expect(rowLockIdx).toBeGreaterThanOrEqual(0);
-    expect(advisoryIdx).toBeGreaterThan(rowLockIdx);
+    expect(advisoryIdx).toBeGreaterThanOrEqual(0);
     expect(upsertIdx).toBeGreaterThan(advisoryIdx);
   });
 
@@ -741,6 +743,7 @@ describe('AuthService session approval boundary', () => {
     );
 
     const abuse = {
+      enforceIpQuota: vi.fn().mockResolvedValue(undefined),
       reserveSend: vi.fn(),
       login: vi.fn(async (_contact, _ip, authenticate) => {
         const result = await authenticate();
@@ -767,6 +770,7 @@ describe('AuthService session approval boundary', () => {
 
     // Spin up full HTTP app with AuthController and real EmailRegistrationProvider
     const module = await Test.createTestingModule({
+      imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 10 }])],
       controllers: [AuthController],
       providers: [
         AuthService,
@@ -990,6 +994,122 @@ describe('AuthService session approval boundary', () => {
     expect(database.transaction).not.toHaveBeenCalled();
   });
 
+  it('returns 404 AUTH_USER_NOT_FOUND with email-specific message when email account does not exist on login', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        status: 400,
+        ok: false,
+        json: async () => ({
+          code: 'invalid_credentials',
+          error_description: 'Invalid login credentials',
+        }),
+      }),
+    );
+    const abuse = {
+      login: vi.fn(async (_contact, _ip, authenticate) => {
+        const result = await authenticate();
+        if (!result.success) {
+          fail(
+            401,
+            'INVALID_CREDENTIALS',
+            'Invalid credentials. Please try again.',
+          );
+        }
+        return result.value;
+      }),
+    } as unknown as AuthAbuseControl;
+    const database = {
+      query: vi.fn().mockResolvedValue([]),
+      transaction: vi.fn(),
+    } as unknown as DatabaseService;
+    const service = new AuthService(
+      database,
+      configuration(),
+      abuse,
+      {} as SessionApprovalService,
+    );
+    const request = {
+      socket: { remoteAddress: '127.0.0.1' },
+      ip: '127.0.0.1',
+      ips: [],
+      headers: {},
+      app: { get: vi.fn() },
+    } as unknown as Request;
+
+    await expect(
+      service.login(
+        { identifier: 'missing@example.invalid', password: 'WrongPassword1!' },
+        request,
+      ),
+    ).rejects.toMatchObject({
+      status: 404,
+      response: {
+        code: 'AUTH_USER_NOT_FOUND',
+        message: 'No account found with this email address.',
+      },
+    });
+    expect(database.transaction).not.toHaveBeenCalled();
+  });
+
+  it('returns 401 AUTH_INVALID_CREDENTIALS with generic message when email account exists and password is wrong', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        status: 400,
+        ok: false,
+        json: async () => ({
+          code: 'invalid_credentials',
+          error_description: 'Invalid login credentials',
+        }),
+      }),
+    );
+    const abuse = {
+      login: vi.fn(async (_contact, _ip, authenticate) => {
+        const result = await authenticate();
+        if (!result.success) {
+          fail(
+            401,
+            'INVALID_CREDENTIALS',
+            'Invalid credentials. Please try again.',
+          );
+        }
+        return result.value;
+      }),
+    } as unknown as AuthAbuseControl;
+    const database = {
+      query: vi.fn().mockResolvedValue([{ id: userId }]),
+      transaction: vi.fn(),
+    } as unknown as DatabaseService;
+    const service = new AuthService(
+      database,
+      configuration(),
+      abuse,
+      {} as SessionApprovalService,
+    );
+    const request = {
+      socket: { remoteAddress: '127.0.0.1' },
+      ip: '127.0.0.1',
+      ips: [],
+      headers: {},
+      app: { get: vi.fn() },
+    } as unknown as Request;
+
+    await expect(
+      service.login(
+        { identifier: 'person@example.invalid', password: 'WrongPassword1!' },
+        request,
+      ),
+    ).rejects.toMatchObject({
+      status: 401,
+      response: {
+        code: 'AUTH_INVALID_CREDENTIALS',
+        message: 'Invalid credentials. Please try again.',
+      },
+    });
+    expect(database.transaction).not.toHaveBeenCalled();
+  });
+
   it('allows suspended EP-A05 and approves exactly its returned session', async () => {
     const token = accessToken();
     vi.stubGlobal(
@@ -1080,6 +1200,93 @@ describe('AuthService session approval boundary', () => {
     );
   });
 
+  it('enforces login IP rate limit before querying database in login', async () => {
+    const enforceIpQuota = vi.fn().mockRejectedValueOnce(
+      new HttpException(
+        {
+          code: 'RATE_LIMITED',
+          message: 'Too many login attempts. Please wait and try again.',
+        },
+        429,
+      ),
+    );
+    const abuse = {
+      enforceIpQuota,
+      login: vi.fn(),
+    } as unknown as AuthAbuseControl;
+    const database = {
+      query: vi.fn(),
+    } as unknown as DatabaseService;
+    const service = new AuthService(
+      database,
+      configuration(),
+      abuse,
+      {} as SessionApprovalService,
+    );
+    const request = {
+      socket: { remoteAddress: '127.0.0.1' },
+      ip: '127.0.0.1',
+      ips: [],
+      headers: {},
+      app: { get: vi.fn() },
+    } as unknown as Request;
+
+    await expect(
+      service.login(
+        { identifier: 'unknown@example.com', password: 'valid-password' },
+        request,
+      ),
+    ).rejects.toMatchObject({ status: 429 });
+
+    expect(enforceIpQuota).toHaveBeenCalledWith('login', '127.0.0.1');
+    expect(database.query).not.toHaveBeenCalled();
+    expect(abuse.login).not.toHaveBeenCalled();
+  });
+
+  it('queries auth.users without invalid user_status deleted enum comparison and returns 404 for unknown account', async () => {
+    const abuse = {
+      enforceIpQuota: vi.fn().mockResolvedValue(undefined),
+      login: vi.fn(),
+    } as unknown as AuthAbuseControl;
+    const executedSql: string[] = [];
+    const database = {
+      query: vi.fn(async (sql: string) => {
+        executedSql.push(sql);
+        return [];
+      }),
+    } as unknown as DatabaseService;
+    const service = new AuthService(
+      database,
+      configuration(),
+      abuse,
+      {} as SessionApprovalService,
+    );
+    const request = {
+      socket: { remoteAddress: '127.0.0.1' },
+      ip: '127.0.0.1',
+      ips: [],
+      headers: {},
+      app: { get: vi.fn() },
+    } as unknown as Request;
+
+    await expect(
+      service.login(
+        { identifier: 'unknown@example.com', password: 'valid-password' },
+        request,
+      ),
+    ).rejects.toMatchObject({
+      status: 404,
+      response: {
+        code: 'AUTH_USER_NOT_FOUND',
+        message: 'No account found with this email address.',
+      },
+    });
+
+    expect(executedSql.length).toBe(1);
+    expect(executedSql[0]).not.toContain("status = 'deleted'");
+    expect(abuse.login).not.toHaveBeenCalled();
+  });
+
   it('invokes main bootstrap transaction with least-privilege service_role', async () => {
     vi.stubGlobal(
       'fetch',
@@ -1139,7 +1346,7 @@ describe('AuthService session approval boundary', () => {
     );
 
     expect(database.transaction).toHaveBeenCalledWith(
-      null,
+      userId,
       expect.any(Function),
       false,
       false,
@@ -3666,7 +3873,7 @@ describe('AuthService session approval boundary', () => {
       });
     });
 
-    it('preserves anti-enumeration: returns 202 when user does not exist without sending challenge', async () => {
+    it('returns 404 AUTH_USER_NOT_FOUND when user does not exist without sending challenge', async () => {
       const mockAbuse = {
         isReady: vi.fn().mockReturnValue(true),
         reserveSend: vi.fn().mockResolvedValue({ retryAfterSeconds: 60 }),
@@ -3689,17 +3896,73 @@ describe('AuthService session approval boundary', () => {
         mockEmailProvider,
       );
 
-      const response = await service.forgotPassword(
-        { identifier: 'unknown@example.com' },
-        { ip: '127.0.0.1', socket: { remoteAddress: '127.0.0.1' } } as Request,
-      );
-
-      expect(response).toEqual({
-        message: 'If the account exists, a code was sent.',
+      await expect(
+        service.forgotPassword({ identifier: 'unknown@example.com' }, {
+          ip: '127.0.0.1',
+          socket: { remoteAddress: '127.0.0.1' },
+        } as Request),
+      ).rejects.toMatchObject({
+        status: 404,
+        response: {
+          code: 'AUTH_USER_NOT_FOUND',
+          message: 'No account found with this email address.',
+        },
       });
+
+      expect(mockAbuse.reserveSend).toHaveBeenCalledWith(
+        { channel: 'email', identifier: 'unknown@example.com' },
+        '127.0.0.1',
+        { ipOnly: true, purpose: 'reset_password' },
+      );
       expect(
         mockEmailProvider.sendPasswordResetChallenge,
       ).not.toHaveBeenCalled();
+    });
+
+    it('enforces forgotPassword IP quota before querying the database', async () => {
+      const mockAbuse = {
+        isReady: vi.fn().mockReturnValue(true),
+        enforceIpQuota: vi.fn().mockRejectedValueOnce(
+          new HttpException(
+            {
+              code: 'OTP_LIMIT_EXCEEDED',
+              message: 'Verification send limit reached',
+            },
+            429,
+          ),
+        ),
+        reserveSend: vi.fn(),
+      } as unknown as AuthAbuseControl;
+      const mockEmailProvider = {
+        ready: vi.fn(),
+        sendPasswordResetChallenge: vi.fn(),
+      } as unknown as EmailRegistrationProvider;
+      const database = {
+        query: vi.fn(),
+      } as unknown as DatabaseService;
+
+      const service = new AuthService(
+        database,
+        configuration(),
+        mockAbuse,
+        {} as never,
+        {} as OtpSecretStore,
+        mockEmailProvider,
+      );
+
+      await expect(
+        service.forgotPassword({ identifier: 'unknown@example.com' }, {
+          ip: '127.0.0.1',
+          socket: { remoteAddress: '127.0.0.1' },
+        } as Request),
+      ).rejects.toMatchObject({ status: 429 });
+
+      expect(mockAbuse.enforceIpQuota).toHaveBeenCalledWith(
+        'forgot-password',
+        '127.0.0.1',
+      );
+      expect(database.query).not.toHaveBeenCalled();
+      expect(mockAbuse.reserveSend).not.toHaveBeenCalled();
     });
 
     it('dispatches challenge and returns uniform 202 for active, verified email user', async () => {
@@ -3936,21 +4199,26 @@ describe('AuthService session approval boundary', () => {
         userId,
         expect.any(Function),
         true,
+        false,
+        false,
       );
     });
 
     it('updates password in GoTrue, revokes ALL sessions, and returns 200 on valid code', async () => {
-      const mockDbRunner = { query: vi.fn().mockResolvedValue([]) };
+      const primaryUserRow = {
+        id: userId,
+        email: 'user@example.com',
+        status: 'active',
+        verified_contact: true,
+        verified_at: '2026-01-01T00:00:00Z',
+      };
+      const mockDbRunner = {
+        query: vi.fn(async (sql: string) =>
+          sql.includes('FROM public.users') ? [primaryUserRow] : [],
+        ),
+      };
       const database = {
-        query: vi.fn().mockResolvedValue([
-          {
-            id: userId,
-            email: 'user@example.com',
-            status: 'active',
-            verified_contact: true,
-            verified_at: '2026-01-01T00:00:00Z',
-          },
-        ]),
+        query: vi.fn().mockResolvedValue([primaryUserRow]),
         transaction: vi.fn(async (targetUserId, operation, active) => {
           if (targetUserId !== null) {
             expect(targetUserId).toBe(userId);
@@ -3994,11 +4262,13 @@ describe('AuthService session approval boundary', () => {
         password_reset: true,
       });
 
-      // Verify transaction called with user lock
+      // Verify transaction called with user lock and useServiceRole=false (so auth.users subqueries succeed)
       expect(database.transaction).toHaveBeenCalledWith(
         userId,
         expect.any(Function),
         true,
+        false,
+        false,
       );
 
       // Verify GoTrue Admin API called with new password
@@ -4034,17 +4304,20 @@ describe('AuthService session approval boundary', () => {
     });
 
     it('logs error and still completes GoTrue session revocation when post-commit OTP consumption fails', async () => {
-      const mockDbRunner = { query: vi.fn().mockResolvedValue([]) };
+      const primaryUserRow = {
+        id: userId,
+        email: 'user@example.com',
+        status: 'active',
+        verified_contact: true,
+        verified_at: '2026-01-01T00:00:00Z',
+      };
+      const mockDbRunner = {
+        query: vi.fn(async (sql: string) =>
+          sql.includes('FROM public.users') ? [primaryUserRow] : [],
+        ),
+      };
       const database = {
-        query: vi.fn().mockResolvedValue([
-          {
-            id: userId,
-            email: 'user@example.com',
-            status: 'active',
-            verified_contact: true,
-            verified_at: '2026-01-01T00:00:00Z',
-          },
-        ]),
+        query: vi.fn().mockResolvedValue([primaryUserRow]),
         transaction: vi.fn(async (_targetUserId, operation) => {
           return operation(mockDbRunner as never);
         }),
@@ -4097,13 +4370,24 @@ describe('AuthService session approval boundary', () => {
       let transactionCommitted = false;
       let otpConsumed = false;
       let orderingViolated = false;
+      const primaryUserRow = {
+        id: userId,
+        email: 'user@example.com',
+        status: 'active',
+        verified_contact: true,
+        verified_at: '2026-01-01T00:00:00Z',
+      };
       const mockDbRunner = {
         query: vi.fn(async (sql: string) => {
           if (
             sql.startsWith('SET LOCAL statement_timeout') ||
-            sql.startsWith('SET LOCAL lock_timeout')
+            sql.startsWith('SET LOCAL lock_timeout') ||
+            sql.includes('pg_advisory_xact_lock')
           ) {
             return [];
+          }
+          if (!transactionCommitted && sql.includes('FROM public.users')) {
+            return [primaryUserRow];
           }
           if (!transactionCommitted || !otpConsumed) {
             orderingViolated = true;
@@ -4112,15 +4396,7 @@ describe('AuthService session approval boundary', () => {
         }),
       };
       const database = {
-        query: vi.fn().mockResolvedValueOnce([
-          {
-            id: userId,
-            email: 'user@example.com',
-            status: 'active',
-            verified_contact: true,
-            verified_at: '2026-01-01T00:00:00Z',
-          },
-        ]),
+        query: vi.fn().mockResolvedValueOnce([primaryUserRow]),
         transaction: vi.fn(async (targetUserId, operation) => {
           const res = await operation(mockDbRunner as never);
           if (targetUserId !== null) {
@@ -4185,18 +4461,21 @@ describe('AuthService session approval boundary', () => {
       );
     });
 
-    it('retries compensating local session revocation if transaction fails on commit after GoTrue password update', async () => {
-      const mockDbRunner = { query: vi.fn() };
+    it('does not call GoTrue password update if the pre-GoTrue DB transaction fails on commit, and never calls GoTrue while a DB transaction is open', async () => {
+      const primaryUserRow = {
+        id: userId,
+        email: 'user@example.com',
+        status: 'active',
+        verified_contact: true,
+        verified_at: '2026-01-01T00:00:00Z',
+      };
+      const mockDbRunner = {
+        query: vi.fn(async (sql: string) =>
+          sql.includes('FROM public.users') ? [primaryUserRow] : [],
+        ),
+      };
       const database = {
-        query: vi.fn().mockResolvedValueOnce([
-          {
-            id: userId,
-            email: 'user@example.com',
-            status: 'active',
-            verified_contact: true,
-            verified_at: '2026-01-01T00:00:00Z',
-          },
-        ]),
+        query: vi.fn().mockResolvedValueOnce([primaryUserRow]),
         transaction: vi.fn(async (_targetUserId, operation) => {
           await operation(mockDbRunner as never);
           throw new Error('Transaction commit failed');
@@ -4210,21 +4489,15 @@ describe('AuthService session approval boundary', () => {
       } as unknown as OtpSecretStore;
 
       const mockApprovals = {
-        revokeAllUserSessions: vi
-          .fn()
-          .mockResolvedValueOnce(1)
-          .mockRejectedValueOnce(new Error('Transient DB error'))
-          .mockResolvedValueOnce(1),
+        revokeAllUserSessions: vi.fn().mockResolvedValueOnce(1),
       } as unknown as SessionApprovalService;
 
-      vi.stubGlobal(
-        'fetch',
-        vi.fn().mockResolvedValue({
-          ok: true,
-          status: 200,
-          json: async () => ({ id: userId }),
-        }),
-      );
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: userId }),
+      });
+      vi.stubGlobal('fetch', fetchSpy);
 
       const service = new AuthService(
         database,
@@ -4238,21 +4511,9 @@ describe('AuthService session approval boundary', () => {
         'Transaction commit failed',
       );
 
-      // 1st call inside transaction with mockDbRunner; 2nd and 3rd calls are compensating retries outside transaction
-      expect(mockApprovals.revokeAllUserSessions).toHaveBeenCalledTimes(3);
-      expect(mockApprovals.revokeAllUserSessions).toHaveBeenNthCalledWith(
-        1,
-        userId,
-        mockDbRunner,
-      );
-      expect(mockApprovals.revokeAllUserSessions).toHaveBeenNthCalledWith(
-        2,
-        userId,
-      );
-      expect(mockApprovals.revokeAllUserSessions).toHaveBeenNthCalledWith(
-        3,
-        userId,
-      );
+      // GoTrue PUT and session revocation are never invoked if the preflight DB transaction failed
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(mockApprovals.revokeAllUserSessions).not.toHaveBeenCalled();
     });
 
     it('cancels blocked cleanup query via transaction-scoped SET LOCAL statement_timeout (57014), awaits rollback/release, and fails with non-retryable 504 PROVIDER_TIMEOUT', async () => {
@@ -4261,13 +4522,24 @@ describe('AuthService session approval boundary', () => {
       let orderingViolated = false;
       let rollbackAwaitedCount = 0;
       let releaseAwaitedCount = 0;
+      const primaryUserRow = {
+        id: userId,
+        email: 'user@example.com',
+        status: 'active',
+        verified_contact: true,
+        verified_at: '2026-01-01T00:00:00Z',
+      };
       const mockDbRunner = {
         query: vi.fn(async (sql: string) => {
           if (
             sql.startsWith('SET LOCAL statement_timeout') ||
-            sql.startsWith('SET LOCAL lock_timeout')
+            sql.startsWith('SET LOCAL lock_timeout') ||
+            sql.includes('pg_advisory_xact_lock')
           ) {
             return [];
+          }
+          if (!transactionCommitted && sql.includes('FROM public.users')) {
+            return [primaryUserRow];
           }
           if (!transactionCommitted || !otpConsumed) {
             orderingViolated = true;
@@ -4287,20 +4559,14 @@ describe('AuthService session approval boundary', () => {
           releaseAwaitedCount++;
         }),
       };
+      let txIndex = 0;
       const database = {
-        query: vi.fn().mockResolvedValueOnce([
-          {
-            id: userId,
-            email: 'user@example.com',
-            status: 'active',
-            verified_contact: true,
-            verified_at: '2026-01-01T00:00:00Z',
-          },
-        ]),
-        transaction: vi.fn(async (targetUserId, operation) => {
+        query: vi.fn().mockResolvedValueOnce([primaryUserRow]),
+        transaction: vi.fn(async (_targetUserId, operation) => {
+          txIndex += 1;
           try {
             const res = await operation(mockDbRunner as never);
-            if (targetUserId !== null) {
+            if (txIndex <= 2) {
               transactionCommitted = true;
             }
             return res;
@@ -4356,9 +4622,9 @@ describe('AuthService session approval boundary', () => {
       expect(transactionCommitted).toBe(true);
       expect(otpConsumed).toBe(true);
       expect(rollbackAwaitedCount).toBe(3);
-      expect(releaseAwaitedCount).toBe(4);
+      expect(releaseAwaitedCount).toBe(5);
       expect(mockDbRunner.rollbackTransaction).toHaveBeenCalledTimes(3);
-      expect(mockDbRunner.release).toHaveBeenCalledTimes(4);
+      expect(mockDbRunner.release).toHaveBeenCalledTimes(5);
       expect(mockDbRunner.query).toHaveBeenCalledWith(
         'SET LOCAL statement_timeout = 25',
       );
@@ -4369,17 +4635,20 @@ describe('AuthService session approval boundary', () => {
     });
 
     it('rolls back database transaction and fails if GoTrue update fails', async () => {
-      const mockDbRunner = { query: vi.fn() };
+      const primaryUserRow = {
+        id: userId,
+        email: 'user@example.com',
+        status: 'active',
+        verified_contact: true,
+        verified_at: '2026-01-01T00:00:00Z',
+      };
+      const mockDbRunner = {
+        query: vi.fn(async (sql: string) =>
+          sql.includes('FROM public.users') ? [primaryUserRow] : [],
+        ),
+      };
       const database = {
-        query: vi.fn().mockResolvedValue([
-          {
-            id: userId,
-            email: 'user@example.com',
-            status: 'active',
-            verified_contact: true,
-            verified_at: '2026-01-01T00:00:00Z',
-          },
-        ]),
+        query: vi.fn().mockResolvedValue([primaryUserRow]),
         transaction: vi.fn(async (_targetUserId, operation) => {
           return operation(mockDbRunner as never);
         }),
@@ -5322,7 +5591,7 @@ describe('AuthService session approval boundary', () => {
       });
     });
 
-    it('forgotPassword returns uniform message for unknown phone contact without dispatching challenge', async () => {
+    it('forgotPassword throws 404 AUTH_USER_NOT_FOUND for unknown phone contact without dispatching challenge', async () => {
       const smsProvider = {
         ready: vi.fn(),
         sendPasswordResetChallenge: vi.fn(),
@@ -5347,15 +5616,20 @@ describe('AuthService session approval boundary', () => {
         smsProvider,
       );
 
-      const result = await service.forgotPassword({
-        identifier: '+8801712345678',
+      await expect(
+        service.forgotPassword({
+          identifier: '+8801712345678',
+        }),
+      ).rejects.toMatchObject({
+        status: 404,
+        response: {
+          code: 'AUTH_USER_NOT_FOUND',
+          message: 'No account found with this phone number.',
+        },
       });
 
       expect(smsProvider.ready).toHaveBeenCalled();
       expect(smsProvider.sendPasswordResetChallenge).not.toHaveBeenCalled();
-      expect(result).toEqual({
-        message: 'If the account exists, a code was sent.',
-      });
     });
 
     it('forgotPassword returns uniform message even if phone challenge background dispatch rejects', async () => {
@@ -5691,21 +5965,6 @@ describe('AuthService session approval boundary', () => {
       expect(launchEnv.AUTH_REDIS_URL).toBe('redis://127.0.0.1:56379');
       expect(launchEnv.MAILPIT_URL).toBe('http://127.0.0.1:56324');
       expect(launchEnv.MENTOR_LOCAL_DIR).toBe('/test/local');
-
-      const disabledTextBeeEnv = buildBackendLaunchEnv(
-        {
-          MAILPIT_URL: 'http://127.0.0.1:56324',
-          TEXTBEE_API_KEY: '',
-          TEXTBEE_DEVICE_ID: '',
-          SMS_PROVIDER: '',
-        },
-        '# TEXTBEE_API_KEY=disabled\nSMS_PROVIDER=mailpit\n',
-        {},
-        '/test/local',
-      );
-      expect(disabledTextBeeEnv.TEXTBEE_API_KEY).toBeUndefined();
-      expect(disabledTextBeeEnv.TEXTBEE_DEVICE_ID).toBeUndefined();
-      expect(disabledTextBeeEnv.SMS_PROVIDER).toBe('mailpit');
     });
 
     it('validates local.mjs resolveOAuthProviders and injectOAuthIntoConfigToml for Google and Facebook', () => {
@@ -6102,7 +6361,7 @@ describe('AuthService session approval boundary', () => {
       return { database, query, executedSql };
     };
 
-    it('returns 401 INVALID_CREDENTIALS when phone user does not exist', async () => {
+    it('returns 404 AUTH_USER_NOT_FOUND with phone-specific message when phone user does not exist', async () => {
       vi.stubGlobal(
         'fetch',
         vi.fn().mockResolvedValue({
@@ -6115,9 +6374,12 @@ describe('AuthService session approval boundary', () => {
           }),
         }),
       );
+      const query = vi.fn().mockResolvedValue([]);
       const database = {
-        query: vi.fn().mockResolvedValue([]),
-        transaction: vi.fn(),
+        query,
+        transaction: vi.fn((_id, operation) =>
+          operation({ query } as unknown as EntityManager),
+        ),
       } as unknown as DatabaseService;
       const service = new AuthService(
         database,
@@ -6132,13 +6394,19 @@ describe('AuthService session approval boundary', () => {
           mkReq(),
         ),
       ).rejects.toMatchObject({
-        status: 401,
-        response: { code: 'INVALID_CREDENTIALS' },
+        status: 404,
+        response: {
+          code: 'AUTH_USER_NOT_FOUND',
+          message: 'No account found with this phone number.',
+        },
       });
-      expect(database.transaction).not.toHaveBeenCalled();
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('JOIN public.users pu ON pu.id = u.id'),
+        ['+8801712345678'],
+      );
     });
 
-    it('returns 401 INVALID_CREDENTIALS when password does not match or hash is non-bcrypt', async () => {
+    it('returns 401 AUTH_INVALID_CREDENTIALS when password does not match or hash is non-bcrypt', async () => {
       vi.stubGlobal(
         'fetch',
         vi.fn().mockResolvedValue({
@@ -6174,7 +6442,10 @@ describe('AuthService session approval boundary', () => {
         ),
       ).rejects.toMatchObject({
         status: 401,
-        response: { code: 'INVALID_CREDENTIALS' },
+        response: {
+          code: 'AUTH_INVALID_CREDENTIALS',
+          message: 'Invalid credentials. Please try again.',
+        },
       });
       expect(
         executedSql.some((q) =>
@@ -6749,6 +7020,3039 @@ describe('AuthService session approval boundary', () => {
           ),
         ),
       ).toBe(false);
+    });
+  });
+
+  describe('OAuth Forgot/Reset Password parity & pre-hijack safety', () => {
+    const synthEmail = `phone-${userId}@synthetic.mentor`;
+    it.each(['google', 'facebook'] as const)(
+      'allows %s OAuth-created account without email provider row to request forgotPassword and resetPassword, then sign in with password',
+      async (oauthProvider) => {
+        const oauthEmail = `${oauthProvider}-user@example.com`;
+        const queryCalls: Array<{ sql: string; params?: unknown[] }> = [];
+        let emailProviderInserted = false;
+        const database = {
+          query: vi.fn(async (sql: string, params?: unknown[]) => {
+            queryCalls.push({ sql, params });
+            if (
+              sql.includes('FROM public.users u') &&
+              sql.includes("p.provider IN ('email', 'google', 'facebook')")
+            ) {
+              return [
+                {
+                  id: userId,
+                  email: oauthEmail,
+                  status: 'active',
+                  verified_contact: true,
+                  provider_subject: `${oauthProvider}-sub-1`,
+                  verified_at: '2026-01-01T00:00:00Z',
+                  has_verified_email_provider: emailProviderInserted,
+                },
+              ];
+            }
+            if (sql.includes('FROM auth.users u')) {
+              return [{ id: userId }];
+            }
+            return [];
+          }),
+          transaction: vi.fn(async (_targetUserId, operation) =>
+            operation({
+              query: vi.fn(async (sql: string, params?: unknown[]) => {
+                queryCalls.push({ sql, params });
+                if (
+                  sql.includes('FROM public.users u') &&
+                  sql.includes("p.provider IN ('email', 'google', 'facebook')")
+                ) {
+                  return [
+                    {
+                      id: userId,
+                      email: oauthEmail,
+                      status: 'active',
+                      verified_contact: true,
+                      provider_subject: `${oauthProvider}-sub-1`,
+                      verified_at: '2026-01-01T00:00:00Z',
+                      has_verified_email_provider: emailProviderInserted,
+                    },
+                  ];
+                }
+                if (
+                  sql.includes('FROM public.users') &&
+                  sql.includes('FOR UPDATE')
+                ) {
+                  return [{ status: 'active', suspended_at: null }];
+                }
+                if (sql.includes('INSERT INTO public.user_auth_providers')) {
+                  emailProviderInserted = true;
+                }
+                if (sql.includes('SELECT u.verified_contact,p.verified_at')) {
+                  return emailProviderInserted
+                    ? [
+                        {
+                          verified_contact: true,
+                          verified_at: '2026-01-02T00:00:00Z',
+                          contact_value: oauthEmail,
+                        },
+                      ]
+                    : [
+                        {
+                          verified_contact: true,
+                          verified_at: null,
+                          contact_value: null,
+                        },
+                      ];
+                }
+                if (sql.includes('SELECT u.id,u.email')) {
+                  return [
+                    {
+                      id: userId,
+                      email: oauthEmail,
+                      phone: null,
+                      status: 'active',
+                      verified_contact: true,
+                      role: 'USER',
+                      linked_providers: ['email', oauthProvider],
+                    },
+                  ];
+                }
+                if (sql.includes('SELECT p.*,pr.learning_preference'))
+                  return [];
+                if (sql.includes('effective_feature_access')) {
+                  return [{ enabled: true }];
+                }
+                return [];
+              }),
+            } as unknown as EntityManager),
+          ),
+        } as unknown as DatabaseService;
+
+        const mockEmailProvider = {
+          ready: vi.fn(),
+          sendPasswordResetChallenge: vi
+            .fn()
+            .mockResolvedValue({ expiresInSeconds: 600 }),
+        } as unknown as EmailRegistrationProvider;
+        const mockOtpStore = {
+          verifyAndConsumeOtp: vi.fn(
+            async (_uid, _email, _code, onValid, purpose) => {
+              expect(purpose).toBe('reset_password');
+              if (onValid) await onValid();
+            },
+          ),
+        } as unknown as OtpSecretStore;
+        const mockApprovals = {
+          approve: vi.fn().mockResolvedValue(undefined),
+          revokeAllUserSessions: vi.fn().mockResolvedValue(1),
+        } as unknown as SessionApprovalService;
+
+        const fetchSpy = vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: userId }),
+        });
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const mockLoginAbuse = {
+          isReady: vi.fn().mockReturnValue(true),
+          enforceIpQuota: vi.fn().mockResolvedValue(undefined),
+          reserveSend: vi.fn().mockResolvedValue({ retryAfterSeconds: 60 }),
+          login: vi.fn(async (_c, _ip, auth) => {
+            const res = await auth();
+            if (!res.success) throw new Error('unexpected invalid');
+            return res.value;
+          }),
+        } as unknown as AuthAbuseControl;
+
+        const service = new AuthService(
+          database,
+          configuration(),
+          mockLoginAbuse,
+          mockApprovals,
+          mockOtpStore,
+          mockEmailProvider,
+        );
+
+        const forgotRes = await service.forgotPassword({
+          identifier: oauthEmail,
+        });
+        expect(forgotRes).toEqual({
+          message: 'If the account exists, a code was sent.',
+        });
+        expect(
+          mockEmailProvider.sendPasswordResetChallenge,
+        ).toHaveBeenCalledWith(oauthEmail, userId);
+
+        const resetRes = await service.resetPassword({
+          identifier: oauthEmail,
+          code: '123456',
+          new_password: 'NewOAuthPassword1!',
+          confirm_new_password: 'NewOAuthPassword1!',
+        });
+        expect(resetRes).toEqual({ password_reset: true });
+        expect(emailProviderInserted).toBe(true);
+        expect(
+          queryCalls.some(
+            (q) =>
+              q.sql.includes('INSERT INTO public.user_auth_providers') &&
+              q.sql.includes("'email'") &&
+              q.params?.[0] === userId &&
+              q.params?.[1] === oauthEmail,
+          ),
+        ).toBe(true);
+        expect(fetchSpy).toHaveBeenCalledWith(
+          `http://supabase.invalid/auth/v1/admin/users/${userId}`,
+          expect.objectContaining({
+            method: 'PUT',
+            body: JSON.stringify({ password: 'NewOAuthPassword1!' }),
+          }),
+        );
+
+        const loginToken = accessToken([{ method: 'password' }], {
+          email: oauthEmail,
+        });
+        fetchSpy
+          .mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              access_token: loginToken,
+              refresh_token: 'new-refresh',
+              expires_in: 3600,
+              token_type: 'bearer',
+            }),
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            json: async () => ({ id: userId, email: oauthEmail }),
+          });
+        const loginRes = await service.login(
+          { identifier: oauthEmail, password: 'NewOAuthPassword1!' },
+          {
+            socket: { remoteAddress: '127.0.0.1' },
+            ip: '127.0.0.1',
+            ips: [],
+            headers: {},
+            app: { get: vi.fn() },
+          } as unknown as Request,
+        );
+        expect(loginRes.user.linked_providers).toEqual([
+          'email',
+          oauthProvider,
+        ]);
+        expect(mockApprovals.approve).toHaveBeenCalledWith(
+          expect.anything(),
+          userId,
+          sessionId,
+          'password_login',
+        );
+      },
+    );
+
+    it.each(['google', 'facebook'] as const)(
+      'recovers unbootstrapped %s OAuth auth.users (>15m old, no public.users row) on forgotPassword and resetPassword for both email and phone',
+      async (oauthProvider) => {
+        const userId = `99999999-9999-4999-8999-999999999${oauthProvider === 'google' ? '101' : '102'}`;
+        const oauthEmail = `${oauthProvider}-unbootstrapped@example.com`;
+        const oauthPhone = '+8801712345678';
+        const staleTime = new Date(
+          Date.now() - 2 * 60 * 60 * 1000,
+        ).toISOString();
+
+        for (const channel of ['email', 'phone'] as const) {
+          const queryCalls: Array<{ sql: string; params?: unknown[] }> = [];
+          const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+          const fetchSpy = vi.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({}),
+          });
+          vi.stubGlobal('fetch', fetchSpy);
+
+          const authFallbackRow = {
+            id: userId,
+            email: oauthEmail,
+            phone: oauthPhone,
+            email_confirmed_at: staleTime,
+            phone_confirmed_at: staleTime,
+            app_status: null,
+            oauth_provider: oauthProvider,
+            oauth_subject: `${oauthProvider}-sub`,
+          };
+          const runner = {
+            query: vi.fn(async (sql: string, params?: unknown[]) => {
+              txQueries.push({ sql, params });
+              if (sql.includes('FROM auth.users u')) {
+                return [authFallbackRow];
+              }
+              if (
+                sql.includes('FROM public.users') &&
+                sql.includes('FOR UPDATE')
+              ) {
+                return [{ status: 'active', suspended_at: null }];
+              }
+              return [];
+            }),
+          };
+
+          const mockDb = {
+            query: vi.fn(async (sql: string, params?: unknown[]) => {
+              queryCalls.push({ sql, params });
+              if (sql.includes('FROM public.users u')) {
+                return [];
+              }
+              if (sql.includes('FROM auth.users u')) {
+                return [authFallbackRow];
+              }
+              return [];
+            }),
+            transaction: vi.fn(async (_sub: unknown, fn: any) => fn(runner)),
+          } as unknown as DatabaseService;
+
+          const mockConfig = {
+            get: vi.fn((key: string) => {
+              if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'service-role';
+              if (key === 'AUTH_PASSWORD_MIN_LENGTH') return 8;
+              return undefined;
+            }),
+            getOrThrow: vi.fn((key: string) => {
+              if (key === 'SUPABASE_URL') return 'http://supabase.invalid';
+              if (key === 'SUPABASE_ANON_KEY') return 'anon-key';
+              return '';
+            }),
+          } as unknown as ConfigService;
+
+          const mockAbuse = {
+            isReady: vi.fn().mockReturnValue(true),
+            enforceIpQuota: vi.fn().mockResolvedValue(undefined),
+            reserveSend: vi.fn().mockResolvedValue(undefined),
+            recordFailure: vi.fn().mockResolvedValue(undefined),
+            resetFailures: vi.fn().mockResolvedValue(undefined),
+          } as unknown as AuthAbuseControl;
+
+          const mockApprovals = {
+            approve: vi.fn().mockResolvedValue(undefined),
+            revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+          } as unknown as SessionApprovalService;
+
+          const mockOtpStore = {
+            verifyAndConsumeOtp: vi.fn(
+              async (
+                _uid: string,
+                _id: string,
+                _code: string,
+                onSuccess: () => Promise<void>,
+              ) => onSuccess(),
+            ),
+          } as unknown as OtpSecretStore;
+
+          const mockEmailProvider = {
+            ready: vi.fn(),
+            sendPasswordResetChallenge: vi.fn().mockResolvedValue({
+              expiresInSeconds: 600,
+            }),
+          } as unknown as EmailRegistrationProvider;
+
+          const mockSmsProvider = {
+            ready: vi.fn(),
+            sendPasswordResetChallenge: vi.fn().mockResolvedValue({
+              expiresInSeconds: 600,
+            }),
+          } as unknown as TextBeeSmsProvider;
+
+          const service = new AuthService(
+            mockDb,
+            mockConfig,
+            mockAbuse,
+            mockApprovals,
+            mockOtpStore,
+            mockEmailProvider,
+            mockSmsProvider,
+          );
+
+          const identifier = channel === 'email' ? oauthEmail : '01712345678';
+          const canonicalIdentifier =
+            channel === 'email' ? oauthEmail : oauthPhone;
+
+          const forgotRes = await service.forgotPassword({ identifier });
+          expect(forgotRes).toEqual({
+            message: 'If the account exists, a code was sent.',
+          });
+          if (channel === 'email') {
+            expect(
+              mockEmailProvider.sendPasswordResetChallenge,
+            ).toHaveBeenCalledWith(canonicalIdentifier, userId);
+          } else {
+            expect(
+              mockSmsProvider.sendPasswordResetChallenge,
+            ).toHaveBeenCalledWith(canonicalIdentifier, userId);
+          }
+          expect(txQueries).toHaveLength(0);
+          expect(
+            queryCalls.some(
+              (q) =>
+                q.sql.includes('FROM auth.users u') &&
+                q.sql.includes("pu.status::text = 'deleted'"),
+            ),
+          ).toBe(true);
+
+          txQueries.length = 0;
+          const resetRes = await service.resetPassword({
+            identifier,
+            code: '123456',
+            new_password: 'NewOAuthPassword1!',
+            confirm_new_password: 'NewOAuthPassword1!',
+          });
+          expect(resetRes).toEqual({ password_reset: true });
+          expect(
+            txQueries.some((q) => q.sql.includes('INSERT INTO public.users')),
+          ).toBe(true);
+          expect(
+            txQueries.some(
+              (q) =>
+                q.sql.includes('INSERT INTO public.user_auth_providers') &&
+                q.sql.includes('$5::timestamptz') &&
+                q.params?.[1] === oauthProvider &&
+                q.params?.[4] === staleTime,
+            ),
+          ).toBe(true);
+          expect(
+            txQueries.some(
+              (q) =>
+                q.sql.includes('INSERT INTO public.user_auth_providers') &&
+                q.sql.includes(`'${channel}'`) &&
+                q.params?.[0] === userId &&
+                q.params?.[1] === canonicalIdentifier,
+            ),
+          ).toBe(true);
+          expect(fetchSpy).toHaveBeenCalledWith(
+            `http://supabase.invalid/auth/v1/admin/users/${userId}`,
+            expect.objectContaining({
+              method: 'PUT',
+              body: JSON.stringify({ password: 'NewOAuthPassword1!' }),
+            }),
+          );
+        }
+      },
+    );
+
+    it.each(['google', 'facebook'] as const)(
+      'allows %s OAuth account with phone in public.users and no phone provider row to recover and set password via SMS',
+      async (oauthProvider) => {
+        const userId = `88888888-8888-4888-8888-888888888${oauthProvider === 'google' ? '201' : '202'}`;
+        const oauthPhone = '+8801712345678';
+        const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+        const fetchSpy = vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+        });
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const primaryPhoneRow = {
+          id: userId,
+          phone: oauthPhone,
+          status: 'active',
+          verified_contact: true,
+          provider_subject: `${oauthProvider}-sub`,
+          verified_at: '2026-01-01T00:00:00Z',
+          is_oauth_provider: true,
+          has_verified_channel_provider: false,
+        };
+        const runner = {
+          query: vi.fn(async (sql: string, params?: unknown[]) => {
+            txQueries.push({ sql, params });
+            if (sql.includes('FROM public.users')) {
+              return [primaryPhoneRow];
+            }
+            return [];
+          }),
+        };
+
+        const mockDb = {
+          query: vi.fn(async (sql: string) => {
+            if (sql.includes('FROM public.users u')) {
+              return [primaryPhoneRow];
+            }
+            return [];
+          }),
+          transaction: vi.fn(async (_sub: unknown, fn: any) => fn(runner)),
+        } as unknown as DatabaseService;
+
+        const mockConfig = {
+          get: vi.fn((key: string) => {
+            if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'service-role';
+            if (key === 'AUTH_PASSWORD_MIN_LENGTH') return 8;
+            return undefined;
+          }),
+          getOrThrow: vi.fn((key: string) => {
+            if (key === 'SUPABASE_URL') return 'http://supabase.invalid';
+            return '';
+          }),
+        } as unknown as ConfigService;
+
+        const mockAbuse = {
+          isReady: vi.fn().mockReturnValue(true),
+          enforceIpQuota: vi.fn().mockResolvedValue(undefined),
+          reserveSend: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl;
+
+        const mockApprovals = {
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService;
+
+        const mockOtpStore = {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _uid: string,
+              _id: string,
+              _code: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore;
+
+        const mockSmsProvider = {
+          ready: vi.fn(),
+          sendPasswordResetChallenge: vi.fn().mockResolvedValue({
+            expiresInSeconds: 600,
+          }),
+        } as unknown as TextBeeSmsProvider;
+
+        const service = new AuthService(
+          mockDb,
+          mockConfig,
+          mockAbuse,
+          mockApprovals,
+          mockOtpStore,
+          undefined,
+          mockSmsProvider,
+        );
+
+        const forgotRes = await service.forgotPassword({
+          identifier: '01712345678',
+        });
+        expect(forgotRes).toEqual({
+          message: 'If the account exists, a code was sent.',
+        });
+        expect(mockSmsProvider.sendPasswordResetChallenge).toHaveBeenCalledWith(
+          oauthPhone,
+          userId,
+        );
+
+        const resetRes = await service.resetPassword({
+          identifier: '01712345678',
+          code: '654321',
+          new_password: 'PhoneOAuthPassword1!',
+          confirm_new_password: 'PhoneOAuthPassword1!',
+        });
+        expect(resetRes).toEqual({ password_reset: true });
+        expect(
+          txQueries.some(
+            (q) =>
+              q.sql.includes('INSERT INTO public.user_auth_providers') &&
+              q.sql.includes("'phone'") &&
+              q.params?.[0] === userId &&
+              q.params?.[1] === oauthPhone,
+          ),
+        ).toBe(true);
+      },
+    );
+
+    it('clears registration cooldown upon verifyEmail and allows immediate forgotPassword without RESEND_COOLDOWN_ACTIVE', async () => {
+      const signupEmail = 'mhemon.dev77@gmail.com';
+      const signupUserId = '34c356d4-abcc-4c46-a9c2-3f0c9c988c26';
+      let registrationCooldownActive = true;
+      let isVerified = false;
+
+      const runner = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users')) {
+            return [
+              {
+                id: signupUserId,
+                status: 'active',
+                email: signupEmail,
+                verified_contact: false,
+              },
+            ];
+          }
+          if (sql.includes('FROM public.user_auth_providers')) {
+            return [
+              {
+                id: 'prov-signup',
+                contact_value: signupEmail,
+                provider_subject: signupUserId,
+                verified_at: null,
+              },
+            ];
+          }
+          if (sql.startsWith('UPDATE public.users')) {
+            isVerified = true;
+            return [[], 1];
+          }
+          if (sql.startsWith('UPDATE public.user_auth_providers')) {
+            return [[], 1];
+          }
+          return [];
+        }),
+      };
+
+      const mockDb = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) {
+            return [
+              {
+                id: signupUserId,
+                email: signupEmail,
+                status: 'active',
+                verified_contact: isVerified,
+                provider_subject: signupUserId,
+                verified_at: isVerified ? '2026-11-16T16:38:14.396Z' : null,
+                is_oauth_provider: false,
+              },
+            ];
+          }
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any) => fn(runner)),
+      } as unknown as DatabaseService;
+
+      const mockConfig = {
+        get: vi.fn((key: string) => {
+          if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'service-role';
+          return undefined;
+        }),
+        getOrThrow: vi.fn((key: string) => {
+          if (key === 'SUPABASE_URL') return 'http://supabase.invalid';
+          return '';
+        }),
+      } as unknown as ConfigService;
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: signupUserId }),
+        }),
+      );
+
+      const mockAbuse = {
+        isReady: vi.fn().mockReturnValue(true),
+        enforceIpQuota: vi.fn().mockResolvedValue(undefined),
+        clearSendCooldown: vi.fn(async (_c: unknown, purpose?: string) => {
+          if (!purpose) {
+            registrationCooldownActive = false;
+          }
+        }),
+        reserveSend: vi.fn(
+          async (
+            _c: unknown,
+            _ip: string,
+            options?: { ipOnly?: boolean; purpose?: string },
+          ) => {
+            if (!options?.purpose && registrationCooldownActive) {
+              fail(
+                429,
+                'RESEND_COOLDOWN_ACTIVE',
+                'Wait before requesting another code',
+              );
+            }
+            return { retryAfterSeconds: 60 };
+          },
+        ),
+      } as unknown as AuthAbuseControl;
+
+      const mockOtpStore = {
+        verifyAndConsumeOtp: vi.fn(
+          async (
+            _uid: string,
+            _id: string,
+            _code: string,
+            onSuccess: () => Promise<void>,
+          ) => onSuccess(),
+        ),
+      } as unknown as OtpSecretStore;
+
+      const mockEmailProvider = {
+        ready: vi.fn(),
+        findByEmail: vi.fn().mockResolvedValue({
+          id: signupUserId,
+          subject: signupUserId,
+          email: signupEmail,
+          verified: false,
+        }),
+        sendPasswordResetChallenge: vi.fn().mockResolvedValue({
+          expiresInSeconds: 600,
+        }),
+      } as unknown as EmailRegistrationProvider;
+
+      const service = new AuthService(
+        mockDb,
+        mockConfig,
+        mockAbuse,
+        {
+          approve: vi.fn().mockResolvedValue(undefined),
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+        mockOtpStore,
+        mockEmailProvider,
+      );
+
+      vi.spyOn(
+        service as unknown as {
+          mintAndApproveSession: () => Promise<unknown>;
+        },
+        'mintAndApproveSession',
+      ).mockResolvedValue({ user: { id: signupUserId } });
+
+      await service.verifyEmail({
+        email: signupEmail,
+        code: '123456',
+      });
+      expect(mockAbuse.clearSendCooldown).toHaveBeenCalledWith({
+        channel: 'email',
+        identifier: signupEmail,
+      });
+      expect(registrationCooldownActive).toBe(false);
+
+      // Even if a fresh registration cooldown is active again, forgotPassword still succeeds with scoped purpose
+      registrationCooldownActive = true;
+      const forgotRes = await service.forgotPassword({
+        identifier: signupEmail,
+      });
+      expect(forgotRes).toEqual({
+        message: 'If the account exists, a code was sent.',
+      });
+      expect(mockAbuse.reserveSend).toHaveBeenCalledWith(
+        { channel: 'email', identifier: signupEmail },
+        '127.0.0.1',
+        { purpose: 'reset_password' },
+      );
+      expect(mockEmailProvider.sendPasswordResetChallenge).toHaveBeenCalledWith(
+        signupEmail,
+        signupUserId,
+      );
+    });
+
+    it('uses explicit $1::uuid/$1::text casts, bootstraps public.users when missing, and confirms unconfirmed GoTrue email during OAuth resetPassword', async () => {
+      const oauthUserId = '098401cd-d29d-4c18-b1ae-42e68fd7a70c';
+      const oauthEmail = 'mhemon.dev7@gmail.com';
+      const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+      const txActiveFlags: Array<boolean | undefined> = [];
+
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const oauthPrimaryRow = {
+        id: oauthUserId,
+        email: oauthEmail,
+        status: 'active',
+        verified_contact: true,
+        provider_subject: '110678707022436785763',
+        verified_at: '2026-11-16T16:08:44.525Z',
+        is_oauth_provider: true,
+        has_verified_channel_provider: false,
+        needs_auth_confirm: true,
+      };
+      const runner = {
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          txQueries.push({ sql, params });
+          if (sql.includes('FROM public.users')) {
+            return [oauthPrimaryRow];
+          }
+          return [];
+        }),
+      };
+
+      const mockDb = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) {
+            return [oauthPrimaryRow];
+          }
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any, active?: boolean) => {
+          txActiveFlags.push(active);
+          return fn(runner);
+        }),
+      } as unknown as DatabaseService;
+
+      const mockConfig = {
+        get: vi.fn((key: string) => {
+          if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'service-role';
+          if (key === 'AUTH_PASSWORD_MIN_LENGTH') return 8;
+          return undefined;
+        }),
+        getOrThrow: vi.fn((key: string) => {
+          if (key === 'SUPABASE_URL') return 'http://supabase.invalid';
+          return '';
+        }),
+      } as unknown as ConfigService;
+
+      const mockAbuse = {
+        isReady: vi.fn().mockReturnValue(true),
+        clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+      } as unknown as AuthAbuseControl;
+
+      const service = new AuthService(
+        mockDb,
+        mockConfig,
+        mockAbuse,
+        {
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _uid: string,
+              _id: string,
+              _code: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+      );
+
+      const result = await service.resetPassword({
+        identifier: oauthEmail,
+        code: '123456',
+        new_password: 'NewOAuthPassword1!',
+        confirm_new_password: 'NewOAuthPassword1!',
+      });
+
+      expect(result).toEqual({ password_reset: true });
+      const insertUsersQuery = txQueries.find((q) =>
+        q.sql.includes('INSERT INTO public.users'),
+      );
+      expect(insertUsersQuery?.sql).toContain('$2::uuid');
+      const insertProviderQuery = txQueries.find((q) =>
+        q.sql.includes('INSERT INTO public.user_auth_providers'),
+      );
+      expect(insertProviderQuery?.sql).toContain('$1::uuid');
+      expect(insertProviderQuery?.sql).toContain('$1::text');
+      expect(fetchSpy).toHaveBeenCalledWith(
+        `http://supabase.invalid/auth/v1/admin/users/${oauthUserId}`,
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({
+            password: 'NewOAuthPassword1!',
+            email: oauthEmail,
+            email_confirm: true,
+          }),
+        }),
+      );
+      // Session revocation uses active=true for existing user, false inside revokeGoTrueUserSessions
+      expect(txActiveFlags[0]).toBe(true);
+    });
+
+    it.each(['google', 'facebook'] as const)(
+      'clears unverified pre-hijack password registration on %s OAuth bootstrap for the same email without blocking or leaving stale state',
+      async (oauthProvider) => {
+        const victimEmail = 'victim@example.invalid';
+        vi.stubGlobal(
+          'fetch',
+          vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+              id: userId,
+              email: victimEmail,
+              email_confirmed_at: '2026-01-01T00:00:00Z',
+              identities: [
+                { provider: 'email', id: userId },
+                {
+                  provider: oauthProvider,
+                  id: `${oauthProvider}-row-1`,
+                  identity_data: { sub: `${oauthProvider}-sub-victim` },
+                },
+              ],
+            }),
+          }),
+        );
+
+        const executed: Array<{ sql: string; params?: unknown[] }> = [];
+        let pendingDeleted = false;
+        const query = vi.fn(async (sql: string, params?: unknown[]) => {
+          executed.push({ sql, params });
+          if (sql.includes('FROM auth.identities')) return [];
+          if (sql.includes('email_collisions')) return [];
+          if (
+            sql.includes(
+              'SELECT contact_value FROM public.user_auth_providers',
+            ) &&
+            sql.includes("provider='email' AND verified_at IS NULL")
+          ) {
+            return pendingDeleted ? [] : [{ contact_value: victimEmail }];
+          }
+          if (
+            sql.includes('DELETE FROM public.user_auth_providers') &&
+            sql.includes("provider='email' AND verified_at IS NULL")
+          ) {
+            pendingDeleted = true;
+            return [];
+          }
+          if (sql.includes('SELECT u.id,u.email')) {
+            return [
+              {
+                id: userId,
+                email: victimEmail,
+                phone: null,
+                status: 'active',
+                verified_contact: true,
+                role: 'USER',
+                linked_providers: [oauthProvider],
+              },
+            ];
+          }
+          if (sql.includes('SELECT p.*,pr.learning_preference')) return [];
+          if (sql.includes('effective_feature_access'))
+            return [{ enabled: true }];
+          return [];
+        });
+
+        const database = {
+          transaction: vi.fn((_id, operation) =>
+            operation({ query } as unknown as EntityManager),
+          ),
+        } as unknown as DatabaseService;
+        const approvals = {
+          approve: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService;
+
+        const service = new AuthService(
+          database,
+          configuration(),
+          {} as AuthAbuseControl,
+          approvals,
+        );
+
+        const token = accessToken([
+          { method: 'oauth', provider: oauthProvider },
+        ]);
+        const result = await service.bootstrap(
+          { sub: userId, sessionId },
+          `Bearer ${token}`,
+          oauthProvider,
+        );
+
+        expect(result.user.verified_contact).toBe(true);
+        expect(result.user.linked_providers).toEqual([oauthProvider]);
+        expect(approvals.approve).toHaveBeenCalledWith(
+          expect.anything(),
+          userId,
+          sessionId,
+          'oauth',
+        );
+        expect(
+          executed.some((q) => q.sql.includes('SET encrypted_password = NULL')),
+        ).toBe(true);
+        expect(
+          executed.some(
+            (q) =>
+              q.sql.includes('DELETE FROM auth.identities') &&
+              q.sql.includes("provider = 'email'"),
+          ),
+        ).toBe(true);
+        expect(
+          executed.some(
+            (q) =>
+              q.sql.includes('DELETE FROM public.user_auth_providers') &&
+              q.sql.includes("provider='email' AND verified_at IS NULL"),
+          ),
+        ).toBe(true);
+        // Must NOT re-insert the stale pre-hijack 'email' provider row from user.identities
+        expect(
+          executed.some(
+            (q) =>
+              q.sql.includes('INSERT INTO public.user_auth_providers') &&
+              q.params?.[1] === 'email',
+          ),
+        ).toBe(false);
+        expect(
+          executed.some(
+            (q) =>
+              q.sql.includes('INSERT INTO public.user_auth_providers') &&
+              q.params?.[1] === oauthProvider,
+          ),
+        ).toBe(true);
+      },
+    );
+
+    it('linkIdentity ignores synthetic phone email when linking Facebook or Google', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            id: userId,
+            email: synthEmail,
+            email_confirmed_at: '2026-01-01T00:00:00Z',
+            identities: [
+              {
+                provider: 'facebook',
+                id: 'fb-row-1',
+                identity_data: { sub: 'fb-sub-123' },
+              },
+            ],
+          }),
+        }),
+      );
+      const executed: Array<{ sql: string; params?: unknown[] }> = [];
+      const query = vi.fn(async (sql: string, params?: unknown[]) => {
+        executed.push({ sql, params });
+        if (sql.includes('SELECT verified_contact FROM public.users')) {
+          return [{ verified_contact: true }];
+        }
+        if (sql.includes('SELECT ARRAY(')) {
+          return [{ linked_providers: ['facebook', 'phone'] }];
+        }
+        return [];
+      });
+      const database = {
+        transaction: vi.fn((_id, operation) =>
+          operation({ query } as unknown as EntityManager),
+        ),
+      } as unknown as DatabaseService;
+
+      const service = new AuthService(
+        database,
+        configuration(),
+        {} as AuthAbuseControl,
+        {} as SessionApprovalService,
+      );
+
+      const res = await service.linkIdentity(
+        { sub: userId, sessionId },
+        `Bearer ${accessToken()}`,
+        { provider: 'facebook' },
+      );
+
+      expect(res).toEqual({ linked_providers: ['facebook', 'phone'] });
+      expect(
+        executed.some((q) =>
+          (q.params ?? []).some(
+            (p) => typeof p === 'string' && p.includes('@synthetic.mentor'),
+          ),
+        ),
+      ).toBe(false);
+    });
+
+    it('replaces unverified pending contact B with proven recovered contact A instead of retaining B via COALESCE', async () => {
+      const provenEmail = 'recovered-a@example.com';
+      const pendingEmail = 'pending-b@example.com';
+      const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const provenPrimaryRow = {
+        id: userId,
+        email: provenEmail,
+        status: 'active',
+        verified_contact: true,
+        provider_subject: 'google-sub',
+        verified_at: '2026-01-01T00:00:00Z',
+        is_oauth_provider: true,
+        has_verified_channel_provider: false,
+        needs_auth_confirm: false,
+      };
+      const runner = {
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          txQueries.push({ sql, params });
+          if (sql.includes('FROM public.users u')) {
+            return [provenPrimaryRow];
+          }
+          if (sql.includes('FROM public.users') && sql.includes('FOR UPDATE')) {
+            return [
+              {
+                status: 'active',
+                verified_contact: false,
+                current_contact: pendingEmail,
+                email: pendingEmail,
+                phone: null,
+              },
+            ];
+          }
+          if (
+            sql.includes('FROM public.user_auth_providers') &&
+            sql.includes('FOR UPDATE')
+          ) {
+            return [{ contact_value: pendingEmail, verified_at: null }];
+          }
+          return [];
+        }),
+      };
+
+      const mockDb = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) {
+            return [provenPrimaryRow];
+          }
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any) => fn(runner)),
+      } as unknown as DatabaseService;
+
+      const service = new AuthService(
+        mockDb,
+        {
+          get: vi.fn((k: string) =>
+            k === 'SUPABASE_SERVICE_ROLE_KEY'
+              ? 'service-role'
+              : k === 'AUTH_PASSWORD_MIN_LENGTH'
+                ? 8
+                : undefined,
+          ),
+          getOrThrow: vi.fn(() => 'http://supabase.invalid'),
+        } as unknown as ConfigService,
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+      );
+
+      await expect(
+        service.resetPassword({
+          identifier: provenEmail,
+          code: '123456',
+          new_password: 'RecoveredPassword1!',
+          confirm_new_password: 'RecoveredPassword1!',
+        }),
+      ).resolves.toEqual({ password_reset: true });
+
+      const userUpsert = txQueries.find((q) =>
+        q.sql.includes('INSERT INTO public.users'),
+      );
+      expect(userUpsert?.sql).toContain('ELSE EXCLUDED.email');
+      expect(userUpsert?.sql).not.toContain('COALESCE(public.users.email');
+      const providerUpsert = txQueries.find((q) =>
+        q.sql.includes('INSERT INTO public.user_auth_providers'),
+      );
+      expect(providerUpsert?.sql).toContain('ELSE EXCLUDED.contact_value');
+      expect(providerUpsert?.sql).not.toContain(
+        'COALESCE(public.user_auth_providers.contact_value',
+      );
+    });
+
+    it('rejects recovery sync with 409 conflict when a different verified identifier already exists', async () => {
+      const recoveredEmail = 'recovered-a@example.com';
+      const verifiedOtherEmail = 'verified-c@example.com';
+      const fetchSpy = vi.fn();
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const recoveredPrimaryRow = {
+        id: userId,
+        email: recoveredEmail,
+        status: 'active',
+        verified_contact: true,
+        provider_subject: 'google-sub',
+        verified_at: '2026-01-01T00:00:00Z',
+        is_oauth_provider: true,
+        has_verified_channel_provider: false,
+        needs_auth_confirm: false,
+      };
+      const runner = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) {
+            return [recoveredPrimaryRow];
+          }
+          if (sql.includes('FROM public.users') && sql.includes('FOR UPDATE')) {
+            return [
+              {
+                status: 'active',
+                verified_contact: true,
+                current_contact: verifiedOtherEmail,
+              },
+            ];
+          }
+          return [];
+        }),
+      };
+
+      const mockDb = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) {
+            return [recoveredPrimaryRow];
+          }
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any) => fn(runner)),
+      } as unknown as DatabaseService;
+
+      const service = new AuthService(
+        mockDb,
+        {
+          get: vi.fn((k: string) =>
+            k === 'SUPABASE_SERVICE_ROLE_KEY'
+              ? 'service-role'
+              : k === 'AUTH_PASSWORD_MIN_LENGTH'
+                ? 8
+                : undefined,
+          ),
+          getOrThrow: vi.fn(() => 'http://supabase.invalid'),
+        } as unknown as ConfigService,
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+      );
+
+      await expect(
+        service.resetPassword({
+          identifier: recoveredEmail,
+          code: '123456',
+          new_password: 'RecoveredPassword1!',
+          confirm_new_password: 'RecoveredPassword1!',
+        }),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({
+          code: 'IDENTITY_LINK_CONFLICT',
+        }),
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not verify unconfirmed fallback OAuth row on forgotPassword and syncs proven phone into GoTrue on resetPassword', async () => {
+      const unconfirmedEmail = 'unconfirmed-oauth@example.com';
+      const queryCalls: Array<{ sql: string; params?: unknown[] }> = [];
+      const transactionSpy = vi.fn();
+      const sendChallengeSpy = vi.fn();
+
+      const unconfirmedDb = {
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          queryCalls.push({ sql, params });
+          if (sql.includes('FROM public.users u')) return [];
+          if (sql.includes('FROM auth.users u')) {
+            return [
+              {
+                id: userId,
+                email: unconfirmedEmail,
+                email_confirmed_at: null,
+                phone_confirmed_at: null,
+                app_status: null,
+                oauth_provider: 'google',
+                oauth_subject: 'g-sub',
+              },
+            ];
+          }
+          return [];
+        }),
+        transaction: transactionSpy,
+      } as unknown as DatabaseService;
+
+      const unconfirmedService = new AuthService(
+        unconfirmedDb,
+        configuration(),
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          enforceIpQuota: vi.fn().mockResolvedValue(undefined),
+          reserveSend: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {} as SessionApprovalService,
+        {} as OtpSecretStore,
+        {
+          ready: vi.fn(),
+          sendPasswordResetChallenge: sendChallengeSpy,
+        } as unknown as EmailRegistrationProvider,
+      );
+
+      await expect(
+        unconfirmedService.forgotPassword({ identifier: unconfirmedEmail }),
+      ).resolves.toEqual({
+        message: 'If the account exists, a code was sent.',
+      });
+      expect(transactionSpy).not.toHaveBeenCalled();
+      expect(sendChallengeSpy).not.toHaveBeenCalled();
+
+      // Fix 3: SMS resetPassword syncs phone and phone_confirm into GoTrue Admin PUT when auth.users.phone is missing/unconfirmed
+      const oauthPhone = '+8801712345678';
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      let phoneLookupSql = '';
+      const phonePrimaryRow = {
+        id: userId,
+        phone: oauthPhone,
+        status: 'active',
+        verified_contact: true,
+        provider_subject: 'fb-sub',
+        verified_at: '2026-01-01T00:00:00Z',
+        is_oauth_provider: true,
+        has_verified_channel_provider: false,
+        needs_auth_confirm: true,
+      };
+      const phoneDb = {
+        query: vi.fn(async (sql: string) => {
+          phoneLookupSql = sql;
+          if (sql.includes('FROM public.users u')) {
+            return [phonePrimaryRow];
+          }
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any) =>
+          fn({
+            query: vi.fn(async (sql: string) =>
+              sql.includes('FROM public.users') ? [phonePrimaryRow] : [],
+            ),
+          }),
+        ),
+      } as unknown as DatabaseService;
+
+      const phoneService = new AuthService(
+        phoneDb,
+        {
+          get: vi.fn((k: string) =>
+            k === 'SUPABASE_SERVICE_ROLE_KEY'
+              ? 'service-role'
+              : k === 'AUTH_PASSWORD_MIN_LENGTH'
+                ? 8
+                : undefined,
+          ),
+          getOrThrow: vi.fn(() => 'http://supabase.invalid'),
+        } as unknown as ConfigService,
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+        undefined,
+        { ready: vi.fn() } as unknown as TextBeeSmsProvider,
+      );
+
+      await expect(
+        phoneService.resetPassword({
+          identifier: '01712345678',
+          code: '123456',
+          new_password: 'PhoneSyncPassword1!',
+          confirm_new_password: 'PhoneSyncPassword1!',
+        }),
+      ).resolves.toEqual({ password_reset: true });
+      expect(phoneLookupSql).toContain(
+        "COALESCE(au.phone, '') NOT IN ($1, ltrim($1, '+'))",
+      );
+      expect(fetchSpy).toHaveBeenCalledWith(
+        `http://supabase.invalid/auth/v1/admin/users/${userId}`,
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({
+            password: 'PhoneSyncPassword1!',
+            phone: oauthPhone,
+            phone_confirm: true,
+          }),
+        }),
+      );
+    });
+
+    it('never cross-compares OAuth email mapping against recovered phone and syncs mismatched Auth email to GoTrue before reporting reset success', async () => {
+      const oauthEmail = 'mehedi-oauth@example.com';
+      const recoveredPhone = '+8801712345678';
+      const staleTime = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      // Case 1 (Fix 1): Phone recovery via fallback where OAuth provider row ALREADY has verified email mapping
+      const phoneFallbackAuthRow = {
+        id: userId,
+        email: `phone-${userId}@synthetic.mentor`,
+        phone: recoveredPhone,
+        email_confirmed_at: staleTime,
+        phone_confirmed_at: staleTime,
+        app_status: null,
+        oauth_provider: 'google',
+        oauth_subject: 'google-sub-cross',
+      };
+      const phoneFallbackRunner = {
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          txQueries.push({ sql, params });
+          if (sql.includes('FROM auth.users u')) {
+            return [phoneFallbackAuthRow];
+          }
+          if (sql.includes('FROM public.users') && sql.includes('FOR UPDATE')) {
+            return [{ status: 'active', suspended_at: null }];
+          }
+          if (
+            sql.includes('FROM public.user_auth_providers') &&
+            sql.includes('provider = $2::public.auth_provider')
+          ) {
+            return [
+              {
+                contact_value: oauthEmail,
+                verified_at: '2026-01-01T00:00:00Z',
+              },
+            ];
+          }
+          return [];
+        }),
+      };
+
+      const phoneFallbackDb = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) return [];
+          if (sql.includes('FROM auth.users u')) {
+            return [phoneFallbackAuthRow];
+          }
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any) =>
+          fn(phoneFallbackRunner),
+        ),
+      } as unknown as DatabaseService;
+
+      const phoneFallbackService = new AuthService(
+        phoneFallbackDb,
+        {
+          get: vi.fn((k: string) =>
+            k === 'SUPABASE_SERVICE_ROLE_KEY'
+              ? 'service-role'
+              : k === 'AUTH_PASSWORD_MIN_LENGTH'
+                ? 8
+                : undefined,
+          ),
+          getOrThrow: vi.fn(() => 'http://supabase.invalid'),
+        } as unknown as ConfigService,
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+        undefined,
+        { ready: vi.fn() } as unknown as TextBeeSmsProvider,
+      );
+
+      await expect(
+        phoneFallbackService.resetPassword({
+          identifier: '01712345678',
+          code: '123456',
+          new_password: 'NoCrossConflict1!',
+          confirm_new_password: 'NoCrossConflict1!',
+        }),
+      ).resolves.toEqual({ password_reset: true });
+
+      const oauthUpsert = txQueries.find(
+        (q) =>
+          q.sql.includes('INSERT INTO public.user_auth_providers') &&
+          q.sql.includes('$2::public.auth_provider'),
+      );
+      expect(oauthUpsert?.params?.[3]).toBeNull();
+      const phoneProviderUpsert = txQueries.find(
+        (q) =>
+          q.sql.includes('INSERT INTO public.user_auth_providers') &&
+          q.sql.includes("'phone'"),
+      );
+      expect(phoneProviderUpsert?.params?.[1]).toBe(recoveredPhone);
+
+      // Case 2 (Fix 2): Email recovery proves A while Auth holds mismatched B -> detects, checks conflict, syncs payload.email = A
+      fetchSpy.mockClear();
+      txQueries.length = 0;
+      const provenEmail = 'proven-a@example.com';
+      let emailLookupSql = '';
+      const emailSyncPrimaryRow = {
+        id: userId,
+        email: provenEmail,
+        status: 'active',
+        verified_contact: true,
+        provider_subject: 'google-sub',
+        verified_at: '2026-01-01T00:00:00Z',
+        is_oauth_provider: true,
+        has_verified_channel_provider: true,
+        needs_auth_confirm: true,
+        needs_auth_contact_sync: true,
+      };
+      const emailSyncRunner = {
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          txQueries.push({ sql, params });
+          if (sql.includes('FROM public.users')) {
+            return [emailSyncPrimaryRow];
+          }
+          return [];
+        }),
+      };
+      const emailSyncDb = {
+        query: vi.fn(async (sql: string) => {
+          emailLookupSql = sql;
+          if (sql.includes('FROM public.users u')) {
+            return [emailSyncPrimaryRow];
+          }
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any) =>
+          fn(emailSyncRunner),
+        ),
+      } as unknown as DatabaseService;
+
+      const emailSyncService = new AuthService(
+        emailSyncDb,
+        {
+          get: vi.fn((k: string) =>
+            k === 'SUPABASE_SERVICE_ROLE_KEY'
+              ? 'service-role'
+              : k === 'AUTH_PASSWORD_MIN_LENGTH'
+                ? 8
+                : undefined,
+          ),
+          getOrThrow: vi.fn(() => 'http://supabase.invalid'),
+        } as unknown as ConfigService,
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+      );
+
+      await expect(
+        emailSyncService.resetPassword({
+          identifier: provenEmail,
+          code: '123456',
+          new_password: 'EmailSyncPassword1!',
+          confirm_new_password: 'EmailSyncPassword1!',
+        }),
+      ).resolves.toEqual({ password_reset: true });
+
+      expect(emailLookupSql).toContain("lower(COALESCE(au.email, '')) <> $1");
+      expect(emailLookupSql).toContain('needs_auth_contact_sync');
+      expect(
+        txQueries.some(
+          (q) =>
+            q.sql.includes('FROM public.users') && q.sql.includes('FOR UPDATE'),
+        ),
+      ).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        `http://supabase.invalid/auth/v1/admin/users/${userId}`,
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({
+            password: 'EmailSyncPassword1!',
+            email: provenEmail,
+            email_confirm: true,
+          }),
+        }),
+      );
+    });
+
+    it('dynamically derives sync flags from live auth.users state even when initial snapshot flags are stale', async () => {
+      const provenEmail = 'live-proven-a@example.com';
+      const staleSyntheticEmail = `phone-${userId}@synthetic.mentor`;
+      const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const runner = {
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          txQueries.push({ sql, params });
+          if (sql.includes('FROM public.users')) {
+            return [
+              {
+                id: userId,
+                email: provenEmail,
+                status: 'active',
+                verified_contact: true,
+                provider_subject: 'google-sub',
+                verified_at: '2026-01-01T00:00:00Z',
+                is_oauth_provider: true,
+                has_verified_channel_provider: true,
+                needs_auth_confirm: false,
+                needs_auth_contact_sync: false,
+                auth_email: staleSyntheticEmail,
+                auth_email_confirmed_at: null,
+              },
+            ];
+          }
+          return [];
+        }),
+      };
+
+      const dynamicDb = {
+        query: vi.fn().mockResolvedValueOnce([
+          {
+            id: userId,
+            email: provenEmail,
+            status: 'active',
+            verified_contact: true,
+            provider_subject: 'google-sub',
+            verified_at: '2026-01-01T00:00:00Z',
+            is_oauth_provider: true,
+            has_verified_channel_provider: true,
+            needs_auth_confirm: false,
+            needs_auth_contact_sync: false,
+            auth_email: provenEmail,
+            auth_email_confirmed_at: '2026-01-01T00:00:00Z',
+          },
+        ]),
+        transaction: vi.fn(async (_sub: unknown, fn: any) => fn(runner)),
+      } as unknown as DatabaseService;
+
+      const dynamicService = new AuthService(
+        dynamicDb,
+        {
+          get: vi.fn((k: string) =>
+            k === 'SUPABASE_SERVICE_ROLE_KEY'
+              ? 'service-role'
+              : k === 'AUTH_PASSWORD_MIN_LENGTH'
+                ? 8
+                : undefined,
+          ),
+          getOrThrow: vi.fn(() => 'http://supabase.invalid'),
+        } as unknown as ConfigService,
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+      );
+
+      await expect(
+        dynamicService.resetPassword({
+          identifier: provenEmail,
+          code: '123456',
+          new_password: 'DynamicSyncPassword1!',
+          confirm_new_password: 'DynamicSyncPassword1!',
+        }),
+      ).resolves.toEqual({ password_reset: true });
+
+      expect(dynamicDb.query).toHaveBeenCalledTimes(1);
+      expect(txQueries.some((q) => q.sql.includes('FROM public.users u'))).toBe(
+        true,
+      );
+      expect(
+        txQueries.some((q) => q.sql.includes('INSERT INTO public.users')),
+      ).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        `http://supabase.invalid/auth/v1/admin/users/${userId}`,
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({
+            password: 'DynamicSyncPassword1!',
+            email: provenEmail,
+            email_confirm: true,
+          }),
+        }),
+      );
+    });
+
+    it('never promotes unconfirmed secondary email or inherits phone_confirmed_at for OAuth during phone recovery', async () => {
+      const recoveredPhone = '+8801712345678';
+      const unconfirmedEmail = 'unconfirmed-secondary@example.com';
+      const phoneConfirmedAt = '2026-05-01T10:00:00Z';
+      const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const secondaryAuthRow = {
+        id: userId,
+        email: unconfirmedEmail,
+        phone: recoveredPhone,
+        email_confirmed_at: null,
+        phone_confirmed_at: phoneConfirmedAt,
+        app_status: null,
+        oauth_provider: 'google',
+        oauth_subject: 'google-sub-unconfirmed-sec',
+      };
+      const runner = {
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          txQueries.push({ sql, params });
+          if (sql.includes('FROM auth.users u')) {
+            return [secondaryAuthRow];
+          }
+          if (sql.includes('FROM public.users') && sql.includes('FOR UPDATE')) {
+            return [{ status: 'active', suspended_at: null }];
+          }
+          return [];
+        }),
+      };
+
+      const secondaryDb = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) return [];
+          if (sql.includes('FROM auth.users u')) {
+            return [secondaryAuthRow];
+          }
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any) => fn(runner)),
+      } as unknown as DatabaseService;
+
+      const secondaryService = new AuthService(
+        secondaryDb,
+        {
+          get: vi.fn((k: string) =>
+            k === 'SUPABASE_SERVICE_ROLE_KEY'
+              ? 'service-role'
+              : k === 'AUTH_PASSWORD_MIN_LENGTH'
+                ? 8
+                : undefined,
+          ),
+          getOrThrow: vi.fn(() => 'http://supabase.invalid'),
+        } as unknown as ConfigService,
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+        undefined,
+        { ready: vi.fn() } as unknown as TextBeeSmsProvider,
+      );
+
+      await expect(
+        secondaryService.resetPassword({
+          identifier: '01712345678',
+          code: '123456',
+          new_password: 'PhoneOnlySecPassword1!',
+          confirm_new_password: 'PhoneOnlySecPassword1!',
+        }),
+      ).resolves.toEqual({ password_reset: true });
+
+      const userInsert = txQueries.find((q) =>
+        q.sql.includes('INSERT INTO public.users('),
+      );
+      expect(userInsert?.params?.[1]).toBeNull();
+      expect(userInsert?.params?.[2]).toBe(recoveredPhone);
+
+      const oauthUpsert = txQueries.find(
+        (q) =>
+          q.sql.includes('INSERT INTO public.user_auth_providers') &&
+          q.sql.includes('$2::public.auth_provider'),
+      );
+      expect(oauthUpsert?.params?.[3]).toBeNull();
+      expect(oauthUpsert?.params?.[4]).toBeNull();
+    });
+
+    it('rejects resetPassword via transaction executor when live fallback refresh returns null, deleted, or unconfirmed after initial match', async () => {
+      const recoveredEmail = 'stale-fallback@example.com';
+      const confirmedAt = '2026-05-01T10:00:00Z';
+
+      for (const refreshedAuthRows of [
+        [],
+        [
+          {
+            id: userId,
+            email: recoveredEmail,
+            email_confirmed_at: confirmedAt,
+            phone_confirmed_at: null,
+            app_status: 'deleted',
+            oauth_provider: 'google',
+            oauth_subject: 'google-sub-del',
+          },
+        ],
+        [
+          {
+            id: userId,
+            email: recoveredEmail,
+            email_confirmed_at: null,
+            phone_confirmed_at: confirmedAt,
+            app_status: null,
+            oauth_provider: 'google',
+            oauth_subject: 'google-sub-unconfirmed',
+          },
+        ],
+      ]) {
+        const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+        const fetchSpy = vi.fn();
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const runner = {
+          query: vi.fn(async (sql: string, params?: unknown[]) => {
+            txQueries.push({ sql, params });
+            if (sql.includes('FROM auth.users u')) {
+              return refreshedAuthRows;
+            }
+            return [];
+          }),
+        };
+
+        const db = {
+          query: vi.fn(async (sql: string) => {
+            if (sql.includes('FROM public.users u')) return [];
+            if (sql.includes('FROM auth.users u')) {
+              return [
+                {
+                  id: userId,
+                  email: recoveredEmail,
+                  email_confirmed_at: confirmedAt,
+                  phone_confirmed_at: null,
+                  app_status: null,
+                  oauth_provider: 'google',
+                  oauth_subject: 'google-sub-initial',
+                },
+              ];
+            }
+            return [];
+          }),
+          transaction: vi.fn(async (_sub: unknown, fn: any) => fn(runner)),
+        } as unknown as DatabaseService;
+
+        const revokeAllUserSessions = vi.fn().mockResolvedValue(undefined);
+        const service = new AuthService(
+          db,
+          configuration(),
+          {
+            isReady: vi.fn().mockReturnValue(true),
+            clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+          } as unknown as AuthAbuseControl,
+          { revokeAllUserSessions } as unknown as SessionApprovalService,
+          {
+            verifyAndConsumeOtp: vi.fn(
+              async (
+                _u: string,
+                _i: string,
+                _c: string,
+                onSuccess: () => Promise<void>,
+              ) => onSuccess(),
+            ),
+          } as unknown as OtpSecretStore,
+        );
+
+        await expect(
+          service.resetPassword({
+            identifier: recoveredEmail,
+            code: '123456',
+            new_password: 'NewFallbackPassword1!',
+            confirm_new_password: 'NewFallbackPassword1!',
+          }),
+        ).rejects.toMatchObject({
+          status: 410,
+          response: { code: 'VERIFICATION_CODE_EXPIRED' },
+        });
+
+        // Initial primary + fallback outside tx = 2 calls; inside tx must reuse runner.query (Fix 2)
+        expect(db.query).toHaveBeenCalledTimes(2);
+        expect(txQueries.some((q) => q.sql.includes('FROM auth.users u'))).toBe(
+          true,
+        );
+        expect(
+          txQueries.some((q) => q.sql.includes('INSERT INTO public.users')),
+        ).toBe(false);
+        expect(revokeAllUserSessions).not.toHaveBeenCalled();
+        expect(fetchSpy).not.toHaveBeenCalled();
+      }
+    });
+
+    it('rejects resetPassword when contact moves to a different user id during OTP verification (liveFallback.id !== userId and livePrimary.id !== userId)', async () => {
+      const movedEmail = 'moved-contact@example.com';
+      const otherUserId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const confirmedAt = '2026-05-01T10:00:00Z';
+
+      // Case 1: Fallback account A matched initially, refreshed fallback resolves account B
+      const fallbackTxQueries: Array<{ sql: string; params?: unknown[] }> = [];
+      const fallbackFetchSpy = vi.fn();
+      vi.stubGlobal('fetch', fallbackFetchSpy);
+
+      const fallbackRunner = {
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          fallbackTxQueries.push({ sql, params });
+          if (sql.includes('FROM auth.users u')) {
+            return [
+              {
+                id: otherUserId,
+                email: movedEmail,
+                email_confirmed_at: confirmedAt,
+                phone_confirmed_at: null,
+                app_status: null,
+                oauth_provider: 'google',
+                oauth_subject: 'google-sub-b',
+              },
+            ];
+          }
+          return [];
+        }),
+      };
+      const fallbackDb = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) return [];
+          if (sql.includes('FROM auth.users u')) {
+            return [
+              {
+                id: userId,
+                email: movedEmail,
+                email_confirmed_at: confirmedAt,
+                phone_confirmed_at: null,
+                app_status: null,
+                oauth_provider: 'google',
+                oauth_subject: 'google-sub-a',
+              },
+            ];
+          }
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any) =>
+          fn(fallbackRunner),
+        ),
+      } as unknown as DatabaseService;
+
+      const fallbackRevoke = vi.fn().mockResolvedValue(undefined);
+      const fallbackService = new AuthService(
+        fallbackDb,
+        configuration(),
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: fallbackRevoke,
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+      );
+
+      await expect(
+        fallbackService.resetPassword({
+          identifier: movedEmail,
+          code: '123456',
+          new_password: 'MovedPassword1!',
+          confirm_new_password: 'MovedPassword1!',
+        }),
+      ).rejects.toMatchObject({
+        status: 410,
+        response: { code: 'VERIFICATION_CODE_EXPIRED' },
+      });
+      expect(fallbackDb.query).toHaveBeenCalledTimes(2);
+      expect(
+        fallbackTxQueries.some((q) =>
+          q.sql.includes('INSERT INTO public.users'),
+        ),
+      ).toBe(false);
+      expect(
+        fallbackTxQueries.some((q) =>
+          q.sql.includes('INSERT INTO public.user_auth_providers'),
+        ),
+      ).toBe(false);
+      expect(fallbackRevoke).not.toHaveBeenCalled();
+      expect(fallbackFetchSpy).not.toHaveBeenCalled();
+
+      // Case 2: Primary account A matched initially, refreshed primary lookup returns null or account B
+      for (const refreshedPrimaryRows of [
+        [],
+        [
+          {
+            id: otherUserId,
+            email: movedEmail,
+            status: 'active',
+            verified_contact: true,
+            verified_at: confirmedAt,
+          },
+        ],
+      ]) {
+        const primaryTxQueries: Array<{ sql: string; params?: unknown[] }> = [];
+        const primaryFetchSpy = vi.fn();
+        vi.stubGlobal('fetch', primaryFetchSpy);
+
+        const primaryRunner = {
+          query: vi.fn(async (sql: string, params?: unknown[]) => {
+            primaryTxQueries.push({ sql, params });
+            if (sql.includes('FROM public.users u')) {
+              return refreshedPrimaryRows;
+            }
+            return [];
+          }),
+        };
+        const primaryDb = {
+          query: vi.fn().mockResolvedValueOnce([
+            {
+              id: userId,
+              email: movedEmail,
+              status: 'active',
+              verified_contact: true,
+              verified_at: confirmedAt,
+            },
+          ]),
+          transaction: vi.fn(async (_sub: unknown, fn: any) =>
+            fn(primaryRunner),
+          ),
+        } as unknown as DatabaseService;
+
+        const primaryRevoke = vi.fn().mockResolvedValue(undefined);
+        const primaryService = new AuthService(
+          primaryDb,
+          configuration(),
+          {
+            isReady: vi.fn().mockReturnValue(true),
+            clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+          } as unknown as AuthAbuseControl,
+          {
+            revokeAllUserSessions: primaryRevoke,
+          } as unknown as SessionApprovalService,
+          {
+            verifyAndConsumeOtp: vi.fn(
+              async (
+                _u: string,
+                _i: string,
+                _c: string,
+                onSuccess: () => Promise<void>,
+              ) => onSuccess(),
+            ),
+          } as unknown as OtpSecretStore,
+        );
+
+        await expect(
+          primaryService.resetPassword({
+            identifier: movedEmail,
+            code: '123456',
+            new_password: 'MovedPassword1!',
+            confirm_new_password: 'MovedPassword1!',
+          }),
+        ).rejects.toMatchObject({
+          status: 410,
+          response: { code: 'VERIFICATION_CODE_EXPIRED' },
+        });
+        expect(primaryDb.query).toHaveBeenCalledTimes(1);
+        expect(
+          primaryTxQueries.some((q) => q.sql.includes('FROM public.users u')),
+        ).toBe(true);
+        expect(primaryRevoke).not.toHaveBeenCalled();
+        expect(primaryFetchSpy).not.toHaveBeenCalled();
+      }
+    });
+
+    it('re-verifies live account suspension and deleted state before GoTrue password update without prematurely revoking sessions', async () => {
+      const targetEmail = 'suspend-race@example.com';
+
+      for (const scenario of [
+        {
+          statusRows: [
+            {
+              status: 'suspended',
+              suspended_at: '2026-11-16T20:40:00Z',
+              auth_deleted_at: null,
+            },
+          ],
+          expectedStatus: 403,
+          expectedCode: 'ACCOUNT_SUSPENDED',
+        },
+        {
+          statusRows: [
+            {
+              status: 'active',
+              suspended_at: '2026-11-16T20:40:00Z',
+              auth_deleted_at: null,
+            },
+          ],
+          expectedStatus: 403,
+          expectedCode: 'ACCOUNT_SUSPENDED',
+        },
+        {
+          statusRows: [],
+          expectedStatus: 401,
+          expectedCode: 'AUTH_REQUIRED',
+        },
+        {
+          statusRows: [
+            {
+              status: 'active',
+              suspended_at: null,
+              auth_deleted_at: '2026-11-16T20:40:00Z',
+            },
+          ],
+          expectedStatus: 410,
+          expectedCode: 'VERIFICATION_CODE_EXPIRED',
+        },
+      ]) {
+        const fetchSpy = vi.fn();
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const initialRow = {
+          id: userId,
+          email: targetEmail,
+          status: 'active',
+          verified_contact: true,
+          verified_at: '2026-01-01T00:00:00Z',
+          is_oauth_provider: false,
+        };
+
+        const runner = {
+          query: vi.fn(async (sql: string) => {
+            if (sql.includes('FROM public.users u')) {
+              return [initialRow];
+            }
+            if (
+              sql.includes('FROM public.users') &&
+              sql.includes('FOR UPDATE')
+            ) {
+              return scenario.statusRows;
+            }
+            return [];
+          }),
+        };
+
+        const db = {
+          query: vi.fn().mockResolvedValueOnce([initialRow]),
+          transaction: vi.fn(async (_sub: unknown, fn: any) => fn(runner)),
+        } as unknown as DatabaseService;
+
+        const revokeAllUserSessions = vi.fn(async () => 1);
+
+        const service = new AuthService(
+          db,
+          configuration(),
+          {
+            isReady: vi.fn().mockReturnValue(true),
+            clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+          } as unknown as AuthAbuseControl,
+          {
+            revokeAllUserSessions,
+          } as unknown as SessionApprovalService,
+          {
+            verifyAndConsumeOtp: vi.fn(
+              async (
+                _u: string,
+                _i: string,
+                _c: string,
+                onSuccess: () => Promise<void>,
+              ) => onSuccess(),
+            ),
+          } as unknown as OtpSecretStore,
+        );
+
+        await expect(
+          service.resetPassword({
+            identifier: targetEmail,
+            code: '123456',
+            new_password: 'NewRacePassword1!',
+            confirm_new_password: 'NewRacePassword1!',
+          }),
+        ).rejects.toMatchObject({
+          status: scenario.expectedStatus,
+          response: { code: scenario.expectedCode },
+        });
+
+        expect(revokeAllUserSessions).not.toHaveBeenCalled();
+        expect(fetchSpy).not.toHaveBeenCalled();
+      }
+    });
+
+    it('keeps zero open DB transactions during GoTrue PUT and does not revoke sessions if GoTrue rejects with 422', async () => {
+      const targetEmail = 'policy-reject@example.com';
+      let openTransactions = 0;
+      let sawOpenTxInGoTrue = false;
+
+      const initialRow = {
+        id: userId,
+        email: targetEmail,
+        status: 'active',
+        verified_contact: true,
+        verified_at: '2026-01-01T00:00:00Z',
+        is_oauth_provider: false,
+      };
+
+      const runner = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) {
+            return [initialRow];
+          }
+          if (sql.includes('FROM public.users') && sql.includes('FOR UPDATE')) {
+            return [
+              {
+                status: 'active',
+                suspended_at: null,
+                auth_deleted_at: null,
+              },
+            ];
+          }
+          return [];
+        }),
+      };
+
+      const db = {
+        query: vi.fn().mockResolvedValueOnce([initialRow]),
+        transaction: vi.fn(async (_sub: unknown, fn: any) => {
+          openTransactions += 1;
+          try {
+            return await fn(runner);
+          } finally {
+            openTransactions -= 1;
+          }
+        }),
+      } as unknown as DatabaseService;
+
+      const revokeAllUserSessions = vi.fn().mockResolvedValue(1);
+
+      const fetchSpy = vi.fn(async () => {
+        if (openTransactions > 0) {
+          sawOpenTxInGoTrue = true;
+        }
+        return {
+          ok: false,
+          status: 422,
+          json: async () => ({
+            code: 422,
+            error_code: 'weak_password',
+            msg: 'Password is too weak.',
+          }),
+        };
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const service = new AuthService(
+        db,
+        configuration(),
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions,
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+      );
+
+      await expect(
+        service.resetPassword({
+          identifier: targetEmail,
+          code: '123456',
+          new_password: 'WeakPassword1!',
+          confirm_new_password: 'WeakPassword1!',
+        }),
+      ).rejects.toMatchObject({
+        status: 422,
+        response: { code: 'PASSWORD_POLICY_FAILED' },
+      });
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(sawOpenTxInGoTrue).toBe(false);
+      expect(revokeAllUserSessions).not.toHaveBeenCalled();
+    });
+
+    it('rejects fallback recovery contact conflicts BEFORE calling GoTrue password update', async () => {
+      const fetchSpy = vi.fn();
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const fallbackAuthRow = {
+        id: userId,
+        email: null,
+        phone: '+8801711111111',
+        email_confirmed_at: null,
+        phone_confirmed_at: '2026-01-01T00:00:00Z',
+        oauth_provider: null,
+        oauth_subject: null,
+        oauth_confirmed_at: null,
+        app_status: null,
+        app_verified_contact: null,
+      };
+
+      const runner = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM auth.users u')) {
+            return [fallbackAuthRow];
+          }
+          if (
+            sql.includes(
+              'SELECT status, suspended_at, verified_contact, email, phone FROM public.users',
+            )
+          ) {
+            return [
+              {
+                status: 'active',
+                suspended_at: null,
+                verified_contact: true,
+                email: null,
+                phone: '+8801799999999',
+              },
+            ];
+          }
+          return [];
+        }),
+      };
+
+      const db = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) return [];
+          if (sql.includes('FROM auth.users u')) return [fallbackAuthRow];
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any) => fn(runner)),
+      } as unknown as DatabaseService;
+
+      const revokeAllUserSessions = vi.fn().mockResolvedValue(1);
+      const smsProvider = {
+        ready: vi.fn(),
+        sendOtp: vi.fn(),
+      };
+      const service = new AuthService(
+        db,
+        configuration(),
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions,
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+        undefined,
+        smsProvider as never,
+      );
+
+      await expect(
+        service.resetPassword({
+          identifier: '+8801711111111',
+          code: '123456',
+          new_password: 'FallbackPassword1!',
+          confirm_new_password: 'FallbackPassword1!',
+        }),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: { code: 'PHONE_CONFLICT' },
+      });
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(revokeAllUserSessions).not.toHaveBeenCalled();
+    });
+
+    it('rejects resetPassword when refreshed primary row has verified secondary contact but unverified target channel (verified_at: null, is_oauth_provider: false), while allowing OAuth provider target', async () => {
+      const targetEmail = 'unverified-target@example.com';
+
+      // Case 1: Target channel lost provider verification while another secondary contact keeps verified_contact = true
+      const fetchRejected = vi.fn();
+      vi.stubGlobal('fetch', fetchRejected);
+      const revokeRejected = vi.fn().mockResolvedValue(1);
+      const rejectedRunner = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) {
+            return [
+              {
+                id: userId,
+                email: targetEmail,
+                status: 'active',
+                verified_contact: true,
+                verified_at: null,
+                is_oauth_provider: false,
+              },
+            ];
+          }
+          return [];
+        }),
+      };
+      const rejectedDb = {
+        query: vi.fn().mockResolvedValueOnce([
+          {
+            id: userId,
+            email: targetEmail,
+            status: 'active',
+            verified_contact: true,
+            verified_at: '2026-01-01T00:00:00Z',
+            is_oauth_provider: false,
+          },
+        ]),
+        transaction: vi.fn(async (_sub: unknown, fn: any) =>
+          fn(rejectedRunner),
+        ),
+      } as unknown as DatabaseService;
+
+      const rejectedService = new AuthService(
+        rejectedDb,
+        configuration(),
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: revokeRejected,
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+      );
+
+      await expect(
+        rejectedService.resetPassword({
+          identifier: targetEmail,
+          code: '123456',
+          new_password: 'NewTargetPassword1!',
+          confirm_new_password: 'NewTargetPassword1!',
+        }),
+      ).rejects.toMatchObject({
+        status: 410,
+        response: { code: 'VERIFICATION_CODE_EXPIRED' },
+      });
+      expect(revokeRejected).not.toHaveBeenCalled();
+      expect(fetchRejected).not.toHaveBeenCalled();
+
+      // Case 2: Refreshed primary row is an OAuth provider row for the target channel (verified_at: null, is_oauth_provider: true)
+      const fetchAllowed = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: userId }),
+      });
+      vi.stubGlobal('fetch', fetchAllowed);
+      const revokeAllowed = vi.fn().mockResolvedValue(1);
+      const oauthPrimaryRow = {
+        id: userId,
+        email: targetEmail,
+        status: 'active',
+        verified_contact: true,
+        verified_at: null,
+        is_oauth_provider: true,
+      };
+      const allowedRunner = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users')) {
+            return [oauthPrimaryRow];
+          }
+          return [];
+        }),
+      };
+      const allowedDb = {
+        query: vi.fn().mockResolvedValueOnce([oauthPrimaryRow]),
+        transaction: vi.fn(async (_sub: unknown, fn: any) => fn(allowedRunner)),
+      } as unknown as DatabaseService;
+
+      const allowedService = new AuthService(
+        allowedDb,
+        configuration(),
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: revokeAllowed,
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+      );
+
+      await expect(
+        allowedService.resetPassword({
+          identifier: targetEmail,
+          code: '123456',
+          new_password: 'NewOAuthPassword1!',
+          confirm_new_password: 'NewOAuthPassword1!',
+        }),
+      ).resolves.toEqual({ password_reset: true });
+      expect(revokeAllowed).toHaveBeenCalledTimes(1);
+      expect(fetchAllowed).toHaveBeenCalledTimes(1);
+    });
+
+    it('normalizes GoTrue phone lacking leading + into canonical +8801... format when bootstrapping confirmed secondary phone during email recovery', async () => {
+      const recoveredEmail = 'email-with-digits-phone@example.com';
+      const unprefixedPhone = '8801712345678';
+      const confirmedAt = '2026-05-01T10:00:00Z';
+      const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const authRow = {
+        id: userId,
+        email: recoveredEmail,
+        phone: unprefixedPhone,
+        email_confirmed_at: confirmedAt,
+        phone_confirmed_at: confirmedAt,
+        app_status: null,
+        oauth_provider: 'google',
+        oauth_subject: 'google-sub-unprefixed-phone',
+      };
+      const runner = {
+        query: vi.fn(async (sql: string, params?: unknown[]) => {
+          txQueries.push({ sql, params });
+          if (sql.includes('FROM auth.users u')) {
+            return [authRow];
+          }
+          if (sql.includes('FROM public.users') && sql.includes('FOR UPDATE')) {
+            return [{ status: 'active', suspended_at: null }];
+          }
+          return [];
+        }),
+      };
+
+      const db = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM public.users u')) return [];
+          if (sql.includes('FROM auth.users u')) {
+            return [authRow];
+          }
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any) => fn(runner)),
+      } as unknown as DatabaseService;
+
+      const service = new AuthService(
+        db,
+        configuration(),
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+      );
+
+      await expect(
+        service.resetPassword({
+          identifier: recoveredEmail,
+          code: '123456',
+          new_password: 'NormalizedPhonePassword1!',
+          confirm_new_password: 'NormalizedPhonePassword1!',
+        }),
+      ).resolves.toEqual({ password_reset: true });
+
+      const userInsert = txQueries.find((q) =>
+        q.sql.includes('INSERT INTO public.users('),
+      );
+      expect(userInsert?.params?.[1]).toBe(recoveredEmail);
+      expect(userInsert?.params?.[2]).toBe('+8801712345678');
+    });
+
+    it('login reconciles pending auth:v1:reset-cleanup channel mapping via getPendingResetCleanup and clears key once synced', async () => {
+      const recoveredEmail = 'resume-login@example.invalid';
+      const token = accessToken([{ method: 'password' }], {
+        email: recoveredEmail,
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              access_token: token,
+              refresh_token: 'refresh-resume',
+              expires_in: 3600,
+            }),
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            json: async () => ({ id: userId, email: recoveredEmail }),
+          }),
+      );
+
+      let syncedChannel = false;
+      const clearPendingResetCleanup = vi.fn().mockResolvedValue(undefined);
+      const getPendingResetCleanup = vi.fn().mockResolvedValue({
+        recoveryOpId: 'op-resume-1',
+        localSyncPending: true,
+        localSessionRevocationPending: false,
+        accountSyncPending: true,
+        fallbackBootstrapPending: false,
+        channelMappingSyncPending: true,
+        goTrueRevocationPending: false,
+        channel: 'email',
+        recordedAt: '2026-11-21T00:00:00Z',
+      });
+
+      const txQuery = vi.fn(async (sql: string) => {
+        if (sql.includes('INSERT INTO public.user_auth_providers')) {
+          syncedChannel = true;
+          return [];
+        }
+        if (sql.includes('FROM public.users') && sql.includes('FOR UPDATE')) {
+          return [
+            {
+              status: 'active',
+              suspended_at: null,
+              auth_deleted_at: null,
+              verified_contact: true,
+              current_contact: recoveredEmail,
+            },
+          ];
+        }
+        if (sql.includes('SELECT u.verified_contact,p.verified_at')) {
+          return syncedChannel
+            ? [
+                {
+                  verified_contact: true,
+                  verified_at: '2026-11-21T00:00:00Z',
+                  contact_value: recoveredEmail,
+                },
+              ]
+            : [
+                {
+                  verified_contact: true,
+                  verified_at: null,
+                  contact_value: null,
+                },
+              ];
+        }
+        if (sql.includes('SELECT u.id,u.email')) {
+          return [
+            {
+              id: userId,
+              email: recoveredEmail,
+              phone: null,
+              status: 'active',
+              verified_contact: true,
+              role: 'USER',
+              linked_providers: ['email', 'google'],
+            },
+          ];
+        }
+        if (sql.includes('SELECT p.*,pr.learning_preference')) {
+          return [];
+        }
+        if (sql.includes('effective_feature_access')) {
+          return [{ enabled: true }];
+        }
+        return [];
+      });
+
+      const db = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM auth.users u')) {
+            return [{ id: userId }];
+          }
+          if (sql.includes('FROM auth.users')) {
+            return [
+              {
+                id: userId,
+                email: recoveredEmail,
+                phone: null,
+                email_confirmed_at: '2026-11-21T00:00:00Z',
+                phone_confirmed_at: null,
+              },
+            ];
+          }
+          return [];
+        }),
+        transaction: vi.fn(async (_sub: unknown, fn: any) =>
+          fn({ query: txQuery }),
+        ),
+      } as unknown as DatabaseService;
+
+      const service = new AuthService(
+        db,
+        configuration(),
+        {
+          enforceIpQuota: vi.fn().mockResolvedValue(undefined),
+          login: vi.fn(async (_c, _ip, exec) => (await exec()).value),
+          getPendingResetCleanup,
+          clearPendingResetCleanup,
+          clearPasswordResetOperation: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          approve: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+      );
+
+      const res = await service.login(
+        { identifier: recoveredEmail, password: 'RecoveredPassword1!' },
+        {
+          socket: { remoteAddress: '127.0.0.1' },
+          ip: '127.0.0.1',
+          ips: [],
+          headers: {},
+          app: { get: vi.fn() },
+        } as unknown as Request,
+      );
+
+      expect(getPendingResetCleanup).toHaveBeenCalledWith(userId);
+      expect(syncedChannel).toBe(true);
+      expect(clearPendingResetCleanup).toHaveBeenCalledWith(userId);
+      expect(res.access_token).toBe(token);
+      expect(res.user.email).toBe(recoveredEmail);
+    });
+
+    it('phone recovery normalizes stored auth.users.phone lacking leading + before contactHash comparison and completes channel mapping sync on login', async () => {
+      const normalizedPhone = '+8801712345678';
+      const storedGoTruePhone = '8801712345678';
+      const newPassword = 'PhoneRecoveryPassword1!';
+      const redisCleanupStore = new Map<string, Record<string, unknown>>();
+      const recordCleanup = vi.fn(
+        async (uid: string, meta: Record<string, unknown>) => {
+          redisCleanupStore.set(`auth:v1:reset-cleanup:${uid}`, meta);
+        },
+      );
+      const getPendingResetCleanup = vi.fn(
+        async (uid: string) =>
+          redisCleanupStore.get(`auth:v1:reset-cleanup:${uid}`) ?? null,
+      );
+      const clearPendingResetCleanup = vi.fn(async (uid: string) => {
+        redisCleanupStore.delete(`auth:v1:reset-cleanup:${uid}`);
+      });
+
+      const oauthPhoneRow = {
+        id: userId,
+        phone: normalizedPhone,
+        status: 'active',
+        verified_contact: true,
+        provider_subject: 'google-sub-phone-reset',
+        verified_at: '2026-01-01T00:00:00Z',
+        is_oauth_provider: true,
+        has_verified_channel_provider: false,
+        needs_auth_confirm: false,
+        needs_auth_contact_sync: false,
+      };
+
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: userId }),
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const resetDbQuery = vi.fn(async (sql: string) => {
+        if (sql.includes('FROM public.users') && sql.includes('FOR UPDATE')) {
+          return [
+            {
+              status: 'active',
+              suspended_at: null,
+              auth_deleted_at: null,
+              verified_contact: true,
+              current_contact: normalizedPhone,
+            },
+          ];
+        }
+        if (sql.includes('FROM public.users')) {
+          return [oauthPhoneRow];
+        }
+        return [];
+      });
+
+      let resetTxCount = 0;
+      const db = {
+        query: resetDbQuery,
+        transaction: vi.fn(async (_sub: unknown, fn: any) => {
+          resetTxCount += 1;
+          // tx 1 = preflight, tx 2 = local revoke, tx 3 = channel sync #1 (fail),
+          // tx 4 = GoTrue cleanup, tx 5 = channel sync retry (fail)
+          if (resetTxCount === 3 || resetTxCount === 5) {
+            throw new Error('transient DB outage during phone channel sync');
+          }
+          return fn({ query: resetDbQuery });
+        }),
+      } as unknown as DatabaseService;
+
+      const smsProvider = {
+        ready: vi.fn(),
+        assertConfigured: vi.fn(),
+        isEnabled: vi.fn().mockReturnValue(true),
+      } as unknown as TextBeeSmsProvider;
+
+      const service = new AuthService(
+        db,
+        configuration({ AUTH_PHONE_ENABLED: 'true' }),
+        {
+          isReady: vi.fn().mockReturnValue(true),
+          enforceIpQuota: vi.fn().mockResolvedValue(undefined),
+          login: vi.fn(async (_c, _ip, exec) => (await exec()).value),
+          clearSendCooldown: vi.fn().mockResolvedValue(undefined),
+          recordUnfinishedPasswordResetCleanup: recordCleanup,
+          getPendingResetCleanup,
+          clearPendingResetCleanup,
+          clearPasswordResetOperation: vi.fn().mockResolvedValue(undefined),
+        } as unknown as AuthAbuseControl,
+        {
+          revokeAllUserSessions: vi.fn().mockResolvedValue(undefined),
+          approve: vi.fn().mockResolvedValue(undefined),
+        } as unknown as SessionApprovalService,
+        {
+          verifyAndConsumeOtp: vi.fn(
+            async (
+              _u: string,
+              _i: string,
+              _c: string,
+              onSuccess: () => Promise<void>,
+            ) => onSuccess(),
+          ),
+        } as unknown as OtpSecretStore,
+        undefined,
+        smsProvider,
+      );
+
+      // Step 1: Phone password reset fails channel-mapping sync -> persists hashed +8801712345678
+      const resetRes = await service.resetPassword({
+        identifier: normalizedPhone,
+        code: '123456',
+        new_password: newPassword,
+        confirm_new_password: newPassword,
+      });
+      expect(resetRes).toMatchObject({
+        password_reset: true,
+        cleanup_status: 'pending_account_sync',
+        account_ready_for_signin: false,
+      });
+      const storedMeta = redisCleanupStore.get(
+        `auth:v1:reset-cleanup:${userId}`,
+      );
+      expect(storedMeta).toMatchObject({
+        channel: 'phone',
+        channelMappingSyncPending: true,
+        contactHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+      expect(JSON.stringify(storedMeta)).not.toContain(normalizedPhone);
+      expect(JSON.stringify(storedMeta)).not.toContain(storedGoTruePhone);
+
+      // Step 2: Subsequent login reads auth.users.phone stored WITHOUT leading '+' ("8801712345678"),
+      // normalizes it to "+8801712345678", matches contactHash, syncs channel mapping, clears Redis, and succeeds
+      const token = accessToken([{ method: 'password' }], {
+        phone: normalizedPhone,
+      });
+      fetchMock
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: token,
+            refresh_token: 'refresh-phone-resume',
+            expires_in: 3600,
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: userId, phone: storedGoTruePhone }),
+        });
+
+      let syncedPhoneContact: unknown = null;
+      const loginTxQuery = vi.fn(async (sql: string, params?: unknown[]) => {
+        if (sql.includes('INSERT INTO public.user_auth_providers')) {
+          syncedPhoneContact = params?.[1] ?? null;
+          return [];
+        }
+        if (sql.includes('FROM public.users') && sql.includes('FOR UPDATE')) {
+          return [
+            {
+              status: 'active',
+              suspended_at: null,
+              auth_deleted_at: null,
+              verified_contact: true,
+              current_contact: normalizedPhone,
+            },
+          ];
+        }
+        if (sql.includes('SELECT u.verified_contact,p.verified_at')) {
+          return syncedPhoneContact
+            ? [
+                {
+                  verified_contact: true,
+                  verified_at: '2026-11-21T00:00:00Z',
+                  contact_value: syncedPhoneContact,
+                },
+              ]
+            : [
+                {
+                  verified_contact: true,
+                  verified_at: null,
+                  contact_value: null,
+                },
+              ];
+        }
+        if (sql.includes('SELECT u.id,u.email')) {
+          return [
+            {
+              id: userId,
+              email: null,
+              phone: normalizedPhone,
+              status: 'active',
+              verified_contact: true,
+              role: 'USER',
+              linked_providers: ['phone', 'google'],
+            },
+          ];
+        }
+        if (sql.includes('SELECT p.*,pr.learning_preference')) {
+          return [];
+        }
+        if (sql.includes('effective_feature_access')) {
+          return [{ enabled: true }];
+        }
+        return [];
+      });
+
+      (db.query as ReturnType<typeof vi.fn>).mockImplementation(
+        async (sql: string) => {
+          if (sql.includes('FROM auth.users u')) {
+            return [{ id: userId, has_app_row: true }];
+          }
+          if (sql.includes('FROM auth.users')) {
+            return [
+              {
+                id: userId,
+                email: null,
+                phone: storedGoTruePhone,
+                email_confirmed_at: null,
+                phone_confirmed_at: '2026-11-21T00:00:00Z',
+              },
+            ];
+          }
+          return [];
+        },
+      );
+      (db.transaction as ReturnType<typeof vi.fn>).mockImplementation(
+        async (_sub: unknown, fn: any) => fn({ query: loginTxQuery }),
+      );
+
+      const loginRes = await service.login(
+        { identifier: normalizedPhone, password: newPassword },
+        {
+          socket: { remoteAddress: '127.0.0.1' },
+          ip: '127.0.0.1',
+          ips: [],
+          headers: {},
+          app: { get: vi.fn() },
+        } as unknown as Request,
+      );
+
+      expect(syncedPhoneContact).toBe(normalizedPhone);
+      expect(clearPendingResetCleanup).toHaveBeenCalledWith(userId);
+      expect(redisCleanupStore.has(`auth:v1:reset-cleanup:${userId}`)).toBe(
+        false,
+      );
+      expect(loginRes.access_token).toBe(token);
+      expect(loginRes.user.phone).toBe(normalizedPhone);
     });
   });
 });

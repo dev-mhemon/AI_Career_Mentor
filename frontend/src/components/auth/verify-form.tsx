@@ -1,154 +1,59 @@
 'use client';
 
-import { useActionState, useState, useEffect, useRef, Suspense } from 'react';
+import {
+  memo,
+  type ChangeEvent,
+  type FocusEvent,
+  type SyntheticEvent,
+  useActionState,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  Suspense,
+} from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { verifyOtpAction, resendOtpAction, type AuthActionResult } from '@/lib/auth/actions';
+import { AuthAlert, useDismissedActionState } from '@/components/auth/auth-alert';
+import { Alert, formatCountdown } from '@/components/ui/alert';
+import { Toast } from '@/components/ui/toast';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import {
+  normalizeBdPhone,
+  validateBdPhone,
+  validateBdPhoneOnChange,
+  validateEmail,
+  validateEmailLive,
+  validateOtp,
+} from '@/lib/validation/auth-schemas';
+import { useI18n } from '@/lib/i18n';
+import type { ActionErrorLike } from '@/lib/api/error-mapper';
 import {
   loadVerificationDraft,
   getRawVerificationDraft,
   saveFallbackVerificationDraft,
   updateVerificationDraftExpiry,
   clearVerificationDraft,
-  setPersistedCooldown,
-  getPersistedCooldown,
-  clearPersistedCooldown,
-  MAX_COOLDOWN_DURATION_SECONDS,
   type VerificationDraft,
-  type VerificationChannel,
 } from '@/lib/auth/verification-draft';
+import {
+  parseCooldownParam,
+  parseExpiryTimestamp,
+  computeInitialCooldown,
+  useResendCooldown,
+  type InitialCooldownResult,
+} from '@/lib/auth/use-resend-cooldown';
 
-/**
- * Safely parses and validates a cooldown query parameter in seconds.
- * Strictly accepts only digit-only strings in the range [1, 600].
- * Any non-digit characters (e.g. "600junk", "-10", "12.5") or out-of-range
- * values return 0.
- *
- * @param param - Raw query parameter string from search params.
- * @returns Validated cooldown duration in seconds, or 0 if missing or invalid.
- */
-export function parseCooldownParam(param: string | null): number {
-  if (!param) return 0;
-  const trimmed = param.trim();
-  if (!/^\d+$/.test(trimmed)) return 0;
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) return 0;
-  return Math.min(parsed, MAX_COOLDOWN_DURATION_SECONDS);
-}
+export {
+  parseCooldownParam,
+  parseExpiryTimestamp,
+  computeInitialCooldown,
+  type InitialCooldownResult,
+};
 
-/**
- * Parses and validates an absolute expiry timestamp from query parameter or storage.
- * Strictly validates digit-only epoch timestamps or valid ISO 8601 strings.
- *
- * @param param - Raw expiry string (epoch milliseconds or ISO 8601 date string).
- * @returns Validated expiry timestamp in epoch milliseconds, or null if invalid.
- */
-export function parseExpiryTimestamp(param: string | null): number | null {
-  if (!param) return null;
-  const trimmed = param.trim();
-  if (!trimmed) return null;
-  if (/^\d+$/.test(trimmed)) {
-    const epochMs = Number(trimmed);
-    return Number.isSafeInteger(epochMs) && epochMs > 0 ? epochMs : null;
-  }
-  const parsed = Date.parse(trimmed);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-}
-
-/** Result structure for computeInitialCooldown containing seconds, target deadline, and original duration. */
-export interface InitialCooldownResult {
-  seconds: number;
-  deadlineMs: number | null;
-  originalSeconds: number;
-}
-
-/**
- * Computes the initial resend cooldown state purely on mount without writing to sessionStorage.
- * Reads existing persisted deadline (if in browser) or parses query parameters.
- *
- * @param channel - Active verification channel ('email' | 'phone').
- * @param searchParams - Readonly search parameters from the active URL.
- * @param nowMs - Current timestamp in epoch milliseconds (defaults to Date.now()).
- * @returns Initial remaining seconds, target deadline timestamp, and original duration in seconds.
- */
-export function computeInitialCooldown(
-  channel: VerificationChannel | null | undefined,
-  searchParams: { get(name: string): string | null },
-  nowMs: number = Date.now(),
-): InitialCooldownResult {
-  const expiryParam =
-    searchParams.get('cooldownUntil') ||
-    searchParams.get('resendAvailableAt') ||
-    searchParams.get('resend_available_at');
-  const directExpiryMs = parseExpiryTimestamp(expiryParam);
-
-  const cooldownParam = searchParams.get('cooldown');
-  const paramSeconds = parseCooldownParam(cooldownParam);
-
-  const persisted = getPersistedCooldown(channel);
-
-  // Do not let an expired URL deadline (directExpiryMs <= nowMs) override a newer valid persisted.deadlineMs > nowMs
-  const effectiveExpiryMs =
-    directExpiryMs !== null && directExpiryMs > nowMs
-      ? persisted !== null && persisted.deadlineMs > nowMs
-        ? Math.max(directExpiryMs, persisted.deadlineMs)
-        : directExpiryMs
-      : null;
-
-  if (effectiveExpiryMs !== null) {
-    const cappedMs = Math.min(effectiveExpiryMs, nowMs + MAX_COOLDOWN_DURATION_SECONDS * 1000);
-    const remaining = Math.max(0, Math.ceil((cappedMs - nowMs) / 1000));
-    const originalSecs =
-      persisted !== null && persisted.originalSeconds > 0
-        ? persisted.originalSeconds
-        : paramSeconds > 0
-          ? paramSeconds
-          : remaining;
-    return {
-      seconds: remaining,
-      deadlineMs: cappedMs,
-      originalSeconds: originalSecs,
-    };
-  }
-
-  if (persisted !== null) {
-    if (persisted.deadlineMs > nowMs) {
-      const cappedMs = Math.min(persisted.deadlineMs, nowMs + MAX_COOLDOWN_DURATION_SECONDS * 1000);
-      const remaining = Math.max(0, Math.ceil((cappedMs - nowMs) / 1000));
-      return {
-        seconds: remaining,
-        deadlineMs: cappedMs,
-        originalSeconds: persisted.originalSeconds,
-      };
-    }
-
-    if (
-      paramSeconds > 0 &&
-      persisted.originalSeconds === paramSeconds &&
-      nowMs - persisted.deadlineMs < MAX_COOLDOWN_DURATION_SECONDS * 1000
-    ) {
-      return {
-        seconds: 0,
-        deadlineMs: null,
-        originalSeconds: persisted.originalSeconds,
-      };
-    }
-  }
-
-  if (paramSeconds > 0) {
-    const deadlineMs = nowMs + paramSeconds * 1000;
-    return {
-      seconds: paramSeconds,
-      deadlineMs,
-      originalSeconds: paramSeconds,
-    };
-  }
-
-  return {
-    seconds: 0,
-    deadlineMs: null,
-    originalSeconds: 0,
-  };
-}
+const MemoizedInput = memo(Input);
 
 /**
  * Verification form content component enforcing R18 draft lifecycle and contact privacy.
@@ -156,6 +61,7 @@ export function computeInitialCooldown(
  * SSR hydration mismatches (sessionStorage is unavailable on the server).
  */
 function VerifyFormContent() {
+  const { locale, t } = useI18n();
   const router = useRouter();
   const searchParams = useSearchParams();
   const channelParam = (searchParams.get('channel') || searchParams.get('type')) as
@@ -167,6 +73,8 @@ function VerifyFormContent() {
     verifyOtpAction,
     {},
   );
+  const { visibleState: visibleAlertState, onFormActivity } =
+    useDismissedActionState(state);
 
   /* SSR-safe: initialize to null/false; single mount effect hydrates from sessionStorage */
   const [draft, setDraft] = useState<VerificationDraft | null>(null);
@@ -174,14 +82,55 @@ function VerifyFormContent() {
   const draftLoaded = useRef(false);
 
   const [reenteredIdentifier, setReenteredIdentifier] = useState('');
+  const [identifierError, setIdentifierError] = useState<string | undefined>();
+  const [codeError, setCodeError] = useState<string | undefined>();
+  const [dismissedServer, setDismissedServer] = useState<{
+    ref: AuthActionResult;
+    fields: Set<string>;
+  } | null>(null);
+  const identifierBlurredRef = useRef(false);
+  const hasSubmittedRef = useRef(false);
 
-  // SSR-deterministic initial state (0/false); restored asynchronously on client mount
-  const [cooldown, setCooldown] = useState<number>(0);
-  const [isCooldownHydrated, setIsCooldownHydrated] = useState<boolean>(false);
-  const cooldownDeadlineRef = useRef<number | null>(null);
-  const [resendError, setResendError] = useState<string | null>(null);
+  const activeIdentifier = useMemo(() => {
+    const normalizedReentered =
+      channelParam === 'phone'
+        ? normalizeBdPhone(reenteredIdentifier) ?? reenteredIdentifier.trim()
+        : reenteredIdentifier.trim().toLowerCase();
+    return draft?.normalized_identifier || normalizedReentered || null;
+  }, [channelParam, draft?.normalized_identifier, reenteredIdentifier]);
+  const activeContactKey =
+    channelParam && activeIdentifier ? `${channelParam}:${activeIdentifier}` : null;
+  const activeContactRef = useRef<string | null>(activeContactKey);
+  useEffect(() => {
+    activeContactRef.current = activeContactKey;
+  }, [activeContactKey]);
+
+  // Cooldown managed cleanly via shared monotonic + wall-clock hook
+  const {
+    cooldown,
+    isCooldownHydrated,
+    startCooldown,
+    startCooldownFromIso,
+    clearCooldown,
+  } = useResendCooldown({
+    channel: channelParam,
+    identifier: activeIdentifier,
+    searchParams,
+    consumeUrlParams: true,
+  });
+  const [resendError, setResendError] = useState<ActionErrorLike | null>(null);
   const [resendSuccess, setResendSuccess] = useState<string | null>(null);
   const [isResending, setIsResending] = useState(false);
+
+  const stateRef = useRef(state);
+  const resendErrorRef = useRef(resendError);
+  const handledRedirectStateRef = useRef<AuthActionResult | null>(null);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+  useEffect(() => {
+    resendErrorRef.current = resendError;
+  }, [resendError]);
 
   /** Draft loading: single-responsibility mount effect, runs exactly once. */
   useEffect(() => {
@@ -196,41 +145,14 @@ function VerifyFormContent() {
     setIsDraftExpired(expired);
   }, [channelParam]);
 
-  /** Restore cooldown from query params or sessionStorage after mount (SSR-safe). */
-  useEffect(() => {
-    let cancelled = false;
-    const initial = computeInitialCooldown(channelParam, searchParams, Date.now());
-    if (initial.deadlineMs && initial.deadlineMs > Date.now()) {
-      cooldownDeadlineRef.current = initial.deadlineMs;
-      const contactIdentifier =
-        draft?.normalized_identifier ||
-        getRawVerificationDraft()?.normalized_identifier ||
-        reenteredIdentifier;
-      setPersistedCooldown(
-        channelParam,
-        initial.deadlineMs,
-        initial.originalSeconds,
-        Date.now(),
-        contactIdentifier,
-      );
-    }
-
-    queueMicrotask(() => {
-      if (cancelled) return;
-      if (initial.seconds > 0) {
-        setCooldown(initial.seconds);
-      }
-      setIsCooldownHydrated(true);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [channelParam, searchParams, draft, reenteredIdentifier]);
-
   /** Successful verification navigation & draft clearance. */
   useEffect(() => {
-    if (state?.success && state?.redirectTo) {
+    if (
+      state?.success &&
+      state?.redirectTo &&
+      handledRedirectStateRef.current !== state
+    ) {
+      handledRedirectStateRef.current = state;
       const { draft: currentDraft } = loadVerificationDraft(
         channelParam,
         Date.now(),
@@ -241,116 +163,57 @@ function VerifyFormContent() {
         getRawVerificationDraft()?.normalized_identifier ||
         reenteredIdentifier;
 
-      cooldownDeadlineRef.current = null;
-      clearPersistedCooldown(channelParam, contactIdentifier);
+      clearCooldown(contactIdentifier);
       if (currentDraft || getRawVerificationDraft()) {
         clearVerificationDraft();
       }
       router.push(state.redirectTo);
     }
-  }, [state, router, channelParam, reenteredIdentifier]);
-
-  /** Cooldown timer: single-responsibility effect computing remaining time from deadline on each tick. */
-  useEffect(() => {
-    if (cooldown <= 0) return;
-
-    if (!cooldownDeadlineRef.current) {
-      const initial = computeInitialCooldown(channelParam, searchParams, Date.now());
-      if (initial.deadlineMs && initial.deadlineMs > Date.now()) {
-        cooldownDeadlineRef.current = initial.deadlineMs;
-      } else {
-        cooldownDeadlineRef.current = Date.now() + cooldown * 1000;
-      }
-    }
-
-    const timer = setTimeout(() => {
-      const deadline = cooldownDeadlineRef.current;
-      if (!deadline) {
-        setCooldown(0);
-        return;
-      }
-      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      setCooldown(remaining);
-      if (remaining <= 0) {
-        cooldownDeadlineRef.current = null;
-        const contactIdentifier =
-          draft?.normalized_identifier ||
-          getRawVerificationDraft()?.normalized_identifier ||
-          reenteredIdentifier;
-        clearPersistedCooldown(channelParam, contactIdentifier);
-      }
-    }, 1000);
-
-    return () => clearTimeout(timer);
-  }, [cooldown, channelParam, searchParams, draft, reenteredIdentifier]);
-
-  /** Consume one-time cooldown query parameter to ensure clean browser history on reload. */
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.history?.replaceState) return;
-    if (
-      searchParams.has('cooldown') ||
-      searchParams.has('cooldownUntil') ||
-      searchParams.has('resendAvailableAt') ||
-      searchParams.has('resend_available_at')
-    ) {
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.delete('cooldown');
-        url.searchParams.delete('cooldownUntil');
-        url.searchParams.delete('resendAvailableAt');
-        url.searchParams.delete('resend_available_at');
-        window.history.replaceState(null, '', url.pathname + (url.search ? url.search : ''));
-      } catch {
-        // Ignore URL parsing errors in mocked test environments
-      }
-    }
-  }, [searchParams]);
+  }, [state, router, channelParam, reenteredIdentifier, clearCooldown]);
 
   /**
    * Handles resend: calls server action, updates or creates draft on success.
    * If updateVerificationDraftExpiry returns null (expired or cleared draft), falls back
    * to saveVerificationDraft while preserving the original draft context.
    */
-  const handleResend = async () => {
-    if (!channelParam || cooldown > 0) return;
+  const handleResend = useCallback(async () => {
+    if (!channelParam || cooldown > 0 || isResending || isPending) return;
+
+    const requestChannel = channelParam;
+    const identifierToSend = activeIdentifier ?? '';
+    const requestKey =
+      requestChannel && identifierToSend ? `${requestChannel}:${identifierToSend}` : null;
 
     setIsResending(true);
     setResendError(null);
     setResendSuccess(null);
 
     try {
-      const identifierToSend = draft?.normalized_identifier || reenteredIdentifier.trim();
-      const result = await resendOtpAction(channelParam, identifierToSend);
+      const result = await resendOtpAction(requestChannel, identifierToSend);
+
+      if (activeContactRef.current !== requestKey) {
+        return;
+      }
 
       if (result.error) {
-        setResendError(result.error);
+        setResendError(result);
+        if (typeof result.retryAfterSeconds === 'number' && result.retryAfterSeconds > 0) {
+          startCooldown(result.retryAfterSeconds, undefined, identifierToSend);
+        }
       } else {
-        setResendSuccess('Verification code sent successfully.');
-        const availableAtRaw = (result as { resendAvailableAt?: string }).resendAvailableAt;
-        const availableAtMs = availableAtRaw ? Date.parse(availableAtRaw) : NaN;
-        const hasValidAvailableAt = Number.isFinite(availableAtMs) && availableAtMs > Date.now();
-        const cappedAvailableAtMs = hasValidAvailableAt
-          ? Math.min(availableAtMs, Date.now() + MAX_COOLDOWN_DURATION_SECONDS * 1000)
-          : null;
-        const cooldownSecs =
-          cappedAvailableAtMs !== null
-            ? Math.max(0, Math.ceil((cappedAvailableAtMs - Date.now()) / 1000))
-            : 60;
-        const deadlineMs =
-          cappedAvailableAtMs !== null
-            ? cappedAvailableAtMs
-            : Date.now() + cooldownSecs * 1000;
-
-        cooldownDeadlineRef.current = deadlineMs;
-        setPersistedCooldown(channelParam, deadlineMs, cooldownSecs, Date.now());
-        setCooldown(cooldownSecs);
+        setResendSuccess(t('auth.common.verificationCodeSentToast'));
+        startCooldownFromIso(
+          (result as { resendAvailableAt?: string }).resendAvailableAt,
+          60,
+          identifierToSend,
+        );
         if (result.expiresInSeconds) {
           const updated = identifierToSend
             ? updateVerificationDraftExpiry(
                 result.expiresInSeconds,
                 result.contactMasked,
                 Date.now(),
-                channelParam,
+                requestChannel,
                 identifierToSend,
               )
             : null;
@@ -358,7 +221,7 @@ function VerifyFormContent() {
             updated ??
             (identifierToSend
               ? saveFallbackVerificationDraft({
-                  channel: channelParam,
+                  channel: requestChannel,
                   identifier: identifierToSend,
                   contactMasked: result.contactMasked || draft?.contact_masked,
                   expiresInSeconds: result.expiresInSeconds,
@@ -372,17 +235,132 @@ function VerifyFormContent() {
         }
       }
     } catch {
-      setResendError('Failed to resend verification code. Please try again.');
+      if (activeContactRef.current === requestKey) {
+        setResendError({ error: t('auth.verify.resendFailedError') });
+      }
     } finally {
       setIsResending(false);
     }
-  };
+  }, [
+    activeIdentifier,
+    channelParam,
+    cooldown,
+    draft,
+    isPending,
+    isResending,
+    startCooldown,
+    startCooldownFromIso,
+    t,
+  ]);
+
+  const handleDismissResendSuccess = useCallback(() => {
+    setResendSuccess(null);
+  }, []);
+
+  const dismissServerField = useCallback(
+    (field: string) =>
+      setDismissedServer((prev) => {
+        const currentState = stateRef.current;
+        if (!currentState?.fieldErrors?.[field]) return prev;
+        if (prev?.ref === currentState && prev.fields.has(field)) return prev;
+        const fields = new Set(
+          prev?.ref === currentState ? prev.fields : [],
+        );
+        fields.add(field);
+        return { ref: currentState, fields };
+      }),
+    [],
+  );
+
+  const handleFormActivity = useCallback(
+    (e: SyntheticEvent<HTMLFormElement>) => {
+      onFormActivity(e);
+      if (
+        resendErrorRef.current &&
+        (e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLTextAreaElement ||
+          e.target instanceof HTMLSelectElement)
+      ) {
+        setResendError(null);
+      }
+    },
+    [onFormActivity],
+  );
+
+  const handleIdentifierChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const v = e.target.value;
+      setReenteredIdentifier(v);
+      if (channelParam) {
+        const nextNormalized =
+          channelParam === 'phone'
+            ? normalizeBdPhone(v) ?? v.trim()
+            : v.trim().toLowerCase();
+        activeContactRef.current = nextNormalized
+          ? `${channelParam}:${nextNormalized}`
+          : null;
+      }
+      setResendError(null);
+      setResendSuccess(null);
+      dismissServerField('identifier');
+      if (channelParam === 'email') {
+        const check = validateEmailLive(v, locale);
+        setIdentifierError(check.ok ? undefined : check.error);
+      } else {
+        const check = validateBdPhoneOnChange(v, identifierBlurredRef.current, locale);
+        if (check.resetBlurred) identifierBlurredRef.current = false;
+        setIdentifierError(check.error);
+      }
+    },
+    [channelParam, dismissServerField, locale],
+  );
+
+  const handleIdentifierBlur = useCallback(
+    (e: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (!e.target.value.trim()) {
+        identifierBlurredRef.current = false;
+        return;
+      }
+      identifierBlurredRef.current = true;
+      const check =
+        channelParam === 'email'
+          ? validateEmail(e.target.value, locale)
+          : validateBdPhone(e.target.value, locale);
+      if (!check.ok) setIdentifierError(check.error);
+      else {
+        if (channelParam === 'email') {
+          setReenteredIdentifier(check.value);
+        }
+        setIdentifierError(undefined);
+      }
+    },
+    [channelParam, locale],
+  );
+
+  const handleTokenChange = useCallback(() => {
+    dismissServerField('token');
+    dismissServerField('code');
+    setCodeError(undefined);
+  }, [dismissServerField]);
+
+  const handleTokenBlur = useCallback(
+    (e: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (!hasSubmittedRef.current) return;
+      if (!e.target.value.trim()) return;
+      const check = validateOtp(e.target.value, locale);
+      setCodeError(check.ok ? undefined : check.error);
+    },
+    [locale],
+  );
 
   if (!channelParam || !['email', 'phone'].includes(channelParam)) {
     return (
-      <div className="text-center text-sm text-red-600">
-        Invalid verification link. Please go back and try again.
-      </div>
+      <Alert
+        variant="error_retryable"
+        action={{ label: t('auth.verify.backToSignIn'), href: '/login' }}
+      >
+        {t('auth.verify.invalidLinkAlert')}
+      </Alert>
     );
   }
 
@@ -390,16 +368,73 @@ function VerifyFormContent() {
   const instructionText =
     channelParam === 'email'
       ? maskedDisplay
-        ? `Enter the verification code sent to ${maskedDisplay}.`
-        : 'Enter the verification code sent to your email.'
+        ? t('auth.verify.instructionEmailMasked', { masked: maskedDisplay })
+        : t('auth.verify.instructionEmailGeneric')
       : maskedDisplay
-        ? `Enter the verification code sent to ${maskedDisplay} via SMS.`
-        : 'Enter the verification code sent to your phone via SMS.';
+        ? t('auth.verify.instructionPhoneMasked', { masked: maskedDisplay })
+        : t('auth.verify.instructionPhoneGeneric');
+
+  const serverFieldError = (field: string) =>
+    dismissedServer?.ref === state && dismissedServer.fields.has(field)
+      ? undefined
+      : state?.fieldErrors?.[field];
 
   return (
     <div className="flex flex-col gap-6">
       <form
         action={formAction}
+        noValidate
+        onFocusCapture={handleFormActivity}
+        onChangeCapture={handleFormActivity}
+        onSubmit={(e) => {
+          hasSubmittedRef.current = true;
+          const form = e.currentTarget;
+          let invalid = false;
+          let invalidIdentifier = false;
+          let invalidCode = false;
+          if (!draft) {
+            const check =
+              channelParam === 'email'
+                ? validateEmail(reenteredIdentifier, locale)
+                : validateBdPhone(reenteredIdentifier, locale);
+            if (!check.ok) {
+              if (channelParam === 'phone' && reenteredIdentifier.trim()) {
+                identifierBlurredRef.current = true;
+              }
+              setIdentifierError(check.error);
+              invalid = true;
+              invalidIdentifier = true;
+            } else {
+              setIdentifierError(undefined);
+              if (channelParam === 'email') {
+                const emailEl = form.elements.namedItem('identifier') as HTMLInputElement | null;
+                if (emailEl) emailEl.value = check.value;
+              }
+            }
+          }
+          const code = validateOtp(
+            (form.elements.namedItem('token') as HTMLInputElement).value,
+            locale,
+          );
+          if (!code.ok) {
+            setCodeError(code.error);
+            invalid = true;
+            invalidCode = true;
+          } else {
+            setCodeError(undefined);
+          }
+          if (invalid) {
+            e.preventDefault();
+            const targetSelector = invalidIdentifier
+              ? '#identifier, [name="identifier"]:not([type="hidden"])'
+              : invalidCode
+                ? '#token, [name="token"]:not([type="hidden"])'
+                : null;
+            if (targetSelector) {
+              form.querySelector<HTMLElement>(targetSelector)?.focus();
+            }
+          }
+        }}
         className="flex flex-col gap-4"
       >
         <input type="hidden" name="channel" value={channelParam} />
@@ -416,97 +451,122 @@ function VerifyFormContent() {
           />
         ) : (
           <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="identifier"
-              className="text-sm font-medium text-foreground"
-            >
-              {channelParam === 'email' ? 'Email Address' : 'Phone Number'}
-            </label>
-            <input
+            <MemoizedInput
               id="identifier"
               name="identifier"
-              type={channelParam === 'email' ? 'email' : 'tel'}
+              variant={channelParam === 'email' ? 'email' : 'phone_bd'}
+              label={
+                channelParam === 'email'
+                  ? t('auth.common.emailAddressLabel')
+                  : t('auth.common.phoneLabel')
+              }
               required
               value={reenteredIdentifier}
-              onChange={(e) => setReenteredIdentifier(e.target.value)}
-              disabled={isPending}
-              className="h-11 w-full rounded-lg border border-foreground/20 bg-background px-3 text-base text-foreground placeholder:text-foreground/40 focus:border-foreground focus:outline-none disabled:opacity-50"
-              placeholder={channelParam === 'email' ? 'you@example.com' : '+88017...'}
+              error={identifierError ?? serverFieldError('identifier')}
+              onChange={handleIdentifierChange}
+              onBlur={handleIdentifierBlur}
+              readOnly={isPending || isResending}
+              placeholder={
+                channelParam === 'email'
+                  ? t('auth.common.emailPlaceholder')
+                  : t('auth.common.phonePlaceholder')
+              }
             />
             {isDraftExpired && (
-              <p className="text-xs text-amber-600 dark:text-amber-400">
-                Verification draft expired. Please re-enter your{' '}
-                {channelParam === 'email' ? 'email' : 'phone number'}.
-              </p>
+              <Alert variant="warning">
+                {channelParam === 'email'
+                  ? t('auth.verify.draftExpiredEmail')
+                  : t('auth.verify.draftExpiredPhone')}
+              </Alert>
             )}
           </div>
         )}
 
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="token" className="text-sm font-medium text-foreground">
-            {instructionText}
-          </label>
-          <input
-            id="token"
-            name="token"
-            type="text"
-            required
-            disabled={isPending}
-            className="h-11 w-full rounded-lg border border-foreground/20 bg-background px-3 text-base text-foreground placeholder:text-foreground/40 focus:border-foreground focus:outline-none disabled:opacity-50"
-            placeholder="Verification code"
-          />
-        </div>
+        <MemoizedInput
+          id="token"
+          name="token"
+          variant="otp_6"
+          label={instructionText}
+          required
+          readOnly={isPending}
+          error={codeError ?? serverFieldError('token') ?? serverFieldError('code')}
+          onChange={handleTokenChange}
+          onBlur={handleTokenBlur}
+        />
 
-        {state.error && (
-          <p role="alert" className="text-sm text-red-600">
-            {state.error}
-          </p>
-        )}
+        <AuthAlert result={visibleAlertState} />
 
-        <button
+        <Button
           type="submit"
-          disabled={isPending}
-          className="mt-2 h-11 w-full rounded-lg bg-foreground font-medium text-background transition-colors hover:bg-foreground/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50"
+          size="lg"
+          fullWidth
+          isLoading={isPending}
+          loadingText={t('auth.verify.submittingButton')}
         >
-          {isPending ? 'Verifying...' : 'Verify Code'}
-        </button>
+          {t('auth.verify.submitButton')}
+        </Button>
       </form>
 
-      <div className="flex flex-col items-center gap-2">
-        <button
-          type="button"
-          disabled={!isCooldownHydrated || cooldown > 0 || isResending}
-          onClick={() => handleResend()}
-          className="text-sm font-medium text-foreground underline underline-offset-4 hover:text-foreground/80 disabled:opacity-50"
-        >
-          {isResending
-            ? 'Sending...'
-            : cooldown > 0
-              ? `Resend code in ${cooldown}s`
-              : 'Resend verification code'}
-        </button>
+      <div className="flex flex-col items-center gap-2 text-body-sm text-text-secondary">
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          <span>{t('auth.common.didNotReceiveCode')}</span>
+          <Button
+            variant="link"
+            isLoading={isResending}
+            loadingText={t('auth.common.sending')}
+            disabled={!isCooldownHydrated || cooldown > 0 || isResending}
+            onClick={handleResend}
+            className={cooldown > 0 ? 'no-underline tabular-nums' : 'underline-offset-4'}
+          >
+            {cooldown > 0
+              ? t('auth.common.resendCodeIn', {
+                  countdown: formatCountdown(cooldown),
+                })
+              : t('auth.common.resendCode')}
+          </Button>
+          <div
+            role="region"
+            aria-live="polite"
+            aria-label={t('auth.common.resendCooldownAria')}
+            className="sr-only"
+          >
+            {isCooldownHydrated && cooldown > 0
+              ? t('auth.common.resendCooldownStartedSr')
+              : isCooldownHydrated && cooldown === 0
+                ? t('auth.common.resendCooldownReadySr')
+                : ''}
+          </div>
+        </div>
 
-        {resendError && (
-          <p role="alert" className="text-sm text-red-600 text-center">
-            {resendError}
-          </p>
-        )}
+        <AuthAlert result={resendError} />
         {resendSuccess && (
-          <p role="alert" className="text-sm text-green-600 text-center">
+          <Toast
+            variant="success"
+            role="status"
+            ariaLive="polite"
+            autoDismissMs={4000}
+            onDismiss={handleDismissResendSuccess}
+          >
             {resendSuccess}
-          </p>
+          </Toast>
         )}
       </div>
     </div>
   );
 }
-
 /**
  * Verify form wrapped in Suspense boundary for Next.js searchParams compatibility.
  */
 export function VerifyForm() {
+  const { t } = useI18n();
   return (
-    <Suspense fallback={<div className="text-sm text-center">Loading...</div>}>
+    <Suspense
+      fallback={
+        <div role="status" className="text-center text-body-sm text-text-secondary">
+          {t('common.actions.loading')}
+        </div>
+      }
+    >
       <VerifyFormContent />
     </Suspense>
   );

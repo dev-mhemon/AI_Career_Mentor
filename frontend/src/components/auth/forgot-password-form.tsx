@@ -1,31 +1,129 @@
 "use client";
 
-import { useActionState, useState, useEffect, useRef } from "react";
+import {
+  memo,
+  type ChangeEvent,
+  useActionState,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { forgotPasswordAction, type AuthActionResult } from "@/lib/auth/actions";
+import {
+  AuthAlert,
+  focusFirstInvalidControl,
+  isCooldownWaitResult,
+  useDismissedActionState,
+} from "@/components/auth/auth-alert";
+import { formatCountdown } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Tabs } from "@/components/ui/tabs";
 import {
   saveVerificationDraft,
   loadVerificationDraft,
   clearVerificationDraft,
+  setPersistedCooldown,
+  MAX_COOLDOWN_DURATION_SECONDS,
   type VerificationChannel,
   type VerificationDraft,
 } from "@/lib/auth/verification-draft";
+import { useResendCooldown } from "@/lib/auth/use-resend-cooldown";
+import {
+  validateBdPhone,
+  validateEmail,
+} from "@/lib/validation/auth-schemas";
+import { useI18n } from "@/lib/i18n";
+
+const MemoizedTabs = memo(Tabs);
+const MemoizedInput = memo(Input);
 
 /**
  * Screen 05: Password Recovery Form component.
  * Dispatches password recovery challenge (EP-A08) and persists R18 recovery draft.
  */
 export function ForgotPasswordForm() {
+  const { locale, t } = useI18n();
   const [state, formAction, isPending] = useActionState<
     AuthActionResult,
     FormData
   >(forgotPasswordAction, {});
 
+  const forgotTabItems = useMemo(
+    () => [
+      { id: "email", label: t("auth.common.emailTab"), panel: null },
+      { id: "phone", label: t("auth.common.phoneTab"), panel: null },
+    ],
+    [t],
+  );
+
   const [channel, setChannel] = useState<VerificationChannel>("email");
+  const [identifier, setIdentifier] = useState("");
+  const [clientError, setClientError] = useState<string | undefined>();
+  const {
+    visibleState: visibleAlertState,
+    isDismissed,
+    dismiss: dismissAlert,
+    onFormActivity,
+  } = useDismissedActionState(state);
+  const normalizedCandidate = useMemo(() => {
+    if (!identifier.trim()) return null;
+    const check =
+      channel === "email"
+        ? validateEmail(identifier)
+        : validateBdPhone(identifier);
+    return check.ok ? check.value : null;
+  }, [channel, identifier]);
+
+  const {
+    cooldown,
+    isCooldownHydrated,
+    startCooldown,
+    clearCooldown,
+  } = useResendCooldown({
+    channel,
+    identifier: normalizedCandidate,
+  });
+  const cooldownActionsRef = useRef({ startCooldown, clearCooldown });
+  useEffect(() => {
+    cooldownActionsRef.current = { startCooldown, clearCooldown };
+  }, [startCooldown, clearCooldown]);
+
+  const stateRef = useRef(state);
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
   const previousDraftRef = useRef<VerificationDraft | null>(null);
+  const submittedCooldownTargetRef = useRef<{
+    channel: VerificationChannel;
+    identifier: string;
+  } | null>(null);
 
   useEffect(() => {
     if (state?.error) {
+      const target = submittedCooldownTargetRef.current;
+      const isCooldown = isCooldownWaitResult(state);
+      if (isCooldown) {
+        const secs = Math.min(
+          typeof state.retryAfterSeconds === "number" &&
+            state.retryAfterSeconds > 0
+            ? state.retryAfterSeconds
+            : 60,
+          MAX_COOLDOWN_DURATION_SECONDS,
+        );
+        cooldownActionsRef.current.startCooldown(
+          secs,
+          undefined,
+          target?.identifier,
+        );
+      } else if (target) {
+        cooldownActionsRef.current.clearCooldown(target.identifier);
+      }
+      submittedCooldownTargetRef.current = null;
       if (previousDraftRef.current) {
         const originalExpiresAtMs = new Date(
           previousDraftRef.current.expires_at,
@@ -60,97 +158,180 @@ export function ForgotPasswordForm() {
     }
   }, [state]);
 
+  const handleTabChange = useCallback(
+    (id: string) => {
+      setChannel(id as VerificationChannel);
+      setIdentifier("");
+      setClientError(undefined);
+      dismissAlert();
+    },
+    [dismissAlert],
+  );
+
+  const handleIdentifierChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      setIdentifier(e.target.value);
+      if (stateRef.current?.fieldErrors?.identifier) dismissAlert();
+      setClientError(undefined);
+    },
+    [dismissAlert],
+  );
+
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex w-full rounded-lg bg-foreground/5 p-1">
-        <button
-          type="button"
-          onClick={() => setChannel("email")}
-          className={`flex-1 rounded-md py-2 text-sm font-medium transition-colors ${
-            channel === "email"
-              ? "bg-background text-foreground shadow-sm"
-              : "text-foreground/60 hover:text-foreground"
-          }`}
-        >
-          Email
-        </button>
-        <button
-          type="button"
-          onClick={() => setChannel("phone")}
-          className={`flex-1 rounded-md py-2 text-sm font-medium transition-colors ${
-            channel === "phone"
-              ? "bg-background text-foreground shadow-sm"
-              : "text-foreground/60 hover:text-foreground"
-          }`}
-        >
-          Phone
-        </button>
-      </div>
+      <MemoizedTabs
+        aria-label={t("auth.forgotPassword.methodAria")}
+        variant="segmented_pill"
+        idPrefix="forgot"
+        hidePanels
+        disabled={isPending}
+        value={channel}
+        onValueChange={handleTabChange}
+        items={forgotTabItems}
+      />
 
-      <form
-        action={formAction}
-        onSubmit={(e) => {
-          const form = e.currentTarget;
-          const identifier = (
-            form.elements.namedItem("identifier") as HTMLInputElement
-          )?.value;
-          if (identifier) {
+      <div
+        role="tabpanel"
+        id="forgot-panel"
+        aria-label={
+          channel === "email"
+            ? t("auth.forgotPassword.panelEmailAria")
+            : t("auth.forgotPassword.panelPhoneAria")
+        }
+      >
+        <form
+          action={formAction}
+          noValidate
+          onFocusCapture={onFormActivity}
+          onChangeCapture={onFormActivity}
+          onSubmit={(e) => {
+            if (cooldown > 0) {
+              e.preventDefault();
+              return;
+            }
+            const form = e.currentTarget;
+            const check =
+              channel === "email"
+                ? validateEmail(identifier, locale)
+                : validateBdPhone(identifier, locale);
+            if (!check.ok) {
+              e.preventDefault();
+              setClientError(check.error);
+              focusFirstInvalidControl(form);
+              return;
+            }
+            const normalized = check.value;
+            setClientError(undefined);
+            if (channel === "email") {
+              const el = form.elements.namedItem("identifier") as HTMLInputElement | null;
+              if (el) el.value = normalized;
+            }
             const { draft: existing } = loadVerificationDraft(null, Date.now());
             if (existing) {
               previousDraftRef.current = existing;
             }
-            saveVerificationDraft({
-              channel: identifier.includes("@") ? "email" : "phone",
-              identifier,
+            const savedDraft = saveVerificationDraft({
+              channel,
+              identifier: normalized,
               context: "password_recovery",
             });
-          }
-        }}
-        className="flex flex-col gap-4"
-      >
-        <div className="flex flex-col gap-1.5">
-          <label
-            htmlFor="identifier"
-            className="text-sm font-medium text-foreground"
-          >
-            {channel === "email" ? "Registered Email" : "Registered Phone Number"}
-          </label>
-          <input
-            id="identifier"
-            name="identifier"
-            type={channel === "email" ? "email" : "tel"}
-            autoComplete={channel === "email" ? "email" : "tel"}
-            required
-            disabled={isPending}
-            className="h-11 w-full rounded-lg border border-foreground/20 bg-background px-3 text-base text-foreground placeholder:text-foreground/40 focus:border-foreground focus:outline-none disabled:opacity-50"
-            placeholder={
-              channel === "email" ? "you@example.com" : "+8801712345678"
+            if (!savedDraft) {
+              e.preventDefault();
+              setClientError(t("auth.forgotPassword.storageUnavailableError"));
+              return;
+            }
+            submittedCooldownTargetRef.current = { channel, identifier: normalized };
+            const nowMs = Date.now();
+            setPersistedCooldown(channel, nowMs + 60 * 1000, 60, nowMs, normalized);
+          }}
+          className="flex flex-col gap-4"
+        >
+          {channel === "email" ? (
+            <MemoizedInput
+              key="email"
+              id="identifier"
+              name="identifier"
+              variant="email"
+              label={t("auth.common.emailLabel")}
+              required
+              readOnly={isPending}
+              value={identifier}
+              error={
+                clientError ??
+                (isDismissed ? undefined : state?.fieldErrors?.identifier)
+              }
+              onChange={handleIdentifierChange}
+              placeholder={t("auth.common.emailPlaceholder")}
+            />
+          ) : (
+            <MemoizedInput
+              key="phone"
+              id="identifier"
+              name="identifier"
+              variant="phone_bd"
+              label={t("auth.common.phoneLabel")}
+              required
+              readOnly={isPending}
+              value={identifier}
+              error={
+                clientError ??
+                (isDismissed ? undefined : state?.fieldErrors?.identifier)
+              }
+              onChange={handleIdentifierChange}
+              placeholder={t("auth.common.phonePlaceholder")}
+            />
+          )}
+
+          <AuthAlert
+            result={
+              isCooldownWaitResult(visibleAlertState) ? null : visibleAlertState
             }
           />
-        </div>
 
-        {state?.error && (
-          <p role="alert" className="text-sm text-red-600">
-            {state.error}
-          </p>
-        )}
+          <Button
+            type="submit"
+            size="lg"
+            fullWidth
+            isLoading={isPending}
+            loadingText={t("auth.forgotPassword.submittingButton")}
+            disabled={cooldown > 0 || isPending}
+          >
+            {t("auth.forgotPassword.submitButton")}
+          </Button>
+          {cooldown > 0 && (
+            <p
+              className="text-center text-body-sm text-text-secondary tabular-nums"
+              aria-live="off"
+              data-testid="forgot-password-cooldown"
+            >
+              {t("auth.forgotPassword.resendAvailableInPrefix")}{" "}
+              <span className="font-mono font-medium">
+                {formatCountdown(cooldown)}
+              </span>
+            </p>
+          )}
+          <div
+            role="region"
+            aria-live="polite"
+            aria-label={t("auth.forgotPassword.cooldownAria")}
+            className="sr-only"
+          >
+            {isCooldownHydrated && cooldown > 0
+              ? t("auth.forgotPassword.cooldownStartedSr")
+              : isCooldownHydrated && cooldown === 0
+                ? t("auth.forgotPassword.cooldownReadySr")
+                : ""}
+          </div>
+        </form>
+      </div>
 
-        <button
-          type="submit"
-          disabled={isPending}
-          className="mt-2 h-11 w-full rounded-lg bg-foreground font-medium text-background transition-colors hover:bg-foreground/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50"
-        >
-          {isPending ? "Sending code…" : "Send Reset Code"}
-        </button>
-      </form>
-
-      <p className="text-center text-sm text-foreground/60">
-        Remember your password?{" "}
+      <p className="text-center text-body-sm text-text-secondary">
+        {t("auth.forgotPassword.rememberPasswordPrompt")}{" "}
         <Link
           href="/login"
-          className="font-medium text-foreground underline underline-offset-4 hover:text-foreground/80"
+          className="font-medium text-text-link underline underline-offset-4 hover:text-text-link-hover"
         >
-          Sign in
+          {t("auth.forgotPassword.signInLink")}
         </Link>
       </p>
     </div>

@@ -1,7 +1,13 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { fail } from '../../common/http.js';
+import type { AuthAbuseControl } from '../abuse-control/abuse-control.service.js';
 import { DatabaseService } from './database.service.js';
+import {
+  ORPHAN_ABANDONMENT_WINDOW_MS,
+  hasOAuthProviderMetadata,
+  purgeOrphanedAuthByContact,
+} from './orphaned-auth-cleanup.js';
 import { OtpSecretStore } from './otp-secret-store.service.js';
 
 export interface PendingPhoneIdentity {
@@ -29,7 +35,7 @@ export function maskPhone(phone: string): string {
 }
 
 /**
- * SMS registration and OTP delivery provider backed by TextBee REST API with local Mailpit fallback in non-production.
+ * SMS registration and OTP delivery provider backed exclusively by TextBee REST API.
  */
 @Injectable()
 export class TextBeeSmsProvider {
@@ -39,6 +45,7 @@ export class TextBeeSmsProvider {
     @Optional() private readonly config?: ConfigService,
     @Optional() private readonly database?: DatabaseService,
     @Optional() private readonly otpStore?: OtpSecretStore,
+    @Optional() private readonly abuse?: AuthAbuseControl,
   ) {}
 
   private getServiceRoleKey(): string | undefined {
@@ -48,56 +55,8 @@ export class TextBeeSmsProvider {
     );
   }
 
-  // [ORIGINAL] Pre-fallback isConfigured():
-  // isConfigured(): boolean {
-  //   const apiKey = this.config?.get<string>('TEXTBEE_API_KEY')?.trim();
-  //   if (apiKey) return true;
-  //   const isProd =
-  //     (this.config?.get<string>('NODE_ENV') || process.env.NODE_ENV) ===
-  //     'production';
-  //   if (!isProd) {
-  //     const mailpit = this.config?.get<string>('MAILPIT_URL')?.trim();
-  //     if (mailpit) return true;
-  //   }
-  //   return false;
-  // }
-  private resolveDeliveryMode(): 'textbee' | 'mailpit' | 'unconfigured' {
-    const isProd =
-      (this.config?.get<string>('NODE_ENV') || process.env.NODE_ENV) ===
-      'production';
-    const smsProvider = this.config
-      ?.get<string>('SMS_PROVIDER')
-      ?.trim()
-      .toLowerCase();
-    const apiKey = this.config?.get<string>('TEXTBEE_API_KEY')?.trim();
-    const deviceId = this.config?.get<string>('TEXTBEE_DEVICE_ID')?.trim();
-    const mailpitUrl = this.config?.get<string>('MAILPIT_URL')?.trim();
-
-    if (isProd) {
-      return apiKey ? 'textbee' : 'unconfigured';
-    }
-
-    if (smsProvider === 'mailpit') {
-      return mailpitUrl ? 'mailpit' : 'unconfigured';
-    }
-
-    if (smsProvider === 'textbee') {
-      return apiKey ? 'textbee' : 'unconfigured';
-    }
-
-    if (apiKey && (deviceId || !mailpitUrl)) {
-      return 'textbee';
-    }
-
-    if (mailpitUrl) {
-      return 'mailpit';
-    }
-
-    return 'unconfigured';
-  }
-
   isConfigured(): boolean {
-    return this.resolveDeliveryMode() !== 'unconfigured';
+    return Boolean(this.config?.get<string>('TEXTBEE_API_KEY')?.trim());
   }
 
   ready(): void {
@@ -128,17 +87,8 @@ export class TextBeeSmsProvider {
   async checkDeliveryHealth(_signal?: AbortSignal): Promise<void> {
     void _signal;
     this.ready();
-    // [ORIGINAL] Pre-fallback checkDeliveryHealth():
-    // const apiKey = this.config?.get<string>('TEXTBEE_API_KEY')?.trim();
-    // if (apiKey) return;
-    // const isProd =
-    //   (this.config?.get<string>('NODE_ENV') || process.env.NODE_ENV) ===
-    //   'production';
-    // if (!isProd) {
-    //   const mailpit = this.config?.get<string>('MAILPIT_URL')?.trim();
-    //   if (mailpit) return;
-    // }
-    if (this.resolveDeliveryMode() !== 'unconfigured') return;
+    const apiKey = this.config?.get<string>('TEXTBEE_API_KEY')?.trim();
+    if (apiKey) return;
     fail(
       503,
       'SERVICE_UNAVAILABLE',
@@ -154,6 +104,38 @@ export class TextBeeSmsProvider {
     return Number.isInteger(rawTimeout) && rawTimeout > 0 ? rawTimeout : 10000;
   }
 
+  private getSupabaseUrl(): string | undefined {
+    try {
+      return (
+        this.config?.get<string>('SUPABASE_URL') ??
+        this.config?.getOrThrow<string>('SUPABASE_URL')
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Purges any deleted or orphaned `auth.users` / `auth.identities` records holding `phone`
+   * when no active `public.users` account owns it. Returns `true` if a stale record was purged.
+   */
+  async purgeOrphanedByPhone(
+    phone: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    this.ready();
+    return purgeOrphanedAuthByContact({
+      channel: 'phone',
+      identifier: phone,
+      database: this.database,
+      supabaseUrl: this.getSupabaseUrl(),
+      serviceRoleKey: this.getServiceRoleKey(),
+      signal,
+      abuseControl: this.abuse,
+      preserveSendLimits: true,
+    });
+  }
+
   async findByPhone(
     phone: string,
     _signal?: AbortSignal,
@@ -166,23 +148,63 @@ export class TextBeeSmsProvider {
       `SELECT u.id,
               COALESCE(p.contact_value, u.phone) AS phone,
               u.phone_confirmed_at,
-              u.email_confirmed_at,
+              u.created_at,
               pu.verified_contact,
               p.verified_at AS provider_verified_at,
-              EXISTS (
-                SELECT 1 FROM public.user_auth_providers linked
-                 WHERE linked.user_id=u.id
-                   AND (linked.verified_at IS NOT NULL OR linked.provider IN ('google','facebook'))
-              ) AS has_protected_provider,
-              EXISTS (
-                SELECT 1 FROM auth.identities identity
-                 WHERE identity.user_id=u.id AND identity.provider IN ('google','facebook')
-              ) AS has_oauth_identity
+              (pu.id IS NOT NULL) AS has_app_user,
+              (u.deleted_at IS NOT NULL) AS is_deleted,
+              (
+                lower(COALESCE(u.raw_app_meta_data->>'provider', '')) IN ('google', 'facebook')
+                OR EXISTS (
+                  SELECT 1
+                    FROM jsonb_array_elements_text(
+                      CASE
+                        WHEN jsonb_typeof(u.raw_app_meta_data->'providers') = 'array'
+                          THEN u.raw_app_meta_data->'providers'
+                        ELSE '[]'::jsonb
+                      END
+                    ) p_el
+                   WHERE lower(p_el) IN ('google', 'facebook')
+                )
+                OR EXISTS (
+                  SELECT 1
+                    FROM auth.identities oi
+                   WHERE oi.user_id = u.id
+                     AND lower(oi.provider) IN ('google', 'facebook')
+                )
+              ) AS is_oauth_user
          FROM auth.users u
          LEFT JOIN public.users pu ON pu.id = u.id
          LEFT JOIN public.user_auth_providers p
            ON p.user_id = u.id AND p.provider = 'phone'
-        WHERE u.phone IN ($1, ltrim($1, '+')) OR p.contact_value IN ($1, ltrim($1, '+'))
+        WHERE u.deleted_at IS NULL
+          AND (u.phone IN ($1, ltrim($1, '+')) OR p.contact_value IN ($1, ltrim($1, '+')))
+          AND (
+            NOT (pu.id IS NULL AND COALESCE(u.created_at, NOW()) < NOW() - INTERVAL '15 minutes')
+            OR (
+              u.phone_confirmed_at IS NOT NULL
+              AND (
+                lower(COALESCE(u.raw_app_meta_data->>'provider', '')) IN ('google', 'facebook')
+                OR EXISTS (
+                  SELECT 1
+                    FROM jsonb_array_elements_text(
+                      CASE
+                        WHEN jsonb_typeof(u.raw_app_meta_data->'providers') = 'array'
+                          THEN u.raw_app_meta_data->'providers'
+                        ELSE '[]'::jsonb
+                      END
+                    ) p_el
+                   WHERE lower(p_el) IN ('google', 'facebook')
+                )
+                OR EXISTS (
+                  SELECT 1
+                    FROM auth.identities oi
+                   WHERE oi.user_id = u.id
+                     AND lower(oi.provider) IN ('google', 'facebook')
+                )
+              )
+            )
+          )
         ORDER BY
           COALESCE(p.contact_value IN ($1, ltrim($1, '+')), false) DESC,
           COALESCE(COALESCE(p.contact_value, u.phone) IN ($1, ltrim($1, '+')), false) DESC,
@@ -196,20 +218,38 @@ export class TextBeeSmsProvider {
       return null;
     }
     const row = rows[0];
+    const createdAtMs =
+      row.created_at !== undefined && row.created_at !== null
+        ? row.created_at instanceof Date
+          ? row.created_at.getTime()
+          : Date.parse(String(row.created_at))
+        : NaN;
+    const isConfirmed = Boolean(row.phone_confirmed_at);
+    const isOAuthUser = hasOAuthProviderMetadata(row);
+    if (
+      row.is_deleted === true ||
+      (row.has_app_user === false &&
+        (!isOAuthUser || !isConfirmed) &&
+        (isConfirmed ||
+          (Number.isFinite(createdAtMs) &&
+            Date.now() - createdAtMs >= ORPHAN_ABANDONMENT_WINDOW_MS)))
+    ) {
+      return null;
+    }
     const rawPhone = typeof row.phone === 'string' ? row.phone : normalized;
     const canonicalPhone = rawPhone.startsWith('+') ? rawPhone : `+${rawPhone}`;
     return {
       id: row.id,
       subject: row.id,
       phone: canonicalPhone,
-      verified: Boolean(
-        row.email_confirmed_at ||
-        row.phone_confirmed_at ||
-        row.verified_contact ||
-        row.provider_verified_at ||
-        row.has_protected_provider ||
-        row.has_oauth_identity,
-      ),
+      verified:
+        row.has_app_user === true
+          ? Boolean(row.verified_contact || row.provider_verified_at)
+          : Boolean(
+              row.verified_contact ||
+              row.provider_verified_at ||
+              (isOAuthUser && isConfirmed),
+            ),
     };
   }
 
@@ -230,48 +270,72 @@ export class TextBeeSmsProvider {
       ? AbortSignal.any([signal, timeoutSignal])
       : timeoutSignal;
 
-    let response: Response;
-    try {
-      response = await fetch(`${supabaseUrl}/auth/v1/admin/users`, {
-        method: 'POST',
-        headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          phone,
-          password,
-          phone_confirm: false,
-        }),
-        signal: combinedSignal,
-      });
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        (error.name === 'AbortError' ||
-          /timeout|timed out/i.test(error.message))
-      ) {
-        fail(504, 'PROVIDER_TIMEOUT', 'SMS provider timed out', [], true);
+    let response!: Response;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        response = await fetch(`${supabaseUrl}/auth/v1/admin/users`, {
+          method: 'POST',
+          headers: {
+            apikey: serviceRoleKey,
+            Authorization: `Bearer ${serviceRoleKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            phone,
+            password,
+            phone_confirm: false,
+          }),
+          signal: combinedSignal,
+        });
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          (error.name === 'AbortError' ||
+            /timeout|timed out/i.test(error.message))
+        ) {
+          fail(504, 'PROVIDER_TIMEOUT', 'SMS provider timed out', [], true);
+        }
+        fail(
+          502,
+          'SMS_PROVIDER_ERROR',
+          'GoTrue createUser failed with network error',
+          [],
+          true,
+        );
       }
-      fail(
-        502,
-        'SMS_PROVIDER_ERROR',
-        'GoTrue createUser failed with network error',
-        [],
-        true,
-      );
-    }
 
-    if (response.status === 422) {
-      const err = (await response.json().catch(() => null)) as any;
-      if (
-        err?.error_code === 'phone_exists' ||
-        err?.code === 'phone_exists' ||
-        /exists|already/i.test(err?.msg || '')
-      ) {
-        fail(409, 'CONTACT_ALREADY_REGISTERED', 'Contact already registered');
+      if (response.status === 422) {
+        const err = (await response.json().catch(() => null)) as any;
+        if (
+          err?.error_code === 'phone_exists' ||
+          err?.code === 'phone_exists' ||
+          /exists|already/i.test(err?.msg || '')
+        ) {
+          if (
+            attempt === 0 &&
+            (await this.purgeOrphanedByPhone(phone, combinedSignal))
+          ) {
+            continue;
+          }
+          fail(409, 'CONTACT_ALREADY_REGISTERED', 'Contact already registered');
+        }
       }
+      if (response.status === 429) {
+        const retryHeader = Number(response.headers?.get?.('retry-after'));
+        const retryAfter =
+          Number.isFinite(retryHeader) && retryHeader > 0
+            ? Math.ceil(retryHeader)
+            : 60;
+        fail(
+          429,
+          'OTP_LIMIT_EXCEEDED',
+          'SMS delivery is temporarily rate-limited. Please try again later.',
+          [],
+          true,
+          retryAfter,
+        );
+      }
+      break;
     }
 
     if (!response.ok) {
@@ -359,38 +423,10 @@ export class TextBeeSmsProvider {
     message: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    // [ORIGINAL] Pre-fallback dispatchSms():
-    // const apiKey = this.config?.get<string>('TEXTBEE_API_KEY')?.trim();
-    // if (apiKey) {
-    //   await this.dispatchTextBee(phone, message, apiKey, signal);
-    //   return;
-    // }
-    //
-    // const isProd =
-    //   (this.config?.get<string>('NODE_ENV') || process.env.NODE_ENV) ===
-    //   'production';
-    // if (!isProd) {
-    //   const mailpitUrl = this.config?.get<string>('MAILPIT_URL')?.trim();
-    //   if (mailpitUrl) {
-    //     await this.dispatchMailpit(phone, message, mailpitUrl, signal);
-    //     return;
-    //   }
-    // }
-    const mode = this.resolveDeliveryMode();
-    if (mode === 'textbee') {
-      const apiKey = this.config?.get<string>('TEXTBEE_API_KEY')?.trim();
-      if (apiKey) {
-        await this.dispatchTextBee(phone, message, apiKey, signal);
-        return;
-      }
-    }
-
-    if (mode === 'mailpit') {
-      const mailpitUrl = this.config?.get<string>('MAILPIT_URL')?.trim();
-      if (mailpitUrl) {
-        await this.dispatchMailpit(phone, message, mailpitUrl, signal);
-        return;
-      }
+    const apiKey = this.config?.get<string>('TEXTBEE_API_KEY')?.trim();
+    if (apiKey) {
+      await this.dispatchTextBee(phone, message, apiKey, signal);
+      return;
     }
 
     fail(
@@ -470,77 +506,5 @@ export class TextBeeSmsProvider {
         5,
       );
     }
-  }
-
-  private async dispatchMailpit(
-    phone: string,
-    message: string,
-    rawMailpitUrl: string,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    const mailpitBase = rawMailpitUrl.replace(/\/+$/, '');
-    const mailpitSendUrl = mailpitBase.endsWith('/api/v1/send')
-      ? mailpitBase
-      : `${mailpitBase}/api/v1/send`;
-
-    const fromAddress =
-      this.config?.get<string>('AUTH_EMAIL_FROM')?.trim() ||
-      'noreply@mentor.local';
-    const sanitizedPhone = phone.replace(/[^a-zA-Z0-9]/g, '');
-    const toAddress = `${sanitizedPhone}@sms.local`;
-
-    const timeoutSignal = AbortSignal.timeout(this.getTimeoutMs());
-    const combinedSignal = signal
-      ? AbortSignal.any([signal, timeoutSignal])
-      : timeoutSignal;
-
-    let response: Response;
-    try {
-      response = await fetch(mailpitSendUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          From: { Email: fromAddress },
-          To: [{ Email: toAddress }],
-          Subject: 'Your SMS verification code',
-          Text: message,
-        }),
-        redirect: 'error',
-        signal: combinedSignal,
-      });
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        (error.name === 'AbortError' ||
-          /timeout|timed out/i.test(error.message))
-      ) {
-        fail(504, 'PROVIDER_TIMEOUT', 'SMS provider timed out', [], true);
-      }
-      this.logger.error('Mailpit SMS fallback dispatch error');
-      fail(
-        503,
-        'SERVICE_UNAVAILABLE',
-        'Local SMS dispatch failed',
-        [],
-        true,
-        5,
-      );
-    }
-
-    if (!response.ok) {
-      fail(
-        503,
-        'SERVICE_UNAVAILABLE',
-        `Local SMS dispatch failed with status ${response.status}`,
-        [],
-        true,
-        5,
-      );
-    }
-    this.logger.log(
-      `Local Mailpit SMS fallback dispatched for ${maskPhone(phone)}`,
-    );
   }
 }

@@ -1,12 +1,32 @@
 'use client';
 
-import { useActionState, useState, useEffect, useRef } from 'react';
+import {
+  memo,
+  type ChangeEvent,
+  type FocusEvent,
+  useActionState,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useRouter } from 'next/navigation';
 import { addContactAction, type AuthActionResult } from '@/lib/auth/actions';
+import { useI18n } from '@/lib/i18n';
 import {
   saveVerificationDraft,
   clearVerificationDraft,
 } from '@/lib/auth/verification-draft';
+import { AuthAlert } from '@/components/auth/auth-alert';
+import { Input } from '@/components/ui/input';
+import { Button } from '@/components/ui/button';
+import { CheckCircleIcon } from '@/components/ui/icons';
+import {
+  validateBdPhone,
+  validateBdPhoneOnChange,
+  validateEmail,
+  validateEmailLive,
+} from '@/lib/validation/auth-schemas';
 
 /**
  * Properties for the AddContactForm component.
@@ -16,26 +36,61 @@ export interface AddContactFormProps {
   isSuspended?: boolean;
   /** Whether the user already has a verified primary contact method. */
   alreadyVerified?: boolean;
+  /** Verified primary email address, if available for compact status display. */
+  verifiedEmail?: string | null;
+  /** Verified primary phone number, if available for compact status display. */
+  verifiedPhone?: string | null;
 }
 
+const TAB_BUTTON_BASE_CLASS =
+  'flex min-h-11 flex-1 cursor-pointer items-center justify-center rounded-md px-3 py-2 text-center text-label font-medium transition-colors duration-(--duration-fast) ease-standard disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)';
+
+const AddContactHeader = memo(function AddContactHeader() {
+  const { t } = useI18n();
+  return (
+    <div>
+      <h2 id="add-contact-heading" className="text-heading-sm text-text-primary">
+        {t('settings.contact.heading')}
+      </h2>
+      <p className="mt-1 text-body-sm text-text-secondary">
+        {t('settings.contact.description')}
+      </p>
+    </div>
+  );
+});
+
 /**
- * Screen 22: Add Contact Form component.
- * Allows authenticated users to add and initiate verification for an email or Bangladesh phone contact per EP-A12.
+ * Screen 22: Contact Channels / Add Contact Form component (`EP-A12`).
+ * Shows a compact verified status row when a verified contact is present, or allows
+ * unverified active users to add and initiate verification for an email or Bangladesh phone contact.
  * Pre-saves R18 verification draft with context 'secondary_contact' and clears on submission errors.
  */
 export function AddContactForm({
   isSuspended = false,
   alreadyVerified = false,
+  verifiedEmail = null,
+  verifiedPhone = null,
 }: AddContactFormProps) {
+  const { locale, t } = useI18n();
   const [state, formAction, isPending] = useActionState<AuthActionResult, FormData>(
     addContactAction,
     {},
   );
 
   const [activeTab, setActiveTab] = useState<'email' | 'phone'>('email');
+  const [contact, setContact] = useState('');
+  const [contactError, setContactError] = useState<string | undefined>();
+  const [dismissedServerState, setDismissedServerState] =
+    useState<AuthActionResult | null>(null);
+  const phoneBlurredRef = useRef(false);
 
   const router = useRouter();
   const handledStateRef = useRef<AuthActionResult | null>(null);
+  const stateRef = useRef(state);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
 
   useEffect(() => {
     if (handledStateRef.current === state) {
@@ -55,131 +110,218 @@ export function AddContactForm({
     }
   }, [state, router]);
 
+  const switchTab = useCallback((nextTab: 'email' | 'phone') => {
+    setActiveTab(nextTab);
+    setContact('');
+    setContactError(undefined);
+    setDismissedServerState(stateRef.current);
+    phoneBlurredRef.current = false;
+  }, []);
+
+  const handleSelectEmailTab = useCallback(() => switchTab('email'), [switchTab]);
+  const handleSelectPhoneTab = useCallback(() => switchTab('phone'), [switchTab]);
+
+  const handleContactChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const v = e.target.value;
+      setContact(v);
+      const currentState = stateRef.current;
+      if (currentState?.error || currentState?.fieldErrors?.contact) {
+        setDismissedServerState(currentState);
+      }
+      if (activeTab === 'email') {
+        const check = validateEmailLive(v, locale);
+        setContactError(check.ok ? undefined : check.error);
+      } else {
+        const check = validateBdPhoneOnChange(v, phoneBlurredRef.current, locale);
+        if (check.resetBlurred) phoneBlurredRef.current = false;
+        setContactError(check.error);
+      }
+    },
+    [activeTab, locale],
+  );
+
+  const handleContactBlur = useCallback(
+    (e: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (!e.target.value.trim()) {
+        phoneBlurredRef.current = false;
+        return;
+      }
+      if (activeTab === 'phone') phoneBlurredRef.current = true;
+      const check =
+        activeTab === 'email'
+          ? validateEmail(e.target.value, locale)
+          : validateBdPhone(e.target.value, locale);
+      if (!check.ok) setContactError(check.error);
+      else {
+        if (activeTab === 'email') setContact(check.value);
+        setContactError(undefined);
+      }
+    },
+    [activeTab, locale],
+  );
+
   if (isSuspended) {
     return (
-      <section aria-labelledby="add-contact-heading" className="rounded-lg border border-foreground/15 p-5">
-        <h3 id="add-contact-heading" className="text-base font-semibold text-foreground">
-          যোগাযোগ তথ্য যোগ করুন (Add Contact Method)
-        </h3>
-        <p className="mt-2 text-sm text-foreground/60">
-          স্থগিত অ্যাকাউন্ট থেকে নতুন যোগাযোগ মাধ্যম যোগ করা সম্ভব নয়।
+      <section
+        aria-labelledby="add-contact-heading"
+        className="rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs"
+      >
+        <h2 id="add-contact-heading" className="text-heading-sm text-text-primary">
+          {t('settings.contact.heading')}
+        </h2>
+        <p className="mt-2 text-body-sm text-text-secondary">
+          {t('settings.contact.suspendedNotice')}
         </p>
       </section>
     );
   }
 
   if (alreadyVerified) {
+    const verifiedContacts = [verifiedEmail, verifiedPhone]
+      .map((item) => item?.trim())
+      .filter((item): item is string => Boolean(item));
+    const contactSummary =
+      verifiedContacts.length > 0
+        ? verifiedContacts.join(' · ')
+        : t('settings.contact.primaryFallback');
+
     return (
       <section
         aria-labelledby="add-contact-heading"
-        className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-5"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-default bg-surface-raised px-6 py-4 shadow-xs"
       >
-        <h3
-          id="add-contact-heading"
-          className="text-base font-semibold text-emerald-950 dark:text-emerald-100"
-        >
-          যোগাযোগের মাধ্যম যাচাইকৃত (Verified Contact Method)
-        </h3>
-        <p className="mt-1 text-sm text-emerald-900/90 dark:text-emerald-200/90">
-          আপনার অ্যাকাউন্টের প্রাথমিক যোগাযোগের মাধ্যম ইতিমধ্যে যাচাই করা হয়েছে (Your account already has a verified primary contact method).
-        </p>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <h2
+            id="add-contact-heading"
+            className="text-heading-sm text-text-primary"
+          >
+            {t('settings.contact.heading')}
+          </h2>
+          <span className="truncate text-body-sm text-text-secondary">
+            {contactSummary}
+          </span>
+        </div>
+        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-feedback-success-border bg-feedback-success-background px-2.5 py-0.5 text-caption font-medium text-feedback-success-text">
+          <CheckCircleIcon className="h-3.5 w-3.5 text-feedback-success-icon" />
+          {t('settings.contact.verifiedBadge')}
+        </span>
       </section>
     );
   }
 
-  return (
-    <section aria-labelledby="add-contact-heading" className="flex flex-col gap-4">
-      <div>
-        <h3 id="add-contact-heading" className="text-base font-semibold text-foreground">
-          যোগাযোগ তথ্য যোগ করুন (Add Contact Method)
-        </h3>
-        <p className="mt-1 text-sm text-foreground/60">
-          আপনার অ্যাকাউন্ট সুরক্ষিত করতে এবং পরিচয়-সংবেদনশীল কাজের জন্য একটি যোগাযোগের তথ্য যোগ করুন।
-        </p>
-      </div>
+  const visibleState = dismissedServerState === state ? null : state;
 
-      <div className="flex w-full rounded-lg bg-foreground/5 p-1">
+  return (
+    <section
+      aria-labelledby="add-contact-heading"
+      className="flex flex-col gap-4 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs"
+    >
+      <AddContactHeader />
+
+      <div className="flex w-full rounded-lg bg-surface-sunken p-1">
         <button
           type="button"
-          onClick={() => setActiveTab('email')}
-          className={`flex-1 rounded-md py-2 text-sm font-medium transition-colors ${
+          disabled={isPending}
+          onClick={handleSelectEmailTab}
+          className={`${TAB_BUTTON_BASE_CLASS} ${
             activeTab === 'email'
-              ? 'bg-background text-foreground shadow-sm'
-              : 'text-foreground/60 hover:text-foreground'
+              ? 'bg-surface-default text-text-primary shadow-xs'
+              : 'text-text-secondary hover:text-text-primary'
           }`}
           aria-pressed={activeTab === 'email'}
         >
-          ইমেইল (Email)
+          {t('settings.contact.emailTab')}
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('phone')}
-          className={`flex-1 rounded-md py-2 text-sm font-medium transition-colors ${
+          disabled={isPending}
+          onClick={handleSelectPhoneTab}
+          className={`${TAB_BUTTON_BASE_CLASS} ${
             activeTab === 'phone'
-              ? 'bg-background text-foreground shadow-sm'
-              : 'text-foreground/60 hover:text-foreground'
+              ? 'bg-surface-default text-text-primary shadow-xs'
+              : 'text-text-secondary hover:text-text-primary'
           }`}
           aria-pressed={activeTab === 'phone'}
         >
-          ফোন নম্বর (Phone)
+          {t('settings.contact.phoneTab')}
         </button>
       </div>
 
-      {state?.error && (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
-        >
-          {state.error}
-        </div>
-      )}
+      <AuthAlert result={visibleState} />
 
       <form
         action={formAction}
+        noValidate
         onSubmit={(e) => {
           const form = e.currentTarget;
-          const contactInput = form.elements.namedItem('contact') as HTMLInputElement;
-          const contact = contactInput?.value?.trim();
-          if (contact) {
-            saveVerificationDraft({
-              channel: activeTab,
-              identifier: contact,
-              context: 'secondary_contact',
-            });
+          const check =
+            activeTab === 'email'
+              ? validateEmail(contact, locale)
+              : validateBdPhone(contact, locale);
+          if (!check.ok) {
+            e.preventDefault();
+            if (activeTab === 'phone' && contact.trim()) {
+              phoneBlurredRef.current = true;
+            }
+            setContactError(check.error);
+            return;
           }
+          setContactError(undefined);
+          if (activeTab === 'email') {
+            const contactInput = form.elements.namedItem('contact') as HTMLInputElement | null;
+            if (contactInput) contactInput.value = check.value;
+          }
+          saveVerificationDraft({
+            channel: activeTab,
+            identifier: check.value,
+            context: 'secondary_contact',
+          });
         }}
         className="flex flex-col gap-4"
       >
         <input type="hidden" name="channel" value={activeTab} />
 
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="contact" className="text-sm font-medium text-foreground">
-            {activeTab === 'email' ? 'ইমেইল ঠিকানা (Email Address)' : 'বাংলাদেশি মোবাইল নম্বর (BD Mobile Number)'}
-          </label>
-          <input
-            id="contact"
-            name="contact"
-            type={activeTab === 'email' ? 'email' : 'tel'}
-            autoComplete={activeTab === 'email' ? 'email' : 'tel'}
-            required
-            disabled={isPending}
-            placeholder={activeTab === 'email' ? 'you@example.com' : '+8801XXXXXXXXX'}
-            className="h-11 w-full rounded-lg border border-foreground/20 bg-background px-3 text-base text-foreground placeholder:text-foreground/40 focus:border-foreground focus:outline-none disabled:opacity-50"
-          />
-          {activeTab === 'phone' && (
-            <p className="text-xs text-foreground/50">
-              শুধুমাত্র বাংলাদেশি মোবাইল নম্বর সমর্থিত (যেমন +8801712345678 বা 01712345678)।
-            </p>
-          )}
-        </div>
+        <Input
+          key={activeTab}
+          id="contact"
+          name="contact"
+          variant={activeTab === 'email' ? 'email' : 'phone_bd'}
+          label={
+            activeTab === 'email'
+              ? t('settings.contact.emailLabel')
+              : t('settings.contact.phoneLabel')
+          }
+          autoComplete={activeTab === 'email' ? 'email' : 'tel'}
+          required
+          readOnly={isPending}
+          value={contact}
+          error={
+            contactError ?? visibleState?.fieldErrors?.contact
+          }
+          onChange={handleContactChange}
+          onBlur={handleContactBlur}
+          placeholder={
+            activeTab === 'email'
+              ? t('settings.contact.emailPlaceholder')
+              : t('auth.common.phonePlaceholder')
+          }
+          hint={
+            activeTab === 'phone'
+              ? t('settings.contact.phoneHint')
+              : undefined
+          }
+        />
 
-        <button
+        <Button
           type="submit"
-          disabled={isPending}
-          className="inline-flex h-11 items-center justify-center rounded-lg bg-foreground px-6 text-sm font-medium text-background transition-colors hover:bg-foreground/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50"
+          variant="primary"
+          size="lg"
+          isLoading={isPending}
+          loadingText={t('settings.contact.sendingCode')}
         >
-          {isPending ? 'কোড পাঠানো হচ্ছে...' : 'যাচাইকরণ কোড পাঠান (Send Code)'}
-        </button>
+          {t('settings.contact.sendCode')}
+        </Button>
       </form>
     </section>
   );

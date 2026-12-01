@@ -1,4 +1,10 @@
-import { validateConfiguration } from './config.js';
+import {
+  readAiGatewayConfiguration,
+  readJobWorkerConfiguration,
+  readTechnologyUpdateConfiguration,
+  validateConfiguration,
+} from './config.js';
+import { readIdempotencyConfiguration } from './jobs/services/idempotency.service.js';
 const base = {
   SUPABASE_URL: 'http://127.0.0.1:56321',
   SUPABASE_ANON_KEY: 'sb_publishable_synthetic',
@@ -290,6 +296,428 @@ describe('Public runtime key boundary', () => {
         ...base,
         RESEND_API_KEY: 're_synthetic_key_123',
         AUTH_EMAIL_FROM: '"Career Mentor" <mentor@example.com>',
+      }),
+    ).not.toThrow();
+  });
+
+  it('validates optional idempotency Redis configuration keys', () => {
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_URL: 'http://127.0.0.1:6379',
+      }),
+    ).toThrow('Invalid IDEMPOTENCY_REDIS_URL');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        REDIS_URL: 'redis://127.0.0.1:6379?foo=bar',
+      }),
+    ).toThrow('Invalid REDIS_URL');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_EPOCH: '   ',
+      }),
+    ).toThrow('Invalid IDEMPOTENCY_REDIS_EPOCH');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_EPOCH: 'replace_with_epoch',
+      }),
+    ).toThrow('Invalid IDEMPOTENCY_REDIS_EPOCH');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_TTL_SECONDS: '0',
+      }),
+    ).toThrow('Invalid IDEMPOTENCY_TTL_SECONDS');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_TIMEOUT_MS: '-100',
+      }),
+    ).toThrow('Invalid IDEMPOTENCY_REDIS_TIMEOUT_MS');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_RETRY_SECONDS: 'abc',
+      }),
+    ).toThrow('Invalid IDEMPOTENCY_REDIS_RETRY_SECONDS');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_URL: 'redis://127.0.0.1:56379',
+        IDEMPOTENCY_REDIS_EPOCH: 'epoch-2026-11-18',
+        IDEMPOTENCY_TTL_SECONDS: '86400',
+        IDEMPOTENCY_REDIS_TIMEOUT_MS: '1000',
+        IDEMPOTENCY_REDIS_RETRY_SECONDS: '5',
+      }),
+    ).not.toThrow();
+  });
+
+  it('ignores blank idempotency Redis URL strings and preserves non-blank fallback precedence', () => {
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_URL: '',
+        AUTH_REDIS_URL: 'redis://127.0.0.1:56379',
+        AUTH_HMAC_SECRET: 'synthetic-auth-hmac-secret-32byt',
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_URL: '   ',
+        REDIS_URL: '   ',
+      }),
+    ).not.toThrow();
+
+    expect(
+      readIdempotencyConfiguration({
+        IDEMPOTENCY_REDIS_URL: '',
+        AUTH_REDIS_URL: 'redis://auth-fallback:6379',
+        REDIS_URL: 'redis://generic-fallback:6379',
+        IDEMPOTENCY_REDIS_EPOCH: 'epoch-1',
+      })?.url,
+    ).toBe('redis://auth-fallback:6379');
+
+    expect(
+      readIdempotencyConfiguration({
+        IDEMPOTENCY_REDIS_URL: '   ',
+        AUTH_REDIS_URL: '  ',
+        REDIS_URL: 'redis://generic-fallback:6379',
+        IDEMPOTENCY_REDIS_EPOCH: 'epoch-1',
+      })?.url,
+    ).toBe('redis://generic-fallback:6379');
+
+    expect(
+      readIdempotencyConfiguration({
+        IDEMPOTENCY_REDIS_URL: '  redis://explicit-idempotency:6379  ',
+        AUTH_REDIS_URL: 'redis://auth-fallback:6379',
+        REDIS_URL: 'redis://generic-fallback:6379',
+        IDEMPOTENCY_REDIS_EPOCH: 'epoch-1',
+      })?.url,
+    ).toBe('redis://explicit-idempotency:6379');
+  });
+
+  it('rejects malformed percent-encoded credentials in Redis URLs at startup', () => {
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_URL: 'redis://user:bad%ZZpass@127.0.0.1:6379',
+      }),
+    ).toThrow('Invalid IDEMPOTENCY_REDIS_URL');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        REDIS_URL: 'redis://bad%ZZuser:pass@127.0.0.1:6379',
+      }),
+    ).toThrow('Invalid REDIS_URL');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        AUTH_REDIS_URL: 'redis://user:bad%ZZpass@127.0.0.1:6379',
+      }),
+    ).toThrow('Invalid AUTH_REDIS_URL');
+  });
+
+  it('treats whitespace-only numeric H-IDEM overrides as unset and validates timeout vs TTL invariant', () => {
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_TTL_SECONDS: '   ',
+        IDEMPOTENCY_REDIS_TIMEOUT_MS: '   ',
+        IDEMPOTENCY_REDIS_RETRY_SECONDS: '   ',
+        AUTH_REDIS_TIMEOUT_MS: '1500',
+        AUTH_REDIS_RETRY_SECONDS: '9',
+        AUTH_REDIS_URL: 'redis://127.0.0.1:56379',
+        AUTH_HMAC_SECRET: 'synthetic-auth-hmac-secret-32byt',
+      }),
+    ).not.toThrow();
+
+    const parsed = readIdempotencyConfiguration({
+      IDEMPOTENCY_REDIS_URL: 'redis://127.0.0.1:56379',
+      IDEMPOTENCY_TTL_SECONDS: '   ',
+      IDEMPOTENCY_REDIS_TIMEOUT_MS: '   ',
+      IDEMPOTENCY_REDIS_RETRY_SECONDS: '   ',
+      AUTH_REDIS_TIMEOUT_MS: '1500',
+      AUTH_REDIS_RETRY_SECONDS: '9',
+    });
+    expect(parsed?.ttlSeconds).toBe(86_400);
+    expect(parsed?.timeoutMs).toBe(1_500);
+    expect(parsed?.retryAfterSeconds).toBe(9);
+
+    // Non-blank invalid numeric override still fails fast
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_TIMEOUT_MS: '1.5',
+      }),
+    ).toThrow('Invalid IDEMPOTENCY_REDIS_TIMEOUT_MS');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_TTL_SECONDS: '1',
+        IDEMPOTENCY_REDIS_TIMEOUT_MS: '1000',
+      }),
+    ).toThrow(
+      'IDEMPOTENCY_TTL_SECONDS * 1000 must be greater than IDEMPOTENCY_REDIS_TIMEOUT_MS',
+    );
+  });
+
+  it('validates only the selected H-IDEM Redis URL so unselected REDIS_URL with query params does not fail startup', () => {
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_URL: 'redis://127.0.0.1:56379',
+        REDIS_URL: 'redis://127.0.0.1:6379?foo=bar',
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_URL: '   ',
+        AUTH_REDIS_URL: 'redis://127.0.0.1:56379',
+        AUTH_HMAC_SECRET: 'synthetic-auth-hmac-secret-32byt',
+        REDIS_URL: 'redis://127.0.0.1:6379?foo=bar',
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        IDEMPOTENCY_REDIS_URL: '   ',
+        REDIS_URL: 'redis://127.0.0.1:6379?foo=bar',
+      }),
+    ).toThrow('Invalid REDIS_URL');
+  });
+
+  it('validates M04 durable job worker, reaper, and AI gateway operating bounds (R26, R13)', () => {
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        JOB_WORKER_LEASE_SECONDS: '120',
+        JOB_WORKER_HEARTBEAT_SECONDS: '30',
+        JOB_WORKER_MAX_ATTEMPTS: '5',
+        JOB_WORKER_MAX_AGE_SECONDS: '3600',
+        JOB_REAPER_INTERVAL_SECONDS: '30',
+        JOB_POLL_INTERVAL_MS: '1000',
+        JOB_RETRY_AFTER_SECONDS: '3',
+        AI_QUOTA_CACHE_TTL_MS: '5000',
+        AI_EXECUTION_MODE: 'synthetic',
+      }),
+    ).not.toThrow();
+
+    expect(
+      readJobWorkerConfiguration({
+        JOB_WORKER_LEASE_SECONDS: '   ',
+        JOB_WORKER_HEARTBEAT_SECONDS: '   ',
+        JOB_WORKER_MAX_ATTEMPTS: '   ',
+        JOB_WORKER_MAX_AGE_SECONDS: '   ',
+        JOB_REAPER_INTERVAL_SECONDS: '   ',
+      }),
+    ).toEqual({
+      leaseSeconds: 120,
+      heartbeatSeconds: 30,
+      maxAttempts: 5,
+      maxAgeSeconds: 3_600,
+      reaperIntervalSeconds: 30,
+      pollIntervalMs: 1_000,
+      retryAfterSeconds: 3,
+    });
+
+    expect(
+      readAiGatewayConfiguration({
+        AI_QUOTA_CACHE_TTL_MS: '   ',
+        AI_EXECUTION_MODE: '   ',
+      }),
+    ).toEqual({
+      quotaCacheTtlMs: 5_000,
+      executionMode: 'real_user',
+    });
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        JOB_WORKER_LEASE_SECONDS: '30',
+        JOB_WORKER_HEARTBEAT_SECONDS: '30',
+      }),
+    ).toThrow(
+      'JOB_WORKER_HEARTBEAT_SECONDS must be less than JOB_WORKER_LEASE_SECONDS',
+    );
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        JOB_WORKER_MAX_ATTEMPTS: '6',
+      }),
+    ).toThrow('Invalid JOB_WORKER_MAX_ATTEMPTS');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        JOB_WORKER_MAX_AGE_SECONDS: '3601',
+      }),
+    ).toThrow('Invalid JOB_WORKER_MAX_AGE_SECONDS');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        JOB_REAPER_INTERVAL_SECONDS: '31',
+      }),
+    ).toThrow('Invalid JOB_REAPER_INTERVAL_SECONDS');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        AI_QUOTA_CACHE_TTL_MS: '5001',
+      }),
+    ).toThrow('Invalid AI_QUOTA_CACHE_TTL_MS');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        AI_EXECUTION_MODE: 'free_tier',
+      }),
+    ).toThrow('Invalid AI_EXECUTION_MODE');
+  });
+
+  it('validates R25 technology update scheduler configuration keys and defaults', () => {
+    expect(readTechnologyUpdateConfiguration({})).toEqual({
+      schedulerEnabled: false,
+      concurrency: 2,
+      externalTimeoutMs: 60_000,
+      sourceMode: 'synthetic',
+    });
+
+    expect(
+      readTechnologyUpdateConfiguration({
+        TECH_UPDATE_SCHEDULER_ENABLED: 'true',
+        TECH_UPDATE_CONCURRENCY: '1',
+        TECH_UPDATE_EXTERNAL_TIMEOUT_MS: '45000',
+        TECH_UPDATE_SOURCE_MODE: 'live',
+        TECH_UPDATE_DIRECT_DATABASE_URL:
+          'postgresql://postgres:secret@127.0.0.1:5432/postgres',
+      }),
+    ).toEqual({
+      schedulerEnabled: true,
+      concurrency: 1,
+      externalTimeoutMs: 45_000,
+      sourceMode: 'live',
+      directDatabaseUrl: 'postgresql://postgres:secret@127.0.0.1:5432/postgres',
+    });
+
+    expect(
+      readTechnologyUpdateConfiguration({
+        DATABASE_DIRECT_URL:
+          'postgres://postgres:secret@127.0.0.1:5432/postgres',
+      }).directDatabaseUrl,
+    ).toBe('postgres://postgres:secret@127.0.0.1:5432/postgres');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        TECH_UPDATE_SCHEDULER_ENABLED: 'maybe',
+      }),
+    ).toThrow('Invalid TECH_UPDATE_SCHEDULER_ENABLED');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        TECH_UPDATE_CONCURRENCY: '3',
+      }),
+    ).toThrow('Invalid TECH_UPDATE_CONCURRENCY');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        TECH_UPDATE_EXTERNAL_TIMEOUT_MS: '500',
+      }),
+    ).toThrow('Invalid TECH_UPDATE_EXTERNAL_TIMEOUT_MS');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        TECH_UPDATE_SOURCE_MODE: 'stale_model',
+      }),
+    ).toThrow('Invalid TECH_UPDATE_SOURCE_MODE');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        TECH_UPDATE_DIRECT_DATABASE_URL: 'http://127.0.0.1:5432/postgres',
+      }),
+    ).toThrow('Invalid TECH_UPDATE_DIRECT_DATABASE_URL');
+
+    // Rejects scheduler enabled with real_user AI when TECH_UPDATE_SOURCE_MODE is not live
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        TECH_UPDATE_SCHEDULER_ENABLED: 'true',
+        AI_EXECUTION_MODE: 'real_user',
+        TECH_UPDATE_SOURCE_MODE: 'synthetic',
+      }),
+    ).toThrow(
+      'TECH_UPDATE_SOURCE_MODE must be live when TECH_UPDATE_SCHEDULER_ENABLED=true and AI_EXECUTION_MODE=real_user',
+    );
+
+    // Allows synthetic source mode when AI_EXECUTION_MODE=synthetic on local non-pooled DB
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        TECH_UPDATE_SCHEDULER_ENABLED: 'true',
+        AI_EXECUTION_MODE: 'synthetic',
+        TECH_UPDATE_SOURCE_MODE: 'synthetic',
+      }),
+    ).not.toThrow();
+
+    // Rejects scheduler enabled in pooled or production mode without direct/session DB URL (R25)
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        NODE_ENV: 'production',
+        TECH_UPDATE_SCHEDULER_ENABLED: 'true',
+        AI_EXECUTION_MODE: 'real_user',
+        TECH_UPDATE_SOURCE_MODE: 'live',
+      }),
+    ).toThrow(
+      'TECH_UPDATE_DIRECT_DATABASE_URL (or DATABASE_DIRECT_URL) is required when TECH_UPDATE_SCHEDULER_ENABLED=true in pooled or production environments (R25)',
+    );
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        DB_PORT: '6543',
+        TECH_UPDATE_SCHEDULER_ENABLED: 'true',
+        AI_EXECUTION_MODE: 'real_user',
+        TECH_UPDATE_SOURCE_MODE: 'live',
+      }),
+    ).toThrow(
+      'TECH_UPDATE_DIRECT_DATABASE_URL (or DATABASE_DIRECT_URL) is required when TECH_UPDATE_SCHEDULER_ENABLED=true in pooled or production environments (R25)',
+    );
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        NODE_ENV: 'production',
+        DB_PORT: '6543',
+        TECH_UPDATE_SCHEDULER_ENABLED: 'true',
+        AI_EXECUTION_MODE: 'real_user',
+        TECH_UPDATE_SOURCE_MODE: 'live',
+        TECH_UPDATE_DIRECT_DATABASE_URL:
+          'postgresql://postgres:secret@db.example.supabase.co:5432/postgres',
       }),
     ).not.toThrow();
   });

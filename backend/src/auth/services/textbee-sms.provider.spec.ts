@@ -57,32 +57,7 @@ describe('TextBeeSmsProvider', () => {
       }
     });
 
-    it('fails closed with 503 when neither TEXTBEE_API_KEY nor MAILPIT_URL is set in non-production', () => {
-      const config = {
-        get: vi.fn((key: string) => {
-          if (key === 'NODE_ENV') return 'development';
-          if (key === 'AUTH_OTP_HMAC_SECRET')
-            return '01234567890123456789012345678901';
-          if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'sb-service-key';
-          if (key === 'AUTH_REDIS_URL') return 'redis://localhost:6379';
-          return undefined;
-        }),
-      } as unknown as ConfigService;
-
-      const provider = new TextBeeSmsProvider(
-        config,
-        {} as DatabaseService,
-        {
-          generateOtp: vi.fn(),
-          storeOtp: vi.fn(),
-        } as unknown as OtpSecretStore,
-      );
-
-      expect(provider.isConfigured()).toBe(false);
-      expect(() => provider.ready()).toThrow(HttpException);
-    });
-
-    it('allows non-production Mailpit fallback when TEXTBEE_API_KEY is unset and MAILPIT_URL is present', () => {
+    it('fails closed with 503 in non-production when TEXTBEE_API_KEY is missing even if MAILPIT_URL is set', () => {
       const config = {
         get: vi.fn((key: string) => {
           if (key === 'NODE_ENV') return 'development';
@@ -104,8 +79,8 @@ describe('TextBeeSmsProvider', () => {
         } as unknown as OtpSecretStore,
       );
 
-      expect(provider.isConfigured()).toBe(true);
-      expect(() => provider.ready()).not.toThrow();
+      expect(provider.isConfigured()).toBe(false);
+      expect(() => provider.ready()).toThrow(HttpException);
     });
 
     it('allows live TextBee delivery when TEXTBEE_API_KEY is configured', () => {
@@ -246,146 +221,29 @@ describe('TextBeeSmsProvider', () => {
         expect(resp.code).toBe('PROVIDER_TIMEOUT');
       }
     });
-  });
-
-  describe('Non-production Mailpit fallback', () => {
-    it('dispatches SMS to Mailpit to ${sanitizedPhone}@sms.local when TEXTBEE_API_KEY is not set', async () => {
+    it('fails with 503 SERVICE_UNAVAILABLE when TEXTBEE_API_KEY is missing in non-production even if MAILPIT_URL and SMS_PROVIDER=mailpit are set', async () => {
       const fetchMock = vi.mocked(globalThis.fetch);
-      fetchMock.mockResolvedValueOnce(
-        new Response(JSON.stringify({ ID: 'msg-1' }), { status: 200 }),
-      );
-
-      const config = {
-        get: vi.fn((key: string) => {
-          if (key === 'NODE_ENV') return 'test';
-          if (key === 'MAILPIT_URL')
-            return 'http://127.0.0.1:56324/api/v1/send';
-          if (key === 'AUTH_EMAIL_FROM') return 'noreply@mentor.local';
-          return undefined;
-        }),
-      } as unknown as ConfigService;
-
-      const provider = new TextBeeSmsProvider(config);
-      await provider.dispatchSms(
-        '+8801712345678',
-        'Your verification code is: 999888',
-      );
-
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url, init] = fetchMock.mock.calls[0];
-      expect(url).toBe('http://127.0.0.1:56324/api/v1/send');
-      const payload = JSON.parse(init?.body as string);
-      expect(payload).toEqual({
-        From: { Email: 'noreply@mentor.local' },
-        To: [{ Email: '8801712345678@sms.local' }],
-        Subject: 'Your SMS verification code',
-        Text: 'Your verification code is: 999888',
-      });
-      expect(init?.signal).toBeInstanceOf(AbortSignal);
-    });
-
-    it('always passes an AbortSignal deadline to fetch when caller omits signal in Mailpit fallback', async () => {
-      const fetchMock = vi.mocked(globalThis.fetch);
-      fetchMock.mockResolvedValueOnce(
-        new Response(JSON.stringify({ ID: 'msg-2' }), { status: 200 }),
-      );
-
-      const config = {
-        get: vi.fn((key: string) => {
-          if (key === 'NODE_ENV') return 'test';
-          if (key === 'MAILPIT_URL') return 'http://127.0.0.1:56324';
-          if (key === 'AUTH_EMAIL_FROM') return 'noreply@mentor.local';
-          return undefined;
-        }),
-      } as unknown as ConfigService;
-
-      const provider = new TextBeeSmsProvider(config);
-      await provider.dispatchSms('+8801712345678', 'Code: 123456');
-
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [, init] = fetchMock.mock.calls[0];
-      expect(init?.signal).toBeInstanceOf(AbortSignal);
-    });
-
-    it('falls back to Mailpit in non-production when TEXTBEE_DEVICE_ID is missing and MAILPIT_URL is set', async () => {
-      const fetchMock = vi.mocked(globalThis.fetch);
-      fetchMock.mockResolvedValueOnce(
-        new Response(JSON.stringify({ ID: 'msg-3' }), { status: 200 }),
-      );
-
-      const config = {
-        get: vi.fn((key: string) => {
-          if (key === 'NODE_ENV') return 'development';
-          if (key === 'TEXTBEE_API_KEY') return 'tb_secret_key_123';
-          if (key === 'MAILPIT_URL') return 'http://127.0.0.1:56324';
-          return undefined;
-        }),
-      } as unknown as ConfigService;
-
-      const provider = new TextBeeSmsProvider(config);
-      await provider.dispatchSms('+8801712345678', 'Code: 777666');
-
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url, init] = fetchMock.mock.calls[0];
-      expect(url).toBe('http://127.0.0.1:56324/api/v1/send');
-      expect(JSON.parse(init?.body as string)).toEqual({
-        From: { Email: 'noreply@mentor.local' },
-        To: [{ Email: '8801712345678@sms.local' }],
-        Subject: 'Your SMS verification code',
-        Text: 'Code: 777666',
-      });
-    });
-
-    it('uses Mailpit in non-production when SMS_PROVIDER=mailpit even if TextBee credentials are set', async () => {
-      const fetchMock = vi.mocked(globalThis.fetch);
-      fetchMock.mockResolvedValueOnce(
-        new Response(JSON.stringify({ ID: 'msg-4' }), { status: 200 }),
-      );
 
       const config = {
         get: vi.fn((key: string) => {
           if (key === 'NODE_ENV') return 'development';
           if (key === 'SMS_PROVIDER') return 'mailpit';
-          if (key === 'TEXTBEE_API_KEY') return 'tb_secret_key_123';
-          if (key === 'TEXTBEE_DEVICE_ID') return 'device_xyz_789';
           if (key === 'MAILPIT_URL') return 'http://127.0.0.1:56324';
           return undefined;
         }),
       } as unknown as ConfigService;
 
       const provider = new TextBeeSmsProvider(config);
-      await provider.dispatchSms('+8801712345678', 'Code: 555444');
 
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url] = fetchMock.mock.calls[0];
-      expect(url).toBe('http://127.0.0.1:56324/api/v1/send');
-    });
-
-    it('ignores SMS_PROVIDER=mailpit in production and fails closed with 503 when TEXTBEE_API_KEY is missing', () => {
-      const config = {
-        get: vi.fn((key: string) => {
-          if (key === 'NODE_ENV') return 'production';
-          if (key === 'SMS_PROVIDER') return 'mailpit';
-          if (key === 'MAILPIT_URL') return 'http://127.0.0.1:56324';
-          if (key === 'AUTH_OTP_HMAC_SECRET')
-            return '01234567890123456789012345678901';
-          if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'sb-service-key';
-          if (key === 'AUTH_REDIS_URL') return 'redis://localhost:6379';
-          return undefined;
-        }),
-      } as unknown as ConfigService;
-
-      const provider = new TextBeeSmsProvider(
-        config,
-        {} as DatabaseService,
-        {
-          generateOtp: vi.fn(),
-          storeOtp: vi.fn(),
-        } as unknown as OtpSecretStore,
-      );
-
-      expect(provider.isConfigured()).toBe(false);
-      expect(() => provider.ready()).toThrow(HttpException);
+      try {
+        await provider.dispatchSms(TEST_PHONE, 'Your code is: 123456');
+        expect.fail('Should have thrown 503');
+      } catch (err) {
+        expect((err as HttpException).getStatus()).toBe(503);
+        const resp = (err as HttpException).getResponse() as any;
+        expect(resp.code).toBe('SERVICE_UNAVAILABLE');
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 
@@ -428,10 +286,127 @@ describe('TextBeeSmsProvider', () => {
       });
       expect(database.query).toHaveBeenCalledWith(
         expect.stringContaining(
-          "WHERE u.phone IN ($1, ltrim($1, '+')) OR p.contact_value IN ($1, ltrim($1, '+'))",
+          "AND (u.phone IN ($1, ltrim($1, '+')) OR p.contact_value IN ($1, ltrim($1, '+')))",
         ),
         [TEST_PHONE],
       );
+    });
+
+    it('findByPhone ignores deleted or confirmed-orphan auth.users rows with no active public.users account', async () => {
+      const orphanedPhone = '+8801629795421';
+      const database = {
+        query: vi.fn().mockResolvedValueOnce([
+          {
+            id: TEST_USER_ID,
+            phone: '8801629795421',
+            phone_confirmed_at: '2026-10-01T00:00:00Z',
+            verified_contact: false,
+            has_app_user: false,
+            is_deleted: false,
+          },
+        ]),
+      } as unknown as DatabaseService;
+
+      const config = {
+        get: vi.fn((key: string) => {
+          if (key === 'TEXTBEE_API_KEY') return 'test_key';
+          if (key === 'AUTH_OTP_HMAC_SECRET')
+            return '01234567890123456789012345678901';
+          if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'sb-service-key';
+          if (key === 'AUTH_REDIS_URL') return 'redis://localhost:6379';
+          return undefined;
+        }),
+      } as unknown as ConfigService;
+
+      const provider = new TextBeeSmsProvider(config, database, {
+        generateOtp: vi.fn(),
+        storeOtp: vi.fn(),
+      } as unknown as OtpSecretStore);
+
+      await expect(provider.findByPhone(orphanedPhone)).resolves.toBeNull();
+      const sql = (
+        vi.mocked(database.query).mock.calls[0]?.[0] as string
+      ).replace(/\s+/g, ' ');
+      expect(sql).toContain(
+        "NOT (pu.id IS NULL AND COALESCE(u.created_at, NOW()) < NOW() - INTERVAL '15 minutes') OR ( u.phone_confirmed_at IS NOT NULL AND (",
+      );
+      expect(sql).toContain("IN ('google', 'facebook')");
+    });
+
+    it('findByPhone excludes unconfirmed 15m+ orphans while keeping recent (<15m) registrations blocked', async () => {
+      const orphanedPhone = '+8801629795421';
+      const oldCreatedAt = new Date(Date.now() - 16 * 60 * 1000).toISOString();
+      const recentCreatedAt = new Date(
+        Date.now() - 2 * 60 * 1000,
+      ).toISOString();
+      const database = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce([
+            {
+              id: TEST_USER_ID,
+              phone: '8801629795421',
+              phone_confirmed_at: null,
+              created_at: oldCreatedAt,
+              verified_contact: false,
+              has_app_user: false,
+              is_deleted: false,
+            },
+          ])
+          .mockResolvedValueOnce([
+            {
+              id: TEST_USER_ID,
+              phone: '8801629795421',
+              phone_confirmed_at: null,
+              created_at: recentCreatedAt,
+              verified_contact: false,
+              has_app_user: false,
+              is_deleted: false,
+            },
+          ]),
+      } as unknown as DatabaseService;
+
+      const config = {
+        get: vi.fn((key: string) => {
+          if (key === 'TEXTBEE_API_KEY') return 'test_key';
+          if (key === 'AUTH_OTP_HMAC_SECRET')
+            return '01234567890123456789012345678901';
+          if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'sb-service-key';
+          if (key === 'AUTH_REDIS_URL') return 'redis://localhost:6379';
+          return undefined;
+        }),
+      } as unknown as ConfigService;
+
+      const provider = new TextBeeSmsProvider(config, database, {
+        generateOtp: vi.fn(),
+        storeOtp: vi.fn(),
+      } as unknown as OtpSecretStore);
+
+      await expect(provider.findByPhone(orphanedPhone)).resolves.toBeNull();
+      await expect(provider.findByPhone(orphanedPhone)).resolves.toEqual({
+        id: TEST_USER_ID,
+        subject: TEST_USER_ID,
+        phone: orphanedPhone,
+        verified: false,
+      });
+
+      vi.mocked(database.query).mockResolvedValueOnce([
+        {
+          id: TEST_USER_ID,
+          phone: '8801629795421',
+          phone_confirmed_at: null,
+          created_at: null,
+          verified_contact: false,
+          has_app_user: false,
+          is_deleted: false,
+        },
+      ]);
+      await expect(provider.findByPhone(orphanedPhone)).resolves.toEqual({
+        id: TEST_USER_ID,
+        subject: TEST_USER_ID,
+        phone: orphanedPhone,
+        verified: false,
+      });
     });
 
     it('findByPhone normalizes digits-only phone identity from database to canonical E.164 with leading +', async () => {
@@ -467,6 +442,64 @@ describe('TextBeeSmsProvider', () => {
         subject: TEST_USER_ID,
         phone: '+8801712345678',
         verified: true,
+      });
+
+      const oldCreatedAt = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+      vi.mocked(database.query)
+        .mockResolvedValueOnce([
+          {
+            id: TEST_USER_ID,
+            phone: '8801712345678',
+            phone_confirmed_at: null,
+            created_at: oldCreatedAt,
+            verified_contact: false,
+            has_app_user: false,
+            is_deleted: false,
+            raw_app_meta_data: { provider: 'email' },
+            identities: [{ provider: 'facebook' }],
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: TEST_USER_ID,
+            phone: '8801712345678',
+            phone_confirmed_at: '2026-10-01T00:00:00Z',
+            created_at: oldCreatedAt,
+            verified_contact: false,
+            has_app_user: false,
+            is_deleted: false,
+            raw_app_meta_data: {
+              provider: 'email',
+              providers: ['email', 'facebook'],
+            },
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: TEST_USER_ID,
+            phone: '8801712345678',
+            phone_confirmed_at: '2026-10-01T00:00:00Z',
+            created_at: oldCreatedAt,
+            verified_contact: false,
+            provider_verified_at: null,
+            has_app_user: true,
+            is_deleted: false,
+            is_oauth_user: true,
+          },
+        ]);
+
+      await expect(provider.findByPhone(TEST_PHONE)).resolves.toBeNull();
+      await expect(provider.findByPhone(TEST_PHONE)).resolves.toEqual({
+        id: TEST_USER_ID,
+        subject: TEST_USER_ID,
+        phone: '+8801712345678',
+        verified: true,
+      });
+      await expect(provider.findByPhone(TEST_PHONE)).resolves.toEqual({
+        id: TEST_USER_ID,
+        subject: TEST_USER_ID,
+        phone: '+8801712345678',
+        verified: false,
       });
     });
 
@@ -615,6 +648,109 @@ describe('TextBeeSmsProvider', () => {
       }
     });
 
+    it('createPending self-heals orphaned phone (+8801629795421) on 422 phone_exists and retries fresh sign-up', async () => {
+      const orphanedPhone = '+8801629795421';
+      const staleId = '99999999-9999-4999-8999-999999999999';
+      const freshId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+      const fetchMock = vi.mocked(globalThis.fetch);
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              error_code: 'phone_exists',
+              msg: 'A user with this phone number already exists',
+            }),
+            { status: 422 },
+          ),
+        )
+        .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({ id: freshId, phone: '8801629795421' }),
+            { status: 200 },
+          ),
+        );
+
+      const txQuery = vi.fn(async (sql: string) => {
+        if (
+          sql.includes('SELECT DISTINCT u.id') ||
+          sql.includes('WHERE u.id = $1::uuid')
+        ) {
+          return [{ id: staleId, phone: '8801629795421' }];
+        }
+        return [];
+      });
+      const database = {
+        query: txQuery,
+        transaction: vi.fn(
+          async (
+            _userId: string | null,
+            op: (db: { query: typeof txQuery }) => Promise<unknown>,
+          ) => op({ query: txQuery }),
+        ),
+      } as unknown as DatabaseService;
+
+      const config = {
+        get: vi.fn((key: string) => {
+          if (key === 'TEXTBEE_API_KEY') return 'test_key';
+          if (key === 'AUTH_OTP_HMAC_SECRET')
+            return '01234567890123456789012345678901';
+          if (key === 'SUPABASE_URL') return 'http://127.0.0.1:56321';
+          if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'sb-service-key';
+          if (key === 'AUTH_REDIS_URL') return 'redis://localhost:6379';
+          return undefined;
+        }),
+        getOrThrow: vi.fn(() => 'http://127.0.0.1:56321'),
+      } as unknown as ConfigService;
+
+      const clearChallengeState = vi.fn().mockResolvedValue(undefined);
+      const clearContactsState = vi.fn().mockResolvedValue(undefined);
+      const provider = new TextBeeSmsProvider(
+        config,
+        database,
+        {
+          generateOtp: vi.fn(),
+          storeOtp: vi.fn(),
+        } as unknown as OtpSecretStore,
+        { clearChallengeState, clearContactsState } as any,
+      );
+
+      const created = await provider.createPending(
+        orphanedPhone,
+        'Password123!',
+      );
+      expect(created).toEqual({
+        id: freshId,
+        subject: freshId,
+        phone: orphanedPhone,
+        verified: false,
+      });
+      expect(clearChallengeState).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          { channel: 'phone', identifier: orphanedPhone },
+        ]),
+        [staleId],
+      );
+      expect(clearContactsState).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        `http://127.0.0.1:56321/auth/v1/admin/users/${staleId}`,
+        expect.objectContaining({
+          method: 'DELETE',
+          body: JSON.stringify({ should_soft_delete: false }),
+        }),
+      );
+      expect(txQuery).toHaveBeenCalledWith(
+        'SELECT pg_advisory_xact_lock(hashtext($1::text))',
+        [staleId],
+      );
+      expect(txQuery).toHaveBeenCalledWith(
+        expect.stringContaining('DELETE FROM auth.users'),
+        [staleId],
+      );
+    });
+
     it('sendChallenge generates OTP, stores in Redis with verify_phone purpose, and dispatches SMS', async () => {
       const fetchMock = vi.mocked(globalThis.fetch);
       fetchMock.mockResolvedValueOnce(
@@ -708,6 +844,60 @@ describe('TextBeeSmsProvider', () => {
         600,
         'reset_password',
       );
+    });
+
+    it('findByPhone never treats Google or Facebook OAuth auth.users older than 15 minutes without public.users as abandoned orphans', async () => {
+      const staleCreatedAt = new Date(
+        Date.now() - 2 * 60 * 60 * 1000,
+      ).toISOString();
+      const database = {
+        query: vi.fn(),
+        transaction: vi.fn(),
+      };
+      const config = {
+        get: vi.fn((key: string) => {
+          if (key === 'TEXTBEE_API_KEY') return 'test_key';
+          if (key === 'AUTH_OTP_HMAC_SECRET')
+            return '01234567890123456789012345678901';
+          if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'sb-service-key';
+          if (key === 'AUTH_REDIS_URL') return 'redis://localhost:6379';
+          return undefined;
+        }),
+      } as unknown as ConfigService;
+
+      const provider = new TextBeeSmsProvider(
+        config,
+        database as unknown as DatabaseService,
+        {
+          generateOtp: vi.fn(),
+          storeOtp: vi.fn(),
+        } as unknown as OtpSecretStore,
+      );
+
+      for (const providerName of ['google', 'facebook'] as const) {
+        database.query.mockResolvedValueOnce([
+          {
+            id: TEST_USER_ID,
+            phone: TEST_PHONE,
+            phone_confirmed_at: staleCreatedAt,
+            created_at: staleCreatedAt,
+            verified_contact: null,
+            provider_verified_at: null,
+            has_app_user: false,
+            is_deleted: false,
+            is_oauth_user: true,
+            raw_app_meta_data: { provider: providerName },
+          },
+        ]);
+
+        const identity = await provider.findByPhone(TEST_PHONE);
+        expect(identity).toEqual({
+          id: TEST_USER_ID,
+          subject: TEST_USER_ID,
+          phone: TEST_PHONE,
+          verified: true,
+        });
+      }
     });
   });
 });

@@ -1,12 +1,30 @@
 'use client';
 
-import { useActionState, useEffect, useRef, useState } from 'react';
+import {
+  memo,
+  type ChangeEvent,
+  type KeyboardEvent,
+  useActionState,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AccountDeletionActionResult,
   pollAccountDeletionStatusAction,
   requestAccountDeletionAction,
 } from '@/lib/auth/actions';
+import {
+  clearOAuthLoginHint,
+  clearRememberedLogin,
+} from '@/lib/auth/remember-login';
+import { useI18n, type TranslateFn } from '@/lib/i18n';
+import { Alert } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { useBackdropDismiss } from '@/components/ui/modal';
 
 /**
  * Props for `AccountDeletionCard` component on Screen 22 (`/settings`).
@@ -24,24 +42,107 @@ export interface AccountDeletionCardProps {
 
 const INITIAL_ACTION_STATE: AccountDeletionActionResult = {};
 
+const INVALID_PASSWORD_ERROR_PATTERN =
+  /invalid password|incorrect password|re-?authentication|reauth_required|invalid credentials|সঠিক পাসওয়ার্ড/i;
+
+/**
+ * Normalizes backend/action error copy into crisp single-line localized messages for the deletion modal.
+ */
+function formatAccountDeletionError(rawError: string, t: TranslateFn): string {
+  const trimmed = rawError.trim();
+  if (!trimmed) {
+    return t('settings.accountDeletion.genericError');
+  }
+  if (INVALID_PASSWORD_ERROR_PATTERN.test(trimmed)) {
+    return t('settings.accountDeletion.incorrectPasswordError');
+  }
+  return trimmed;
+}
+
+const DangerZoneOverview = memo(function DangerZoneOverview({
+  isSuspended,
+  canDeleteAccount,
+  onOpenModal,
+}: {
+  isSuspended: boolean;
+  canDeleteAccount: boolean;
+  onOpenModal: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          className="rounded-md border border-feedback-danger-border bg-feedback-danger-background px-2.5 py-0.5 text-caption font-semibold text-feedback-danger-text"
+          role="status"
+        >
+          {t('settings.accountDeletion.dangerZoneBadge')}
+        </span>
+        <h2
+          id="danger-zone-heading"
+          className="text-heading-sm text-text-danger"
+        >
+          {t('settings.accountDeletion.heading')}
+        </h2>
+      </div>
+
+      <p className="text-body-sm text-text-secondary">
+        {t('settings.accountDeletion.description')}
+      </p>
+
+      {isSuspended && (
+        <p className="text-caption font-medium text-text-warning">
+          {t('settings.accountDeletion.suspendedNotice')}
+        </p>
+      )}
+
+      <div className="pt-1">
+        <Button
+          type="button"
+          variant="destructive"
+          size="md"
+          onClick={onOpenModal}
+          disabled={!canDeleteAccount}
+        >
+          {t('settings.accountDeletion.deleteButton')}
+        </Button>
+      </div>
+    </div>
+  );
+});
+
 /**
  * Safely clears browser storage items during account deletion without throwing errors.
  */
 function safeClearBrowserStorage(): void {
   try {
-    if (typeof window !== 'undefined') {
-      window.sessionStorage?.clear();
-      window.localStorage?.removeItem('supabase.auth.token');
-    }
+    clearRememberedLogin();
   } catch {
     // Ignore storage access errors in restricted or sandboxed environments
+  }
+  try {
+    clearOAuthLoginHint();
+  } catch {
+    // Ignore storage access errors in restricted or sandboxed environments
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage?.clear();
+    } catch {
+      // Ignore sessionStorage errors in restricted or sandboxed environments
+    }
+    try {
+      window.localStorage?.removeItem('supabase.auth.token');
+    } catch {
+      // Ignore localStorage errors in restricted or sandboxed environments
+    }
   }
 }
 
 /**
  * Screen 22 Danger Zone Account Deletion card & re-authentication confirmation modal.
  *
- * Implements literal confirmation ('DELETE'), live credential re-authentication,
+ * Implements live credential re-authentication, automatic backend confirmation,
  * DeletionReceipt status polling (EP-X01 / EP-X02), and AZ-SUSP suspended-user deletion access.
  */
 export function AccountDeletionCard({
@@ -50,14 +151,35 @@ export function AccountDeletionCard({
   hasPasswordAuth = true,
   linkedProviders = [],
 }: AccountDeletionCardProps) {
+  const { t } = useI18n();
   const router = useRouter();
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [confirmationInput, setConfirmationInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [pollError, setPollError] = useState<string | null>(null);
+  const [pollingStopped, setPollingStopped] = useState(false);
+  const [dismissedErrorState, setDismissedErrorState] =
+    useState<AccountDeletionActionResult | null>(null);
 
   const [state, formAction, isPending] = useActionState(
-    requestAccountDeletionAction,
+    async (prevState: AccountDeletionActionResult, formData: FormData) => {
+      setPollError(null);
+      setPollingStopped(false);
+      try {
+        clearRememberedLogin();
+      } catch {
+        // Ignore storage errors so deletion request proceeds
+      }
+      try {
+        clearOAuthLoginHint();
+      } catch {
+        // Ignore storage errors so deletion request proceeds
+      }
+      const result = await requestAccountDeletionAction(prevState, formData);
+      if (result.status === 'completed' || result.success) {
+        safeClearBrowserStorage();
+      }
+      return result;
+    },
     INITIAL_ACTION_STATE,
   );
 
@@ -66,7 +188,7 @@ export function AccountDeletionCard({
   const inFlightRef = useRef(false);
 
   const isPendingStatus = state.status === 'in_progress' || state.status === 'scheduled';
-  const isPolling = isPendingStatus && Boolean(state.deletionReceipt) && !pollError;
+  const isPolling = isPendingStatus && Boolean(state.deletionReceipt) && !pollingStopped;
 
   // Handle immediate completion or initiate polling for in_progress / scheduled status
   useEffect(() => {
@@ -79,7 +201,7 @@ export function AccountDeletionCard({
       return;
     }
 
-    if (isPendingStatus && state.deletionReceipt && !pollError) {
+    if (isPendingStatus && state.deletionReceipt && !pollingStopped) {
       const receipt = state.deletionReceipt;
       let isSubscribed = true;
 
@@ -105,14 +227,18 @@ export function AccountDeletionCard({
             }
             if (res.error) {
               setPollError(res.error);
+              setPollingStopped(true);
               return;
             }
             schedulePoll();
           } catch (err) {
             if (!isSubscribed) return;
             setPollError(
-              err instanceof Error ? err.message : 'Unable to verify account deletion status.',
+              err instanceof Error
+                ? err.message
+                : t('settings.accountDeletion.pollStatusError'),
             );
+            setPollingStopped(true);
           } finally {
             inFlightRef.current = false;
           }
@@ -129,177 +255,150 @@ export function AccountDeletionCard({
         }
       };
     }
-  }, [state.status, state.deletionReceipt, isPendingStatus, pollError, router]);
+  }, [state.status, state.deletionReceipt, isPendingStatus, pollingStopped, router, t]);
 
-  const handleOpenModal = () => {
-    setConfirmationInput('');
+  const handleOpenModal = useCallback(() => {
     setPasswordInput('');
     setPollError(null);
+    setDismissedErrorState(state);
     setIsModalOpen(true);
-  };
+  }, [state]);
 
-  const handleCloseModal = () => {
-    if (!isPending && !isPolling) {
+  const isBusy = isPending || isPolling;
+
+  const handleCloseModal = useCallback(() => {
+    if (!isBusy) {
+      setPasswordInput('');
+      setPollError(null);
+      setDismissedErrorState(state);
       setIsModalOpen(false);
     }
-  };
+  }, [isBusy, state]);
 
-  const isDeleteConfirmed = confirmationInput.trim() === 'DELETE';
+  const handlePasswordChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      setPasswordInput(e.target.value);
+      setDismissedErrorState(state);
+      setPollError(null);
+    },
+    [state],
+  );
+
+  const handleModalKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        handleCloseModal();
+      }
+    },
+    [handleCloseModal],
+  );
+
+  const backdropDismiss = useBackdropDismiss(handleCloseModal, isBusy);
+
   const isSubmitDisabled =
-    isPending || isPolling || !isDeleteConfirmed || (hasPasswordAuth && !passwordInput.trim());
+    isBusy || (hasPasswordAuth && !passwordInput.trim());
+
+  const activeErrorRaw =
+    (state !== dismissedErrorState ? state.error : undefined) || pollError;
+  const visibleError = activeErrorRaw
+    ? formatAccountDeletionError(activeErrorRaw, t)
+    : null;
 
   return (
     <section
       aria-labelledby="danger-zone-heading"
-      className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-5 text-foreground"
+      className="rounded-xl border border-feedback-danger-border bg-surface-raised p-6 text-text-primary shadow-xs"
     >
-      <div className="flex flex-col gap-2">
-        <div className="flex items-center gap-2">
-          <span
-            className="rounded bg-rose-500/20 px-2 py-0.5 text-xs font-semibold text-rose-700 dark:text-rose-300"
-            role="status"
-          >
-            Danger Zone
-          </span>
-          <h2
-            id="danger-zone-heading"
-            className="text-base font-semibold text-rose-800 dark:text-rose-200"
-          >
-            অ্যাকাউন্ট মুছে ফেলা (Account Deletion)
-          </h2>
-        </div>
-
-        <p className="text-sm text-foreground/80">
-          আপনার অ্যাকাউন্ট মুছে ফেললে প্রোফাইল, লার্নিং রোডম্যাপ, অনুশীলনের অগ্রগতি এবং সংরক্ষিত
-          ডেটা স্থায়ীভাবে মুছে যাবে। কাঁচা টেক্সট ও বার্তার ক্ষেত্রে ৯০-দিনের ধারণসীমা এবং এআই
-          অপারেশনাল লগ ৩০ দিনের মধ্যে স্বয়ংক্রিয়ভাবে মুছে ফেলা হবে (PRD §52)।
-        </p>
-
-        {isSuspended && (
-          <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
-            স্থগিত অ্যাকাউন্টের ক্ষেত্রেও অ্যাকাউন্ট মুছে ফেলার পূর্ণ অধিকার প্রযোজ্য (AZ-SUSP)।
-          </p>
-        )}
-
-        <div className="mt-3">
-          <button
-            type="button"
-            onClick={handleOpenModal}
-            disabled={!canDeleteAccount}
-            className="inline-flex h-10 items-center justify-center rounded-lg border border-rose-600 bg-rose-600 px-4 text-sm font-medium text-white transition-colors hover:bg-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:opacity-50"
-          >
-            অ্যাকাউন্ট মুছে ফেলুন (Delete Account)
-          </button>
-        </div>
-      </div>
+      <DangerZoneOverview
+        isSuspended={isSuspended}
+        canDeleteAccount={canDeleteAccount}
+        onOpenModal={handleOpenModal}
+      />
 
       {isModalOpen && (
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-account-modal-title"
-          aria-describedby="delete-account-modal-desc"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          {...backdropDismiss}
+          className="fixed inset-0 z-(--z-modal) flex items-end justify-center bg-surface-overlay sm:items-center sm:p-4"
         >
-          <div className="w-full max-w-md rounded-xl border border-foreground/20 bg-background p-6 shadow-xl">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-account-modal-title"
+            aria-describedby="delete-account-modal-desc"
+            onKeyDown={handleModalKeyDown}
+            className="flex max-h-[90vh] w-full flex-col gap-4 overflow-y-auto rounded-t-xl border border-border-default bg-surface-raised p-6 text-text-primary shadow-xl outline-none focus:outline-none focus-visible:outline-none sm:max-w-md sm:rounded-xl"
+          >
             <h3
               id="delete-account-modal-title"
-              className="text-lg font-bold text-rose-700 dark:text-rose-300"
+              className="text-heading-md text-text-danger"
             >
-              আপনি কি নিশ্চিত? (Are you absolutely sure?)
+              {t('settings.accountDeletion.modalTitle')}
             </h3>
 
-            <p id="delete-account-modal-desc" className="mt-2 text-sm text-foreground/80">
-              এই প্রক্রিয়াটি অপরিবর্তনীয়। নিশ্চিত করার জন্য নিচের বক্সে হুবহু{' '}
-              <strong className="font-semibold text-foreground">DELETE</strong> লিখুন
-              {hasPasswordAuth ? ' এবং আপনার অ্যাকাউন্টের পাসওয়ার্ড দিন।' : '।'}
+            <p id="delete-account-modal-desc" className="text-body-sm text-text-secondary">
+              {hasPasswordAuth
+                ? t('settings.accountDeletion.modalDescriptionPassword')
+                : t('settings.accountDeletion.modalDescriptionSession')}
             </p>
 
-            {(state.error || pollError) && (
-              <div
-                role="alert"
-                className="mt-4 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-800 dark:text-rose-200"
-              >
-                {state.error || pollError}
-              </div>
+            {visibleError && (
+              <Alert variant="error_retryable" role="alert">
+                {visibleError}
+              </Alert>
             )}
 
             {isPolling && (
-              <div
-                role="status"
-                className="mt-4 rounded-lg border border-sky-500/40 bg-sky-500/10 p-3 text-sm text-sky-800 dark:text-sky-200"
-              >
-                অ্যাকাউন্ট ডিলিট প্রক্রিয়া সম্পন্ন হচ্ছে, অনুগ্রহ করে অপেক্ষা করুন... (Processing
-                deletion...)
-              </div>
+              <Alert variant="info" role="status">
+                {t('settings.accountDeletion.pollingStatus')}
+              </Alert>
             )}
 
-            <form action={formAction} className="mt-4 flex flex-col gap-4">
-              <div>
-                <label
-                  htmlFor="confirmation-input"
-                  className="block text-xs font-medium text-foreground/80"
-                >
-                  কনফার্মেশন কোড (Type DELETE to confirm)
-                </label>
-                <input
-                  id="confirmation-input"
-                  name="confirmation"
-                  type="text"
-                  required
-                  value={confirmationInput}
-                  onChange={(e) => setConfirmationInput(e.target.value)}
-                  placeholder="DELETE"
-                  disabled={isPending || isPolling}
-                  className="mt-1 block w-full rounded-lg border border-foreground/20 bg-background px-3 py-2 text-sm text-foreground placeholder-foreground/40 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500"
-                />
-              </div>
-
+            <form action={formAction} className="flex flex-col gap-4">
               {hasPasswordAuth ? (
-                <div>
-                  <label
-                    htmlFor="password-input"
-                    className="block text-xs font-medium text-foreground/80"
-                  >
-                    পাসওয়ার্ড (Account Password)
-                  </label>
-                  <input
-                    id="password-input"
-                    name="password"
-                    type="password"
-                    required
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder="••••••••"
-                    disabled={isPending || isPolling}
-                    className="mt-1 block w-full rounded-lg border border-foreground/20 bg-background px-3 py-2 text-sm text-foreground placeholder-foreground/40 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500"
-                  />
-                </div>
+                <Input
+                  id="password-input"
+                  name="password"
+                  variant="password"
+                  label={t('settings.accountDeletion.passwordLabel')}
+                  required
+                  value={passwordInput}
+                  onChange={handlePasswordChange}
+                  placeholder={t('settings.accountDeletion.passwordPlaceholder')}
+                  autoComplete="current-password"
+                  readOnly={isPending}
+                  disabled={isPolling}
+                />
               ) : (
-                <div className="rounded-lg border border-foreground/15 bg-foreground/5 p-3 text-xs text-foreground/70">
-                  সংযুক্ত প্রোভাইডার ({linkedProviders.join(', ')}) দ্বারা আপনার পরিচয় যাচাই করা
-                  হবে।
+                <div className="rounded-lg border border-border-subtle bg-surface-subtle p-3 text-caption text-text-secondary">
+                  {linkedProviders.length > 0
+                    ? t('settings.accountDeletion.sessionVerificationNoteWithProviders', {
+                        providers: linkedProviders.join(', '),
+                      })
+                    : t('settings.accountDeletion.sessionVerificationNote')}
                 </div>
               )}
 
-              <div className="mt-2 flex items-center justify-end gap-3">
-                <button
+              <div className="mt-2 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="md"
                   onClick={handleCloseModal}
-                  disabled={isPending || isPolling}
-                  className="rounded-lg border border-foreground/20 px-4 py-2 text-sm font-medium text-foreground hover:bg-foreground/5 disabled:opacity-50"
+                  disabled={isBusy}
                 >
-                  বাতিল (Cancel)
-                </button>
-                <button
+                  {t('settings.accountDeletion.cancel')}
+                </Button>
+                <Button
                   type="submit"
+                  variant="destructive"
+                  size="md"
+                  isLoading={isBusy}
+                  loadingText={t('settings.accountDeletion.deleting')}
                   disabled={isSubmitDisabled}
-                  className="inline-flex items-center justify-center rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-rose-700 disabled:opacity-50"
                 >
-                  {isPending || isPolling
-                    ? 'মুছে ফেলা হচ্ছে...'
-                    : 'স্থায়ীভাবে মুছে ফেলুন (Permanently Delete)'}
-                </button>
+                  {t('settings.accountDeletion.confirmDeletion')}
+                </Button>
               </div>
             </form>
           </div>

@@ -342,6 +342,149 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
       );
     });
 
+    it('falls back to auth.users bcrypt verification when phone_provider_disabled (422) occurs and ignores synthetic emails', async () => {
+      mockQuery
+        .mockResolvedValueOnce([
+          {
+            email: 'phone-8801629795421@synthetic.mentor',
+            phone: '+8801629795421',
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: TEST_USER_ID,
+            phone_confirmed_at: '2026-11-10T10:00:00.000Z',
+            password_matches: true,
+          },
+        ]);
+      fetchMock.mockResolvedValueOnce({
+        ok: false,
+        status: 422,
+        json: async () => ({
+          code: 422,
+          error_code: 'phone_provider_disabled',
+          msg: 'Phone logins are disabled',
+        }),
+      });
+
+      await expect(
+        reauthService.verifyReauthentication(TEST_USER_ID, {
+          password: 'ValidPassword!123',
+        }),
+      ).resolves.toBeUndefined();
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://supabase.test/auth/v1/token?grant_type=password',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            phone: '+8801629795421',
+            password: 'ValidPassword!123',
+          }),
+        }),
+      );
+      expect(mockQuery).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('extensions.crypt($2, u.encrypted_password)'),
+        [TEST_USER_ID, 'ValidPassword!123'],
+      );
+    });
+
+    it('falls back cleanly on 400 phone_provider_disabled when phone password matches', async () => {
+      mockQuery
+        .mockResolvedValueOnce([{ email: null, phone: '+8801629795421' }])
+        .mockResolvedValueOnce([
+          {
+            id: TEST_USER_ID,
+            phone_confirmed_at: '2026-11-10T10:00:00.000Z',
+            password_matches: true,
+          },
+        ]);
+      fetchMock.mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({ error_code: 'phone_provider_disabled' }),
+      });
+
+      await expect(
+        reauthService.verifyReauthentication(TEST_USER_ID, {
+          password: 'ValidPassword!123',
+        }),
+      ).resolves.toBeUndefined();
+    });
+
+    it('rejects with 401 REAUTH_REQUIRED when phone_provider_disabled fallback password mismatches or phone is unconfirmed', async () => {
+      mockQuery
+        .mockResolvedValueOnce([{ email: null, phone: '+8801629795421' }])
+        .mockResolvedValueOnce([
+          {
+            id: TEST_USER_ID,
+            phone_confirmed_at: '2026-11-10T10:00:00.000Z',
+            password_matches: false,
+          },
+        ]);
+      fetchMock.mockResolvedValueOnce({
+        ok: false,
+        status: 422,
+        json: async () => ({ error_code: 'phone_provider_disabled' }),
+      });
+
+      await expect(
+        reauthService.verifyReauthentication(TEST_USER_ID, {
+          password: 'WrongPassword!',
+        }),
+      ).rejects.toMatchObject({
+        status: 401,
+        response: expect.objectContaining({ code: 'REAUTH_REQUIRED' }),
+      });
+    });
+
+    it('rejects with 401 REAUTH_REQUIRED when phone_provider_disabled fallback password matches but phone is unconfirmed', async () => {
+      mockQuery
+        .mockResolvedValueOnce([{ email: null, phone: '+8801629795421' }])
+        .mockResolvedValueOnce([
+          {
+            id: TEST_USER_ID,
+            phone_confirmed_at: null,
+            password_matches: true,
+          },
+        ]);
+      fetchMock.mockResolvedValueOnce({
+        ok: false,
+        status: 422,
+        json: async () => ({ error_code: 'phone_provider_disabled' }),
+      });
+
+      await expect(
+        reauthService.verifyReauthentication(TEST_USER_ID, {
+          password: 'ValidPassword!123',
+        }),
+      ).rejects.toMatchObject({
+        status: 401,
+        response: expect.objectContaining({ code: 'REAUTH_REQUIRED' }),
+      });
+    });
+
+    it('fails closed with 503 SERVICE_UNAVAILABLE when phone password database fallback throws', async () => {
+      mockQuery
+        .mockResolvedValueOnce([{ email: null, phone: '+8801629795421' }])
+        .mockRejectedValueOnce(new Error('DB connection error'));
+      fetchMock.mockResolvedValueOnce({
+        ok: false,
+        status: 422,
+        json: async () => ({ error_code: 'phone_provider_disabled' }),
+      });
+
+      await expect(
+        reauthService.verifyReauthentication(TEST_USER_ID, {
+          password: 'ValidPassword!123',
+        }),
+      ).rejects.toMatchObject({
+        status: 503,
+        response: expect.objectContaining({ code: 'SERVICE_UNAVAILABLE' }),
+      });
+    });
+
     it('rejects invalid password with 401 REAUTH_REQUIRED when GoTrue returns 400/401', async () => {
       mockQuery.mockResolvedValueOnce([
         { email: 'user@example.com', phone: null },
@@ -517,6 +660,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
         .mockResolvedValueOnce([]) // revoke gotrue refresh tokens
         .mockResolvedValueOnce([]) // delete gotrue sessions
         .mockResolvedValueOnce([]) // delete public.users
+        .mockResolvedValueOnce([]) // hard-delete auth.identities and auth.users
         .mockResolvedValueOnce([
           {
             id: TEST_REQUEST_ID,
@@ -583,6 +727,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
           },
         ])
         .mockResolvedValueOnce([]) // user_auth_providers (R35)
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
@@ -660,6 +805,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([
           {
             id: TEST_REQUEST_ID,
@@ -699,6 +845,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
           },
         ])
         .mockResolvedValueOnce([]) // user_auth_providers (R35)
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
@@ -859,6 +1006,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
         .mockResolvedValueOnce([]) // 3. revoke gotrue refresh tokens
         .mockResolvedValueOnce([]) // 4. delete gotrue sessions
         .mockResolvedValueOnce([]) // 5. delete public.users
+        .mockResolvedValueOnce([]) // 6. hard-delete auth.identities and auth.users
         .mockResolvedValueOnce([
           {
             id: TEST_REQUEST_ID,
@@ -897,12 +1045,20 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
         params,
       }));
 
-      // Verifies public.users deletion
+      // Verifies public.users deletion and hard-deletion of auth.identities / auth.users
       const userDeleteCall = sqlCalls.find((c) =>
         c.sql.includes('DELETE FROM public.users'),
       );
       expect(userDeleteCall).toBeDefined();
       expect(userDeleteCall?.params).toEqual([TEST_USER_ID]);
+
+      const authHardDeleteCall = sqlCalls.find(
+        (c) =>
+          c.sql.includes('DELETE FROM auth.identities') &&
+          c.sql.includes('DELETE FROM auth.users'),
+      );
+      expect(authHardDeleteCall).toBeDefined();
+      expect(authHardDeleteCall?.params).toEqual([TEST_USER_ID]);
 
       // Verifies approved_auth_sessions revocation
       const sessionRevokeCall = sqlCalls.find((c) =>
@@ -943,6 +1099,92 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
       );
     });
 
+    it('immediately dispatches GoTrue Admin hard-delete (should_soft_delete: false) when service role credentials are configured so email/phone are freed', async () => {
+      const adminConfigService = {
+        get: vi.fn((key: string) => {
+          if (key === 'DELETION_RECEIPT_SECRET') return TEST_SECRET;
+          if (key === 'NODE_ENV') return 'test';
+          if (key === 'SUPABASE_URL') return 'http://supabase.test';
+          if (key === 'SUPABASE_ANON_KEY') return 'test-anon-key';
+          if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'test-service-key';
+          return undefined;
+        }),
+      } as unknown as ConfigService;
+
+      const adminProviderCleanup = new ProviderCleanupService(
+        adminConfigService,
+        database,
+      );
+      const adminDeletionService = new AccountDeletionService(
+        database,
+        receiptService,
+        reauthService,
+        adminProviderCleanup,
+        privacyRetentionService,
+      );
+
+      mockQuery
+        .mockResolvedValueOnce([{ email: null, phone: '+8801629795421' }])
+        .mockResolvedValueOnce([
+          {
+            id: TEST_REQUEST_ID,
+            user_id: TEST_USER_ID,
+            status: 'in_progress',
+            requested_at: new Date('2026-11-10T08:00:00.000Z'),
+            completed_at: null,
+            provider_deletion_requested: false,
+          },
+        ])
+        .mockResolvedValueOnce([
+          { provider: 'phone', provider_subject: TEST_USER_ID },
+        ])
+        .mockResolvedValueOnce([]) // update provider_cleanup
+        .mockResolvedValueOnce([]) // revoke approved_auth_sessions
+        .mockResolvedValueOnce([]) // revoke auth.refresh_tokens
+        .mockResolvedValueOnce([]) // delete auth.sessions
+        .mockResolvedValueOnce([]) // delete public.users
+        .mockResolvedValueOnce([]) // hard-delete auth.identities + auth.users
+        .mockResolvedValueOnce([
+          {
+            id: TEST_REQUEST_ID,
+            user_id: null,
+            status: 'completed',
+            requested_at: new Date('2026-11-10T08:00:00.000Z'),
+            completed_at: new Date('2026-11-10T08:05:00.000Z'),
+            provider_deletion_requested: false,
+          },
+        ]);
+
+      fetchMock
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ user: { id: TEST_USER_ID } }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+        });
+
+      const result = await adminDeletionService.requestDeletion(TEST_USER_ID, {
+        confirmation: 'DELETE',
+        password: 'S3cure!Password',
+      });
+
+      expect(result.status).toBe('completed');
+      expect(fetchMock).toHaveBeenCalledWith(
+        `http://supabase.test/auth/v1/admin/users/${TEST_USER_ID}`,
+        expect.objectContaining({
+          method: 'DELETE',
+          body: JSON.stringify({ should_soft_delete: false }),
+          headers: expect.objectContaining({
+            Authorization: 'Bearer test-service-key',
+          }),
+        }),
+      );
+    });
+
     it('populates provider_cleanup with AEAD-encrypted entries when user has linked auth providers (R35)', async () => {
       mockQuery
         .mockResolvedValueOnce([{ email: 'user@example.com', phone: null }]) // reauth check
@@ -965,6 +1207,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
         .mockResolvedValueOnce([]) // 5. revoke gotrue refresh tokens
         .mockResolvedValueOnce([]) // 6. delete gotrue sessions
         .mockResolvedValueOnce([]) // 7. delete public.users
+        .mockResolvedValueOnce([]) // 8. hard-delete auth.identities and auth.users
         .mockResolvedValueOnce([
           {
             id: TEST_REQUEST_ID,
@@ -1175,6 +1418,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([
           {
             id: TEST_REQUEST_ID,
@@ -1222,6 +1466,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
           },
         ])
         .mockResolvedValueOnce([]) // user_auth_providers (R35)
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
@@ -1301,6 +1546,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([]); // empty tombstone!
 
       let rolledBack = false;
@@ -1340,6 +1586,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
           },
         ])
         .mockResolvedValueOnce([]) // user_auth_providers (R35)
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
@@ -1392,6 +1639,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
           },
         ])
         .mockResolvedValueOnce([]) // user_auth_providers (R35)
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
         .mockResolvedValueOnce([])
@@ -2003,6 +2251,175 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
           code: 'DELETION_REQUEST_NOT_FOUND',
         }),
       });
+    });
+
+    it('captures pre-commit Redis contact state and unwraps [rows, affected] tuples before race-safe cleanup', async () => {
+      const snapshot = {
+        entries: [
+          {
+            key: 'auth:v1:send:contact:abc',
+            kind: 'string' as const,
+            value: '2',
+            pexpiretime: 1794827507884,
+          },
+        ],
+      };
+      const captureContactsState = vi.fn().mockResolvedValue(snapshot);
+      const clearCapturedContactsState = vi.fn().mockResolvedValue(undefined);
+      const clearContactsState = vi.fn().mockResolvedValue(undefined);
+      const serviceWithAbuse = new AccountDeletionService(
+        database,
+        receiptService,
+        reauthService,
+        providerCleanupService,
+        privacyRetentionService,
+        {
+          captureContactsState,
+          clearCapturedContactsState,
+          clearContactsState,
+        } as any,
+      );
+
+      mockQuery
+        .mockResolvedValueOnce([
+          { email: 'freed@example.com', phone: '+8801629795421' },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: TEST_REQUEST_ID,
+            user_id: TEST_USER_ID,
+            status: 'in_progress',
+            requested_at: new Date('2026-11-10T08:00:00.000Z'),
+            completed_at: null,
+            provider_deletion_requested: false,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            provider: 'email',
+            provider_subject: TEST_USER_ID,
+            contact_value: 'freed@example.com',
+          },
+          {
+            provider: 'phone',
+            provider_subject: TEST_USER_ID,
+            contact_value: '+8801629795421',
+          },
+        ])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        // Simulate Postgres TypeORM driver [rows, affectedCount] tuple returns on DELETE ... RETURNING
+        .mockResolvedValueOnce([
+          [{ email: 'TuplePublic@example.com', phone: '+8801711111111' }],
+          1,
+        ])
+        .mockResolvedValueOnce([
+          [{ email: 'TupleAuth@example.com', phone: '8801822222222' }],
+          1,
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: TEST_REQUEST_ID,
+            user_id: null,
+            status: 'completed',
+            requested_at: new Date('2026-11-10T08:00:00.000Z'),
+            completed_at: new Date('2026-11-10T08:01:00.000Z'),
+            provider_deletion_requested: false,
+          },
+        ]);
+
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ user: { id: TEST_USER_ID } }),
+      });
+
+      const res = await serviceWithAbuse.requestDeletion(TEST_USER_ID, {
+        confirmation: 'DELETE',
+        password: 'S3cure!Password',
+      });
+
+      expect(res.status).toBe('completed');
+      expect(captureContactsState).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          { channel: 'email', identifier: 'freed@example.com' },
+          { channel: 'phone', identifier: '+8801629795421' },
+          { channel: 'email', identifier: 'tuplepublic@example.com' },
+          { channel: 'phone', identifier: '+8801711111111' },
+          { channel: 'email', identifier: 'tupleauth@example.com' },
+          { channel: 'phone', identifier: '+8801822222222' },
+        ]),
+      );
+      expect(clearCapturedContactsState).toHaveBeenCalledWith(snapshot, [
+        TEST_USER_ID,
+      ]);
+      expect(clearContactsState).not.toHaveBeenCalled();
+    });
+
+    it('never blind-deletes contact keys post-commit when captureContactsState returns undefined', async () => {
+      const captureContactsState = vi.fn().mockResolvedValue(undefined);
+      const clearCapturedContactsState = vi.fn().mockResolvedValue(undefined);
+      const clearContactsState = vi.fn().mockResolvedValue(undefined);
+      const serviceWithAbuse = new AccountDeletionService(
+        database,
+        receiptService,
+        reauthService,
+        providerCleanupService,
+        privacyRetentionService,
+        {
+          captureContactsState,
+          clearCapturedContactsState,
+          clearContactsState,
+        } as any,
+      );
+
+      mockQuery
+        .mockResolvedValueOnce([{ email: 'freed@example.com', phone: null }])
+        .mockResolvedValueOnce([
+          {
+            id: TEST_REQUEST_ID,
+            user_id: TEST_USER_ID,
+            status: 'in_progress',
+            requested_at: new Date('2026-11-10T08:00:00.000Z'),
+            completed_at: null,
+            provider_deletion_requested: false,
+          },
+        ])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          {
+            id: TEST_REQUEST_ID,
+            user_id: null,
+            status: 'completed',
+            requested_at: new Date('2026-11-10T08:00:00.000Z'),
+            completed_at: new Date('2026-11-10T08:01:00.000Z'),
+            provider_deletion_requested: false,
+          },
+        ]);
+
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ user: { id: TEST_USER_ID } }),
+      });
+
+      const res = await serviceWithAbuse.requestDeletion(TEST_USER_ID, {
+        confirmation: 'DELETE',
+        password: 'S3cure!Password',
+      });
+
+      expect(res.status).toBe('completed');
+      expect(clearCapturedContactsState).toHaveBeenCalledWith(undefined, [
+        TEST_USER_ID,
+      ]);
+      expect(clearContactsState).not.toHaveBeenCalled();
     });
   });
 });

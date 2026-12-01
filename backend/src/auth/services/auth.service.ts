@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EntityManager } from 'typeorm';
@@ -171,75 +172,113 @@ export class AuthService {
 
   async login(body: unknown, request: Request) {
     const input = normalizeLoginRequest(body);
+    const ip = request ? trustedClientIp(request) : '127.0.0.1';
+    if (typeof this.abuse?.enforceIpQuota === 'function') {
+      await this.abuse.enforceIpQuota('login', ip);
+    }
+    const notFoundMessage =
+      input.channel === 'phone'
+        ? 'No account found with this phone number.'
+        : 'No account found with this email address.';
+    const exists = await this.accountExists(input.channel, input.identifier);
+    if (!exists) {
+      fail(404, 'AUTH_USER_NOT_FOUND', notFoundMessage);
+    }
     let verifiedPhonePasswordHash: string | null = null;
-    const providerResult = await this.abuse.login<ProviderLoginResult>(
-      { channel: input.channel, identifier: input.identifier },
-      trustedClientIp(request),
-      async () => {
-        const response = await fetch(
-          `${this.config.getOrThrow<string>('SUPABASE_URL').replace(/\/$/, '')}/auth/v1/token?grant_type=password`,
-          {
-            method: 'POST',
-            headers: {
-              apikey: this.config.getOrThrow<string>('SUPABASE_ANON_KEY'),
-              'Content-Type': 'application/json',
+    let providerResult: ProviderLoginResult;
+    try {
+      providerResult = await this.abuse.login<ProviderLoginResult>(
+        { channel: input.channel, identifier: input.identifier },
+        ip,
+        async () => {
+          const response = await fetch(
+            `${this.config.getOrThrow<string>('SUPABASE_URL').replace(/\/$/, '')}/auth/v1/token?grant_type=password`,
+            {
+              method: 'POST',
+              headers: {
+                apikey: this.config.getOrThrow<string>('SUPABASE_ANON_KEY'),
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                [input.channel]: input.identifier,
+                password: input.password,
+              }),
+              signal: AbortSignal.timeout(10000),
             },
-            body: JSON.stringify({
-              [input.channel]: input.identifier,
-              password: input.password,
-            }),
-            signal: AbortSignal.timeout(10000),
-          },
-        );
-        if (
-          response.status === 400 ||
-          response.status === 401 ||
-          (response.status === 422 && input.channel === 'phone')
-        ) {
-          const error = (await response.json().catch(() => null)) as {
-            code?: unknown;
-            error_code?: unknown;
-          } | null;
+          );
           if (
-            ['email_not_confirmed', 'phone_not_confirmed'].includes(
-              String(error?.code),
-            ) ||
-            ['email_not_confirmed', 'phone_not_confirmed'].includes(
-              String(error?.error_code),
-            )
-          )
-            return {
-              success: true as const,
-              value: { unverified: true as const },
-            };
-          if (
-            input.channel === 'phone' &&
-            (error?.error_code === 'phone_provider_disabled' ||
-              error?.code === 'phone_provider_disabled')
+            response.status === 400 ||
+            response.status === 401 ||
+            (response.status === 422 && input.channel === 'phone')
           ) {
-            const fallbackResult = await this.loginPhoneWhenProviderDisabled(
-              input.identifier,
-              input.password,
-            );
-            if (!fallbackResult.success) {
+            const error = (await response.json().catch(() => null)) as {
+              code?: unknown;
+              error_code?: unknown;
+            } | null;
+            if (
+              ['email_not_confirmed', 'phone_not_confirmed'].includes(
+                String(error?.code),
+              ) ||
+              ['email_not_confirmed', 'phone_not_confirmed'].includes(
+                String(error?.error_code),
+              )
+            )
+              return {
+                success: true as const,
+                value: { unverified: true as const },
+              };
+            if (
+              input.channel === 'phone' &&
+              (error?.error_code === 'phone_provider_disabled' ||
+                error?.code === 'phone_provider_disabled')
+            ) {
+              const fallbackResult = await this.loginPhoneWhenProviderDisabled(
+                input.identifier,
+                input.password,
+              );
+              if (!fallbackResult.success) {
+                return { success: false as const };
+              }
+              if ('verifiedPasswordHash' in fallbackResult) {
+                verifiedPhonePasswordHash = fallbackResult.verifiedPasswordHash;
+              }
+              return { success: true as const, value: fallbackResult.value };
+            }
+            if (response.status === 400 || response.status === 401) {
               return { success: false as const };
             }
-            if ('verifiedPasswordHash' in fallbackResult) {
-              verifiedPhonePasswordHash = fallbackResult.verifiedPasswordHash;
-            }
-            return { success: true as const, value: fallbackResult.value };
           }
-          if (response.status === 400 || response.status === 401) {
-            return { success: false as const };
-          }
+          if (!response.ok) throw new Error('Auth provider unavailable');
+          return {
+            success: true as const,
+            value: (await response.json()) as ProviderSession,
+          };
+        },
+      );
+    } catch (error) {
+      if (
+        error instanceof HttpException &&
+        error.getStatus() === 401 &&
+        ((error.getResponse() as { code?: string } | null)?.code ===
+          'INVALID_CREDENTIALS' ||
+          (error.getResponse() as { code?: string } | null)?.code ===
+            'AUTH_INVALID_CREDENTIALS')
+      ) {
+        const stillExists = await this.accountExists(
+          input.channel,
+          input.identifier,
+        );
+        if (!stillExists) {
+          fail(404, 'AUTH_USER_NOT_FOUND', notFoundMessage);
         }
-        if (!response.ok) throw new Error('Auth provider unavailable');
-        return {
-          success: true as const,
-          value: (await response.json()) as ProviderSession,
-        };
-      },
-    );
+        fail(
+          401,
+          'AUTH_INVALID_CREDENTIALS',
+          'Invalid credentials. Please try again.',
+        );
+      }
+      throw error;
+    }
     if ('unverified' in providerResult)
       fail(403, 'UNVERIFIED_ACCOUNT', 'Verify the account before login');
     const providerSession = providerResult;
@@ -251,6 +290,30 @@ export class AuthService {
         'SERVICE_UNAVAILABLE',
         'Auth service returned an invalid session',
       );
+    // Real login-time consumer for `auth:v1:reset-cleanup:${userId}`:
+    // Resume any unfinished channel-mapping sync, fallback account bootstrap, or prior-session
+    // revocation before checking `public.users` / `public.user_auth_providers`, preserving the
+    // newly minted `identity.sessionId`. If DB is still unavailable, keep the Redis record intact
+    // and return a retryable 503 SERVICE_UNAVAILABLE.
+    const cleanupResult = await this.reconcilePendingResetCleanup(
+      identity.sub,
+      { preserveSessionId: identity.sessionId },
+    );
+    if (
+      cleanupResult.found &&
+      (cleanupResult.remaining.account_bootstrap ||
+        cleanupResult.remaining.channel_mapping_sync ||
+        cleanupResult.remaining.local_session_revocation)
+    ) {
+      fail(
+        503,
+        'SERVICE_UNAVAILABLE',
+        'Account recovery cleanup is still pending. Please try signing in again shortly.',
+        [],
+        true,
+        5,
+      );
+    }
     const approveLogin = async (db: EntityManager) => {
       if (verifiedPhonePasswordHash !== null) {
         const authRows = await db.query(
@@ -282,7 +345,9 @@ export class AuthService {
           ? typeof account?.contact_value === 'string' &&
             account.contact_value.replace(/^\+/, '') ===
               input.identifier.replace(/^\+/, '')
-          : account?.contact_value === input.identifier;
+          : typeof account?.contact_value === 'string' &&
+            account.contact_value.toLowerCase() ===
+              input.identifier.toLowerCase();
       if (!account?.verified_contact || !account.verified_at || !contactMatches)
         fail(403, 'UNVERIFIED_ACCOUNT', 'Verify the account before login');
       await this.approvals.approve(
@@ -333,7 +398,11 @@ export class AuthService {
             : String(revokeError),
         );
       }
-      fail(401, 'INVALID_CREDENTIALS', 'Invalid credentials');
+      fail(
+        401,
+        'INVALID_CREDENTIALS',
+        'Invalid credentials. Please try again.',
+      );
     }
     return {
       access_token: providerSession.access_token,
@@ -346,6 +415,67 @@ export class AuthService {
         ? ('app_home' as const)
         : ('profile_setup' as const),
     };
+  }
+
+  /**
+   * Checks whether a non-deleted account exists for the normalized email or phone identifier,
+   * including an `auth.users` account awaiting post-reset fallback bootstrap in Redis.
+   */
+  private async accountExists(
+    channel: 'email' | 'phone',
+    identifier: string,
+  ): Promise<boolean> {
+    if (typeof this.database?.query !== 'function') return true;
+    const rows = await this.database.query(
+      channel === 'phone'
+        ? `SELECT u.id, (pu.id IS NOT NULL) AS has_app_row
+             FROM auth.users u
+             LEFT JOIN public.users pu ON pu.id = u.id
+            WHERE u.deleted_at IS NULL
+              AND (
+                u.phone IN ($1, ltrim($1, '+'))
+                OR pu.phone IN ($1, ltrim($1, '+'))
+                OR EXISTS (
+                  SELECT 1
+                    FROM public.user_auth_providers p
+                   WHERE p.user_id = u.id
+                     AND p.provider = 'phone'
+                     AND p.contact_value IN ($1, ltrim($1, '+'))
+                )
+              )
+            ORDER BY (pu.id IS NOT NULL) DESC
+            LIMIT 1`
+        : `SELECT u.id, (pu.id IS NOT NULL) AS has_app_row
+             FROM auth.users u
+             LEFT JOIN public.users pu ON pu.id = u.id
+            WHERE u.deleted_at IS NULL
+              AND (
+                (
+                  lower(COALESCE(u.email, '')) = $1
+                  AND lower(COALESCE(u.email, '')) NOT LIKE '%@synthetic.mentor'
+                  AND lower(COALESCE(u.email, '')) NOT LIKE '%@phone.invalid'
+                )
+                OR lower(COALESCE(pu.email, '')) = $1
+                OR EXISTS (
+                  SELECT 1
+                    FROM public.user_auth_providers p
+                   WHERE p.user_id = u.id
+                     AND p.provider = 'email'
+                     AND lower(p.contact_value) = $1
+                )
+              )
+            ORDER BY (pu.id IS NOT NULL) DESC
+            LIMIT 1`,
+      [identifier],
+    );
+    if (!Array.isArray(rows)) return true;
+    const row = rows[0];
+    if (!row) return false;
+    if (row.has_app_row === false) {
+      const pendingCleanup = await this.readPendingResetCleanup(String(row.id));
+      return pendingCleanup?.fallbackBootstrapPending === true;
+    }
+    return true;
   }
   async bootstrap(
     identity: JwtIdentity,
@@ -535,12 +665,8 @@ export class AuthService {
     const incomingDigits = provider ? phone?.replace(/\D/g, '') || null : null;
     const txResult = await this.database
       .transaction(
-        null,
+        user.id,
         async (db) => {
-          await db.query(
-            'SELECT id FROM public.users WHERE id = $1 FOR UPDATE',
-            [user.id],
-          );
           await db.query('SELECT pg_advisory_xact_lock(hashtext($1::text))', [
             user.id,
           ]);
@@ -574,6 +700,8 @@ export class AuthService {
                      FROM auth.identities i
                      JOIN auth.users au ON au.id = i.user_id
                     WHERE LOWER(i.identity_data->>'email') = $1
+                      AND au.deleted_at IS NULL
+                      AND EXISTS (SELECT 1 FROM public.users pu WHERE pu.id = au.id)
                       AND au.email_confirmed_at IS NOT NULL
                       AND (
                         LOWER(au.email) = $1
@@ -590,6 +718,8 @@ export class AuthService {
                      FROM auth.identities i
                      JOIN auth.users au ON au.id = i.user_id
                     WHERE i.provider = 'phone'
+                      AND au.deleted_at IS NULL
+                      AND EXISTS (SELECT 1 FROM public.users pu WHERE pu.id = au.id)
                       AND (i.identity_data->>'phone' = $1 OR i.identity_data->>'phone' = $2)
                       AND au.phone_confirmed_at IS NOT NULL
                       AND i.user_id <> $3
@@ -602,6 +732,63 @@ export class AuthService {
             emailCollisions,
             phoneCollisions,
           };
+
+          let clearedPendingPreHijackEmail = false;
+          if (
+            provider &&
+            incomingEmail &&
+            (!Array.isArray(emailCollisions) || emailCollisions.length === 0)
+          ) {
+            const pendingRows = await db.query(
+              `SELECT contact_value FROM public.user_auth_providers
+                WHERE user_id=$1 AND provider='email' AND verified_at IS NULL`,
+              [user.id],
+            );
+            const pendingEmailBeforeRoleDrop = Array.isArray(pendingRows)
+              ? pendingRows[0]
+              : undefined;
+            const otherVerifiedRows = await db.query(
+              `SELECT 1 FROM public.user_auth_providers
+                WHERE provider = 'email'
+                  AND LOWER(contact_value) = $1
+                  AND verified_at IS NOT NULL
+                  AND user_id <> $2
+                LIMIT 1`,
+              [incomingEmail, user.id],
+            );
+            const otherVerifiedEmail = Array.isArray(otherVerifiedRows)
+              ? otherVerifiedRows[0]
+              : undefined;
+            if (
+              !otherVerifiedEmail &&
+              typeof pendingEmailBeforeRoleDrop?.contact_value === 'string' &&
+              pendingEmailBeforeRoleDrop.contact_value.trim().toLowerCase() ===
+                incomingEmail
+            ) {
+              // Pre-hijack safety: verified OAuth overrides an unverified password registration
+              // for the same email, clearing any attacker-supplied password and stale pending identity.
+              await db.query(
+                `UPDATE auth.users
+                    SET encrypted_password = NULL,
+                        updated_at = clock_timestamp()
+                  WHERE id = $1::uuid
+                    AND deleted_at IS NULL`,
+                [user.id],
+              );
+              await db.query(
+                `DELETE FROM auth.identities
+                  WHERE user_id = $1::uuid
+                    AND provider = 'email'`,
+                [user.id],
+              );
+              await db.query(
+                `DELETE FROM public.user_auth_providers
+                  WHERE user_id=$1 AND provider='email' AND verified_at IS NULL`,
+                [user.id],
+              );
+              clearedPendingPreHijackEmail = true;
+            }
+          }
 
           await db.query('SET LOCAL ROLE service_role');
 
@@ -926,17 +1113,35 @@ export class AuthService {
             }
             return this.meInTransaction(db, user.id);
           }
-          const [pendingEmail] = await db.query(
-            `SELECT 1 FROM public.user_auth_providers
-              WHERE user_id=$1 AND provider='email' AND verified_at IS NULL`,
-            [user.id],
-          );
-          if (pendingEmail)
-            fail(
-              403,
-              'UNVERIFIED_ACCOUNT',
-              'Pending email registration must complete through verification',
+          if (!clearedPendingPreHijackEmail) {
+            const [pendingEmail] = await db.query(
+              `SELECT contact_value FROM public.user_auth_providers
+                WHERE user_id=$1 AND provider='email' AND verified_at IS NULL`,
+              [user.id],
             );
+            if (pendingEmail) {
+              if (
+                provider &&
+                incomingEmail &&
+                typeof pendingEmail.contact_value === 'string' &&
+                pendingEmail.contact_value.trim().toLowerCase() ===
+                  incomingEmail
+              ) {
+                await db.query(
+                  `DELETE FROM public.user_auth_providers
+                    WHERE user_id=$1 AND provider='email' AND verified_at IS NULL`,
+                  [user.id],
+                );
+                clearedPendingPreHijackEmail = true;
+              } else {
+                fail(
+                  403,
+                  'UNVERIFIED_ACCOUNT',
+                  'Pending email registration must complete through verification',
+                );
+              }
+            }
+          }
 
           const verifiedContactMappings = await db.query(
             `SELECT provider, contact_value
@@ -1149,6 +1354,9 @@ export class AuthService {
           );
 
           for (const i of identities) {
+            if (clearedPendingPreHijackEmail && i.provider === 'email') {
+              continue;
+            }
             const isPhone = i.provider === 'phone';
             const isEmail = i.provider === 'email';
             const contactVal = isPhone ? phone : email;
@@ -1378,6 +1586,20 @@ export class AuthService {
     if (identity.sessionId && ['google', 'facebook'].includes(activeProvider)) {
       this.oauthSessionProviders.set(identity.sessionId, activeProvider);
     }
+    if ('user' in txResult && txResult.user?.verified_contact) {
+      if (incomingEmail) {
+        await this.abuse?.clearSendCooldown?.({
+          channel: 'email',
+          identifier: incomingEmail,
+        });
+      }
+      if (phone) {
+        await this.abuse?.clearSendCooldown?.({
+          channel: 'phone',
+          identifier: phone,
+        });
+      }
+    }
     return txResult;
   }
   async me(id: string) {
@@ -1606,6 +1828,11 @@ export class AuthService {
       );
     }
 
+    await this.abuse?.clearSendCooldown?.({
+      channel: 'email',
+      identifier: email,
+    });
+
     try {
       return await this.mintAndApproveSession(userId, email);
     } catch (error) {
@@ -1689,89 +1916,98 @@ export class AuthService {
     }
 
     const confirmedEmail = user.email_confirmed_at
-      ? user.email?.trim().toLowerCase() || null
+      ? nonSyntheticEmail(user.email)?.trim().toLowerCase() || null
       : null;
 
-    return this.database
-      .transaction(
-        identity.sub,
-        async (db) => {
-          const [account] = await db.query(
-            'SELECT verified_contact FROM public.users WHERE id = $1 FOR UPDATE',
-            [identity.sub],
-          );
-          if (!account) {
-            fail(401, 'AUTH_REQUIRED', 'Application account not found');
-          }
-          if (!account.verified_contact) {
-            fail(
-              403,
-              'VERIFIED_CONTACT_REQUIRED',
-              'A verified contact is required before linking a social identity',
+    const fenceToken =
+      (await this.abuse?.acquireUserMutationFence?.(identity.sub, 15_000)) ??
+      null;
+    try {
+      return await this.database
+        .transaction(
+          identity.sub,
+          async (db) => {
+            const [account] = await db.query(
+              'SELECT verified_contact FROM public.users WHERE id = $1 FOR UPDATE',
+              [identity.sub],
             );
-          }
+            if (!account) {
+              fail(401, 'AUTH_REQUIRED', 'Application account not found');
+            }
+            if (!account.verified_contact) {
+              fail(
+                403,
+                'VERIFIED_CONTACT_REQUIRED',
+                'A verified contact is required before linking a social identity',
+              );
+            }
 
-          const [conflict] = await db.query(
-            `SELECT user_id
-               FROM public.user_auth_providers
-              WHERE provider = $1::public.auth_provider
-                AND provider_subject = $2
-                AND user_id <> $3
-              LIMIT 1`,
-            [provider, providerSubject, identity.sub],
-          );
-          if (conflict) {
+            const [conflict] = await db.query(
+              `SELECT user_id
+                 FROM public.user_auth_providers
+                WHERE provider = $1::public.auth_provider
+                  AND provider_subject = $2
+                  AND user_id <> $3
+                LIMIT 1`,
+              [provider, providerSubject, identity.sub],
+            );
+            if (conflict) {
+              fail(
+                409,
+                'IDENTITY_LINK_CONFLICT',
+                'Identity belongs to another application account',
+              );
+            }
+
+            await db.query(
+              `INSERT INTO public.user_auth_providers
+                 (user_id, provider, provider_subject, contact_value, verified_at, is_primary)
+               VALUES ($1, $2::public.auth_provider, $3, $4, $5, false)
+               ON CONFLICT (user_id, provider) DO UPDATE
+                 SET provider_subject = EXCLUDED.provider_subject,
+                     contact_value = COALESCE(EXCLUDED.contact_value, public.user_auth_providers.contact_value),
+                     verified_at = COALESCE(EXCLUDED.verified_at, public.user_auth_providers.verified_at),
+                     updated_at = now()`,
+              [
+                identity.sub,
+                provider,
+                providerSubject,
+                confirmedEmail,
+                user.email_confirmed_at || null,
+              ],
+            );
+
+            const [row] = await db.query(
+              `SELECT ARRAY(
+                 SELECT provider::text
+                   FROM public.user_auth_providers
+                  WHERE user_id = $1
+                  ORDER BY provider
+               ) AS linked_providers`,
+              [identity.sub],
+            );
+            return {
+              linked_providers: (row?.linked_providers ?? [
+                provider,
+              ]) as string[],
+            };
+          },
+          true,
+          true,
+        )
+        .catch((error: unknown) => {
+          if (isPgUniqueViolation(error)) {
             fail(
               409,
               'IDENTITY_LINK_CONFLICT',
               'Identity belongs to another application account',
             );
           }
-
-          await db.query(
-            `INSERT INTO public.user_auth_providers
-               (user_id, provider, provider_subject, contact_value, verified_at, is_primary)
-             VALUES ($1, $2::public.auth_provider, $3, $4, $5, false)
-             ON CONFLICT (user_id, provider) DO UPDATE
-               SET provider_subject = EXCLUDED.provider_subject,
-                   contact_value = COALESCE(EXCLUDED.contact_value, public.user_auth_providers.contact_value),
-                   verified_at = COALESCE(EXCLUDED.verified_at, public.user_auth_providers.verified_at),
-                   updated_at = now()`,
-            [
-              identity.sub,
-              provider,
-              providerSubject,
-              confirmedEmail,
-              user.email_confirmed_at || null,
-            ],
-          );
-
-          const [row] = await db.query(
-            `SELECT ARRAY(
-               SELECT provider::text
-                 FROM public.user_auth_providers
-                WHERE user_id = $1
-                ORDER BY provider
-             ) AS linked_providers`,
-            [identity.sub],
-          );
-          return {
-            linked_providers: (row?.linked_providers ?? [provider]) as string[],
-          };
-        },
-        true,
-        true,
-      )
-      .catch((error: unknown) => {
-        if (isPgUniqueViolation(error)) {
-          fail(
-            409,
-            'IDENTITY_LINK_CONFLICT',
-            'Identity belongs to another application account',
-          );
-        }
-        throw error;
-      });
+          throw error;
+        });
+    } finally {
+      await this.abuse?.releaseUserMutationFence?.(identity.sub, fenceToken);
+    }
   }
 
   /**
@@ -2003,6 +2239,7 @@ export class AuthService {
       if (
         error instanceof Error &&
         (error.name === 'AbortError' ||
+          error.name === 'TimeoutError' ||
           /timeout|timed out/i.test(error.message))
       ) {
         fail(
@@ -2213,6 +2450,11 @@ export class AuthService {
       );
     }
 
+    await this.abuse?.clearSendCooldown?.({
+      channel: 'phone',
+      identifier: phone,
+    });
+
     // EP-A12 secondary phone verification confirms contact without minting new session
     if (user.is_primary === false) {
       return { verified: true };
@@ -2278,6 +2520,7 @@ export class AuthService {
       if (
         error instanceof Error &&
         (error.name === 'AbortError' ||
+          error.name === 'TimeoutError' ||
           /timeout|timed out/i.test(error.message))
       ) {
         fail(504, 'PROVIDER_TIMEOUT', 'Email provider timed out', [], true);
@@ -2350,6 +2593,7 @@ export class AuthService {
       if (
         error instanceof Error &&
         (error.name === 'AbortError' ||
+          error.name === 'TimeoutError' ||
           /timeout|timed out/i.test(error.message))
       ) {
         fail(504, 'PROVIDER_TIMEOUT', 'SMS provider timed out', [], true);
@@ -2421,6 +2665,7 @@ export class AuthService {
     const lookupRows = await this.database.query(
       `SELECT u.id
          FROM auth.users u
+         JOIN public.users pu ON pu.id = u.id
         WHERE u.phone IN ($1, ltrim($1, '+'))
           AND u.deleted_at IS NULL
         ORDER BY (u.phone_confirmed_at IS NOT NULL) DESC, u.created_at DESC
@@ -2459,9 +2704,10 @@ export class AuthService {
                     ELSE false
                   END AS password_matches
              FROM auth.users u
+             JOIN public.users pu ON pu.id = u.id
             WHERE u.id = $1
               AND u.deleted_at IS NULL
-            FOR UPDATE`,
+            FOR UPDATE OF u`,
           [userId, password],
         );
         const row = Array.isArray(rows) ? rows[0] : undefined;
@@ -2613,6 +2859,7 @@ export class AuthService {
       if (
         error instanceof Error &&
         (error.name === 'AbortError' ||
+          error.name === 'TimeoutError' ||
           /timeout|timed out/i.test(error.message))
       ) {
         fail(504, 'PROVIDER_TIMEOUT', 'Auth provider timed out', [], true);
@@ -2685,6 +2932,7 @@ export class AuthService {
       if (
         error instanceof Error &&
         (error.name === 'AbortError' ||
+          error.name === 'TimeoutError' ||
           /timeout|timed out/i.test(error.message))
       ) {
         fail(504, 'PROVIDER_TIMEOUT', 'Auth provider timed out', [], true);
@@ -2824,6 +3072,7 @@ export class AuthService {
       if (
         error instanceof Error &&
         (error.name === 'AbortError' ||
+          error.name === 'TimeoutError' ||
           /timeout|timed out/i.test(error.message))
       ) {
         fail(504, 'PROVIDER_TIMEOUT', 'Auth provider timed out', [], true);
@@ -2933,32 +3182,51 @@ export class AuthService {
     }
 
     const ip = request ? trustedClientIp(request) : '127.0.0.1';
-    await this.abuse.reserveSend(input, ip);
+    if (typeof this.abuse?.enforceIpQuota === 'function') {
+      await this.abuse.enforceIpQuota('forgot-password', ip);
+    }
 
-    const rows = await this.database.query(
-      channel === 'phone'
-        ? `SELECT u.id, u.phone, u.status, u.verified_contact, p.provider_subject, p.verified_at
-             FROM public.users u
-             JOIN public.user_auth_providers p
-               ON p.user_id = u.id AND p.provider = 'phone'
-            WHERE (p.contact_value IN ($1, ltrim($1, '+')) OR COALESCE(u.phone, '') IN ($1, ltrim($1, '+')))
-            LIMIT 1`
-        : `SELECT u.id, u.email, u.status, u.verified_contact, p.provider_subject, p.verified_at
-             FROM public.users u
-             JOIN public.user_auth_providers p
-               ON p.user_id = u.id AND p.provider = 'email'
-            WHERE (lower(p.contact_value) = $1 OR lower(COALESCE(u.email, '')) = $1)
-            LIMIT 1`,
-      [input.identifier],
-    );
+    const rows =
+      typeof this.database?.query === 'function'
+        ? await this.database.query(
+            this.buildPrimaryRecoveryLookupSql(channel, false),
+            [input.identifier],
+          )
+        : undefined;
 
-    const user = rows?.[0];
+    let user = rows?.[0];
     if (
-      user &&
-      user.status === 'active' &&
-      user.verified_contact === true &&
-      user.verified_at !== null
+      typeof this.database?.query === 'function' &&
+      Array.isArray(rows) &&
+      !user
     ) {
+      const fallbackUser = await this.findFallbackRecoveryAccount(
+        channel,
+        input.identifier,
+      );
+      if (fallbackUser) {
+        user = fallbackUser;
+      }
+    }
+
+    const notFoundMessage =
+      channel === 'phone'
+        ? 'No account found with this phone number.'
+        : 'No account found with this email address.';
+    if (Array.isArray(rows) && (!user || user.status === 'deleted')) {
+      await this.abuse.reserveSend(input, ip, {
+        ipOnly: true,
+        purpose: 'reset_password',
+      });
+      fail(404, 'AUTH_USER_NOT_FOUND', notFoundMessage);
+    }
+
+    await this.abuse.reserveSend(input, ip, { purpose: 'reset_password' });
+
+    if (!user || user.status === 'deleted') {
+      fail(404, 'AUTH_USER_NOT_FOUND', notFoundMessage);
+    }
+    if (user.status === 'active' && this.hasVerifiedRecoveryChannel(user)) {
       const challengePromise =
         channel === 'phone'
           ? this.smsProvider!.sendPasswordResetChallenge(
@@ -3016,84 +3284,1730 @@ export class AuthService {
     }
 
     const rows = await this.database.query(
-      channel === 'phone'
-        ? `SELECT u.id, u.phone, u.status, u.verified_contact, p.provider_subject
-             FROM public.users u
-             JOIN public.user_auth_providers p
-               ON p.user_id = u.id AND p.provider = 'phone'
-            WHERE (p.contact_value IN ($1, ltrim($1, '+')) OR COALESCE(u.phone, '') IN ($1, ltrim($1, '+')))
-            LIMIT 1`
-        : `SELECT u.id, u.email, u.status, u.verified_contact, p.provider_subject
-             FROM public.users u
-             JOIN public.user_auth_providers p
-               ON p.user_id = u.id AND p.provider = 'email'
-            WHERE (lower(p.contact_value) = $1 OR lower(COALESCE(u.email, '')) = $1)
-            LIMIT 1`,
+      this.buildPrimaryRecoveryLookupSql(channel, true),
       [input.identifier],
     );
 
-    const user = rows?.[0];
-    if (!user) {
+    let user = rows?.[0];
+    if (!user && Array.isArray(rows)) {
+      const fallbackUser = await this.findFallbackRecoveryAccount(
+        channel,
+        input.identifier,
+      );
+      if (fallbackUser && fallbackUser.status !== 'deleted') {
+        user = fallbackUser;
+      }
+    }
+    if (!user || user.status === 'deleted') {
       fail(410, 'VERIFICATION_CODE_EXPIRED', 'Verification challenge expired');
     }
 
     const userId = user.id;
 
     let committed = false;
+    let localSessionRevocationSucceeded = false;
+    let accountSyncSucceeded = true;
+    let postCommitNeedsChannelSync = false;
+    let postCommitNeedsAuthConfirm = false;
+    let postCommitNeedsAuthContactSync = false;
+    let postCommitCurrentUser: typeof user | null = null;
+    const operationId = randomUUID();
+    const contactHash = this.computeRecoveryContactHash(
+      userId,
+      channel,
+      input.identifier,
+    );
+    const fenceTtlMs = 15_000;
+    const mutationFenceToken =
+      (await this.abuse?.acquireUserMutationFence?.(userId, fenceTtlMs)) ??
+      null;
+    let fenceRenewalTimer: ReturnType<typeof setInterval> | undefined;
+    if (mutationFenceToken && this.abuse?.renewUserMutationFence) {
+      fenceRenewalTimer = setInterval(() => {
+        void this.abuse
+          ?.renewUserMutationFence?.(userId, mutationFenceToken, fenceTtlMs)
+          .catch(() => undefined);
+      }, 5_000);
+      fenceRenewalTimer.unref?.();
+    }
     try {
-      await this.otpStore.verifyAndConsumeOtp(
-        userId,
-        input.identifier,
-        input.code,
-        async () => {
-          let passwordUpdated = false;
-          try {
-            await this.database.transaction(
+      try {
+        await this.otpStore.verifyAndConsumeOtp(
+          userId,
+          input.identifier,
+          input.code,
+          async () => {
+            // Step 1: Read-only preflight verification inside a short user-scoped DB transaction.
+            // DatabaseService.transaction(userId, ...) acquires the per-user advisory lock BEFORE
+            // locking public.users FOR UPDATE (matching OAuth bootstrap) and releases both on commit.
+            const preflight = await this.database.transaction(
               userId,
               async (db) => {
-                await this.approvals.revokeAllUserSessions(userId, db);
-                await this.updateGoTrueUserPassword(userId, input.new_password);
-                passwordUpdated = true;
-              },
-              true,
-            );
-            committed = true;
-          } catch (error) {
-            if (passwordUpdated) {
-              for (let attempt = 0; attempt < 3; attempt++) {
-                try {
-                  await this.approvals.revokeAllUserSessions(userId);
-                  break;
-                } catch {
-                  // Best-effort compensating local session revocation
+                let currentUser: typeof user;
+                if (user.from_auth_fallback === true) {
+                  const liveFallback = await this.findFallbackRecoveryAccount(
+                    channel,
+                    input.identifier,
+                    db,
+                  );
+                  if (
+                    !liveFallback ||
+                    liveFallback.status === 'deleted' ||
+                    liveFallback.id !== userId ||
+                    liveFallback.verified_contact !== true
+                  ) {
+                    fail(
+                      410,
+                      'VERIFICATION_CODE_EXPIRED',
+                      'Verification challenge expired',
+                    );
+                  }
+                  if (liveFallback.status !== 'active') {
+                    fail(403, 'ACCOUNT_SUSPENDED', 'Account suspended');
+                  }
+                  currentUser = liveFallback;
+                } else {
+                  const livePrimaryRows = await db.query(
+                    this.buildPrimaryRecoveryLookupSql(channel, true),
+                    [input.identifier],
+                  );
+                  const livePrimary = Array.isArray(livePrimaryRows)
+                    ? livePrimaryRows[0]
+                    : undefined;
+                  if (
+                    !livePrimary ||
+                    livePrimary.status === 'deleted' ||
+                    livePrimary.id !== userId ||
+                    !this.hasVerifiedRecoveryChannel(livePrimary)
+                  ) {
+                    fail(
+                      410,
+                      'VERIFICATION_CODE_EXPIRED',
+                      'Verification challenge expired',
+                    );
+                  }
+                  if (livePrimary.status && livePrimary.status !== 'active') {
+                    fail(403, 'ACCOUNT_SUSPENDED', 'Account suspended');
+                  }
+                  currentUser = livePrimary;
                 }
+
+                // Re-verify active, non-suspended, non-deleted state before GoTrue call (read-only).
+                if (currentUser.from_auth_fallback !== true) {
+                  await this.ensureAccountActiveBeforePasswordUpdate(
+                    db,
+                    userId,
+                  );
+                }
+
+                let needsAuthContactSync =
+                  currentUser.needs_auth_contact_sync === true;
+                let needsAuthConfirm = currentUser.needs_auth_confirm === true;
+                if (
+                  currentUser &&
+                  ('auth_email_confirmed_at' in currentUser ||
+                    'auth_phone_confirmed_at' in currentUser ||
+                    'email_confirmed_at' in currentUser ||
+                    'phone_confirmed_at' in currentUser)
+                ) {
+                  const liveFlags = this.computeLiveAuthSyncFlags(
+                    channel,
+                    input.identifier,
+                    {
+                      email:
+                        'auth_email' in currentUser
+                          ? currentUser.auth_email
+                          : currentUser.email,
+                      phone:
+                        'auth_phone' in currentUser
+                          ? currentUser.auth_phone
+                          : currentUser.phone,
+                      email_confirmed_at:
+                        'auth_email_confirmed_at' in currentUser
+                          ? currentUser.auth_email_confirmed_at
+                          : currentUser.email_confirmed_at,
+                      phone_confirmed_at:
+                        'auth_phone_confirmed_at' in currentUser
+                          ? currentUser.auth_phone_confirmed_at
+                          : currentUser.phone_confirmed_at,
+                    },
+                  );
+                  needsAuthContactSync = liveFlags.needsContactSync;
+                  needsAuthConfirm = liveFlags.needsConfirm;
+                }
+
+                const needsChannelSync =
+                  currentUser.from_auth_fallback === true ||
+                  needsAuthContactSync ||
+                  needsAuthConfirm ||
+                  (this.hasVerifiedRecoveryChannel(currentUser) &&
+                    (currentUser.has_verified_channel_provider === false ||
+                      (channel === 'email' &&
+                        currentUser.has_verified_email_provider === false)));
+
+                // Verify no conflicting verified contact or provider mapping exists BEFORE calling GoTrue (read-only).
+                // Advisory lock is already held by DatabaseService.transaction(userId, ...).
+                if (currentUser.from_auth_fallback === true) {
+                  await this.assertNoFallbackRecoveryConflict(
+                    db,
+                    currentUser,
+                    channel,
+                    input.identifier,
+                    true,
+                    true,
+                  );
+                } else if (needsChannelSync) {
+                  await this.assertNoVerifiedChannelConflict(
+                    db,
+                    userId,
+                    channel,
+                    input.identifier,
+                    true,
+                  );
+                }
+
+                const confirmChannel: 'email' | 'phone' | undefined =
+                  needsAuthConfirm || needsAuthContactSync
+                    ? channel
+                    : undefined;
+                const syncContactIdentifier = confirmChannel
+                  ? input.identifier
+                  : undefined;
+
+                return {
+                  currentUser,
+                  needsChannelSync,
+                  needsAuthConfirm,
+                  needsAuthContactSync,
+                  confirmChannel,
+                  syncContactIdentifier,
+                };
+              },
+              user.from_auth_fallback !== true,
+              false,
+              false,
+            );
+
+            // Confirm mutation fence ownership immediately before the external GoTrue write.
+            if (mutationFenceToken) {
+              await this.abuse?.assertUserMutationFenceOwned?.(
+                userId,
+                mutationFenceToken,
+                fenceTtlMs,
+              );
+            }
+
+            // Persist a non-secret, non-PII pre-GoTrue recovery operation record so uncertain
+            // provider outcomes can be reconciled cleanly without storing secrets or raw contact PII.
+            const startedAt = new Date().toISOString();
+            await this.abuse?.recordPasswordResetOperation?.(userId, {
+              operationId,
+              userId,
+              channel,
+              status: 'pending_provider_update',
+              fromAuthFallback:
+                preflight.currentUser.from_auth_fallback === true,
+              needsChannelSync: preflight.needsChannelSync,
+              contactHash,
+              startedAt,
+              updatedAt: startedAt,
+            });
+
+            // Step 2: Execute GoTrue password update STRICTLY OUTSIDE any open DB transaction.
+            try {
+              await this.updateGoTrueUserPassword(
+                userId,
+                input.new_password,
+                preflight.confirmChannel,
+                preflight.syncContactIdentifier,
+              );
+            } catch (providerErr) {
+              const isConfirmedRejection =
+                providerErr instanceof HttpException &&
+                providerErr.getStatus() >= 400 &&
+                providerErr.getStatus() < 500;
+              if (isConfirmedRejection) {
+                await this.abuse?.clearPasswordResetOperation?.(userId);
+              } else {
+                const uncertainAt = new Date().toISOString();
+                await this.abuse?.recordPasswordResetOperation?.(userId, {
+                  operationId,
+                  userId,
+                  channel,
+                  status: 'provider_uncertain',
+                  fromAuthFallback:
+                    preflight.currentUser.from_auth_fallback === true,
+                  needsChannelSync: preflight.needsChannelSync,
+                  contactHash,
+                  startedAt,
+                  updatedAt: uncertainAt,
+                });
+                await this.abuse?.recordUnfinishedPasswordResetCleanup?.(
+                  userId,
+                  {
+                    operationId,
+                    localSyncPending: false,
+                    localSessionRevocationPending: false,
+                    accountSyncPending: false,
+                    fallbackBootstrapPending: false,
+                    channelMappingSyncPending: false,
+                    goTrueRevocationPending: false,
+                    providerUpdateUncertain: true,
+                    channel,
+                    contactHash,
+                    needsAuthConfirm: preflight.needsAuthConfirm,
+                    needsAuthContactSync: preflight.needsAuthContactSync,
+                    recordedAt: uncertainAt,
+                  },
+                );
+              }
+              throw providerErr;
+            }
+            committed = true;
+            await this.abuse?.recordPasswordResetOperation?.(userId, {
+              operationId,
+              userId,
+              channel,
+              status: 'provider_updated',
+              fromAuthFallback:
+                preflight.currentUser.from_auth_fallback === true,
+              needsChannelSync: preflight.needsChannelSync,
+              contactHash,
+              startedAt,
+              updatedAt: new Date().toISOString(),
+            });
+            postCommitCurrentUser = preflight.currentUser;
+            postCommitNeedsChannelSync = preflight.needsChannelSync;
+            postCommitNeedsAuthConfirm = preflight.needsAuthConfirm;
+            postCommitNeedsAuthContactSync = preflight.needsAuthContactSync;
+            const requiresAccountSync =
+              preflight.currentUser.from_auth_fallback === true ||
+              preflight.needsChannelSync;
+            accountSyncSucceeded = !requiresAccountSync;
+
+            // Step 3a: Commit local session revocation in its OWN transaction so a mapping/bootstrap
+            // failure can never roll back session revocation.
+            try {
+              await this.commitLocalSessionRevocation(
+                userId,
+                preflight.currentUser.from_auth_fallback !== true,
+              );
+              localSessionRevocationSucceeded = true;
+            } catch (revokeErr) {
+              localSessionRevocationSucceeded = false;
+              this.logger.error(
+                `Post-password-reset local session revocation failed for user ${user.id}; will retry after GoTrue session cleanup`,
+                revokeErr instanceof Error
+                  ? revokeErr.stack
+                  : String(revokeErr),
+              );
+            }
+
+            // Step 3b: Commit fallback account bootstrap or channel mapping sync independently.
+            if (requiresAccountSync) {
+              try {
+                await this.commitPostResetAccountSync(
+                  userId,
+                  preflight.currentUser,
+                  channel,
+                  input.identifier,
+                  preflight.needsChannelSync,
+                );
+                accountSyncSucceeded = true;
+              } catch (syncErr) {
+                accountSyncSucceeded = false;
+                this.logger.error(
+                  `Post-password-reset account/channel sync failed for user ${user.id}; will retry after GoTrue session cleanup`,
+                  syncErr instanceof Error ? syncErr.stack : String(syncErr),
+                );
               }
             }
-            throw error;
-          }
-        },
+          },
+          'reset_password',
+        );
+      } catch (error) {
+        if (!committed) {
+          throw error;
+        }
+        this.logger.error(
+          `OTP consumption failed after password reset commit for user ${user.id}`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
+
+      let goTrueCleanupSucceeded = false;
+      let goTrueCleanupError: unknown = null;
+      try {
+        await this.revokeGoTrueUserSessions(userId);
+        goTrueCleanupSucceeded = true;
+      } catch (cleanupErr) {
+        goTrueCleanupSucceeded = false;
+        goTrueCleanupError = cleanupErr;
+      }
+
+      // Always retry unfinished local session revocation and/or account sync independently
+      // even if GoTrue session cleanup threw.
+      if (!localSessionRevocationSucceeded && postCommitCurrentUser) {
+        try {
+          await this.commitLocalSessionRevocation(
+            userId,
+            postCommitCurrentUser.from_auth_fallback !== true,
+          );
+          localSessionRevocationSucceeded = true;
+        } catch (retryErr) {
+          localSessionRevocationSucceeded = false;
+          this.logger.error(
+            `Post-password-reset local session revocation retry failed for user ${user.id}`,
+            retryErr instanceof Error ? retryErr.stack : String(retryErr),
+          );
+        }
+      }
+
+      if (!accountSyncSucceeded && postCommitCurrentUser) {
+        try {
+          await this.commitPostResetAccountSync(
+            userId,
+            postCommitCurrentUser,
+            channel,
+            input.identifier,
+            postCommitNeedsChannelSync,
+          );
+          accountSyncSucceeded = true;
+        } catch (retryErr) {
+          accountSyncSucceeded = false;
+          this.logger.error(
+            `Post-password-reset account/channel sync retry failed for user ${user.id}`,
+            retryErr instanceof Error ? retryErr.stack : String(retryErr),
+          );
+        }
+      }
+
+      await this.abuse?.clearSendCooldown?.(
+        { channel, identifier: input.identifier },
         'reset_password',
       );
-    } catch (error) {
-      if (!committed) {
-        throw error;
+
+      const fallbackBootstrapPending =
+        postCommitCurrentUser?.from_auth_fallback === true &&
+        !accountSyncSucceeded;
+      const requiredChannelMappingPending =
+        postCommitCurrentUser?.from_auth_fallback !== true &&
+        postCommitNeedsChannelSync &&
+        !accountSyncSucceeded;
+      const localCleanupFullySucceeded =
+        localSessionRevocationSucceeded && accountSyncSucceeded;
+
+      if (localCleanupFullySucceeded && goTrueCleanupSucceeded) {
+        await this.abuse?.clearPasswordResetOperation?.(userId);
+        await this.clearPendingResetCleanupRecord(userId);
+        return {
+          password_reset: true as const,
+        };
       }
-      this.logger.error(
-        `OTP consumption failed after password reset commit for user ${user.id}`,
-        error instanceof Error ? error.stack : String(error),
-      );
+
+      // Persist non-secret, non-PII cleanup/bootstrap metadata so unfinished steps (including
+      // channel mapping sync via authoritative auth.users contact lookup verified by contactHash)
+      // can be reconciled on subsequent login via reconcilePendingResetCleanup without another OTP.
+      await this.abuse?.clearPasswordResetOperation?.(userId);
+      await this.abuse?.recordUnfinishedPasswordResetCleanup?.(userId, {
+        operationId,
+        recoveryOpId: operationId,
+        localSyncPending: !localCleanupFullySucceeded,
+        localSessionRevocationPending: !localSessionRevocationSucceeded,
+        accountSyncPending: !accountSyncSucceeded,
+        fallbackBootstrapPending,
+        channelMappingSyncPending: requiredChannelMappingPending,
+        goTrueRevocationPending: !goTrueCleanupSucceeded,
+        channel,
+        contactHash,
+        needsAuthConfirm: postCommitNeedsAuthConfirm,
+        needsAuthContactSync: postCommitNeedsAuthContactSync,
+        recordedAt: new Date().toISOString(),
+      });
+
+      // If fallback account bootstrap OR required channel sign-in mapping sync did not commit,
+      // the application account is NOT sign-in-ready; NEVER direct the user to sign in yet.
+      if (fallbackBootstrapPending || requiredChannelMappingPending) {
+        return {
+          password_reset: true as const,
+          cleanup_status: fallbackBootstrapPending
+            ? ('pending_account_bootstrap' as const)
+            : ('pending_account_sync' as const),
+          account_ready_for_signin: false as const,
+          pending_cleanup: {
+            local_session_revocation: !localSessionRevocationSucceeded,
+            account_bootstrap: fallbackBootstrapPending,
+            channel_mapping_sync: requiredChannelMappingPending,
+            provider_session_revocation: !goTrueCleanupSucceeded,
+          },
+          message: fallbackBootstrapPending
+            ? 'Password was updated, but application account setup did not finish yet. Do not resubmit the reset code; wait a moment or contact support to resume account setup.'
+            : 'Password was updated, but required sign-in provider mapping sync did not finish yet. Do not resubmit the reset code; wait a moment or contact support to finish account sync.',
+        };
+      }
+
+      if (localCleanupFullySucceeded && !goTrueCleanupSucceeded) {
+        const isTimeout =
+          goTrueCleanupError instanceof HttpException &&
+          goTrueCleanupError.getStatus() === 504;
+        const message =
+          'Password was updated and local sessions were revoked, but auth session revocation did not complete. Do not resubmit the reset code; sign in with your new password.';
+        const details = [
+          {
+            field: 'password_reset',
+            code: 'PASSWORD_RESET_POST_COMMIT_CLEANUP_PENDING',
+            message,
+          },
+        ];
+        if (isTimeout) {
+          fail(504, 'PROVIDER_TIMEOUT', message, details, false);
+        }
+        fail(502, 'PROVIDER_ERROR', message, details, false);
+      }
+
+      if (!localCleanupFullySucceeded && !goTrueCleanupSucceeded) {
+        const isTimeout =
+          goTrueCleanupError instanceof HttpException &&
+          goTrueCleanupError.getStatus() === 504;
+        const message = !localSessionRevocationSucceeded
+          ? 'Password was updated, but local session sync and auth session revocation did not complete. Do not resubmit the reset code; sign in with your new password.'
+          : 'Password was updated and local sessions were revoked, but account mapping sync and auth session revocation did not complete. Do not resubmit the reset code; sign in with your new password.';
+        const details = [
+          {
+            field: 'password_reset',
+            code: 'PASSWORD_RESET_POST_COMMIT_CLEANUP_PENDING',
+            message,
+          },
+        ];
+        if (isTimeout) {
+          fail(504, 'PROVIDER_TIMEOUT', message, details, false);
+        }
+        fail(502, 'PROVIDER_ERROR', message, details, false);
+      }
+
+      // GoTrue password update & auth session revocation succeeded, OTP consumed, and application account is ready,
+      // while local session revocation or channel mapping sync remained pending.
+      return {
+        password_reset: true as const,
+        cleanup_status: 'partial' as const,
+        account_ready_for_signin: true as const,
+        pending_cleanup: {
+          local_session_revocation: !localSessionRevocationSucceeded,
+          local_session_sync: !localSessionRevocationSucceeded,
+          channel_mapping_sync: !accountSyncSucceeded,
+          provider_session_revocation: false as const,
+        },
+        message:
+          'Password was updated, but local session cleanup is still pending. Sign in with your new password.',
+      };
+    } finally {
+      if (fenceRenewalTimer !== undefined) {
+        clearInterval(fenceRenewalTimer);
+      }
+      await this.abuse?.releaseUserMutationFence?.(userId, mutationFenceToken);
+    }
+  }
+
+  private normalizeRecoveryPhone(rawPhone: unknown): string {
+    if (typeof rawPhone !== 'string') return '';
+    const trimmed = rawPhone.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('+')) return trimmed;
+    if (/^01[3-9][0-9]{8}$/.test(trimmed)) return `+88${trimmed}`;
+    return `+${trimmed}`;
+  }
+
+  private computeRecoveryContactHash(
+    userId: string,
+    channel: 'email' | 'phone',
+    identifier: string,
+  ): string {
+    const normalizedIdentifier =
+      channel === 'phone'
+        ? this.normalizeRecoveryPhone(identifier)
+        : identifier.trim().toLowerCase();
+    return createHash('sha256')
+      .update(`reset-cleanup:${userId}:${channel}:${normalizedIdentifier}`)
+      .digest('hex');
+  }
+
+  private async readPendingResetCleanup(userId: string) {
+    if (typeof this.abuse?.getPendingResetCleanup === 'function') {
+      return this.abuse.getPendingResetCleanup(userId);
+    }
+    if (typeof this.abuse?.getUnfinishedPasswordResetCleanup === 'function') {
+      return this.abuse.getUnfinishedPasswordResetCleanup(userId);
+    }
+    return null;
+  }
+
+  private async clearPendingResetCleanupRecord(userId: string): Promise<void> {
+    if (typeof this.abuse?.clearPendingResetCleanup === 'function') {
+      await this.abuse.clearPendingResetCleanup(userId);
+      return;
+    }
+    if (typeof this.abuse?.clearUnfinishedPasswordResetCleanup === 'function') {
+      await this.abuse.clearUnfinishedPasswordResetCleanup(userId);
+    }
+  }
+
+  /**
+   * Real recovery consumer for unfinished password-reset cleanup metadata stored under
+   * `auth:v1:reset-cleanup:${userId}` (local session revocation, fallback account bootstrap,
+   * verified channel mapping sync, and GoTrue session revocation).
+   * Invoked during `login` before checking `public.users` / `public.user_auth_providers`
+   * (passing `preserveSessionId` so the newly minted login session is preserved), and also
+   * callable for background/operator reconciliation. Resolves the authoritative contact from
+   * `auth.users` (verified against `contactHash`) so Redis never stores raw PII.
+   */
+  async reconcilePendingResetCleanup(
+    userId: string,
+    options?: { preserveSessionId?: string },
+  ): Promise<{
+    found: boolean;
+    completed: boolean;
+    remaining: {
+      local_session_revocation: boolean;
+      account_bootstrap: boolean;
+      channel_mapping_sync: boolean;
+      provider_session_revocation: boolean;
+    };
+  }> {
+    const metadata = await this.readPendingResetCleanup(userId);
+    if (!metadata) {
+      return {
+        found: false,
+        completed: true,
+        remaining: {
+          local_session_revocation: false,
+          account_bootstrap: false,
+          channel_mapping_sync: false,
+          provider_session_revocation: false,
+        },
+      };
     }
 
-    await this.revokeGoTrueUserSessions(userId);
+    let localSessionRevocationPending = Boolean(
+      metadata.localSessionRevocationPending,
+    );
+    let fallbackBootstrapPending = Boolean(metadata.fallbackBootstrapPending);
+    let channelMappingSyncPending = Boolean(
+      metadata.channelMappingSyncPending ??
+      (metadata.accountSyncPending && !fallbackBootstrapPending),
+    );
+    let goTrueRevocationPending = Boolean(metadata.goTrueRevocationPending);
+
+    if (localSessionRevocationPending) {
+      try {
+        await this.commitLocalSessionRevocation(
+          userId,
+          !fallbackBootstrapPending,
+        );
+        localSessionRevocationPending = false;
+      } catch (err) {
+        this.logger.error(
+          `Reconciliation local session revocation failed for user ${userId}`,
+          err instanceof Error ? err.stack : String(err),
+        );
+      }
+    }
+
+    if (fallbackBootstrapPending || channelMappingSyncPending) {
+      try {
+        const authRows = await this.database.query(
+          `SELECT id, email, phone, email_confirmed_at, phone_confirmed_at
+             FROM auth.users
+            WHERE id = $1
+              AND deleted_at IS NULL
+            LIMIT 1`,
+          [userId],
+        );
+        const authRow = Array.isArray(authRows) ? authRows[0] : undefined;
+        const authoritativeIdentifier =
+          metadata.channel === 'phone'
+            ? this.normalizeRecoveryPhone(authRow?.phone)
+            : typeof authRow?.email === 'string'
+              ? authRow.email.trim().toLowerCase()
+              : '';
+        const hashMatches =
+          authoritativeIdentifier.length > 0 &&
+          (!metadata.contactHash ||
+            this.computeRecoveryContactHash(
+              userId,
+              metadata.channel,
+              authoritativeIdentifier,
+            ) === metadata.contactHash);
+
+        if (hashMatches) {
+          if (fallbackBootstrapPending) {
+            const fallbackUser = await this.findFallbackRecoveryAccount(
+              metadata.channel,
+              authoritativeIdentifier,
+            );
+            if (fallbackUser && fallbackUser.id === userId) {
+              await this.commitPostResetAccountSync(
+                userId,
+                fallbackUser,
+                metadata.channel,
+                authoritativeIdentifier,
+                true,
+              );
+              fallbackBootstrapPending = false;
+            }
+          } else if (channelMappingSyncPending) {
+            await this.commitPostResetAccountSync(
+              userId,
+              { id: userId, from_auth_fallback: false },
+              metadata.channel,
+              authoritativeIdentifier,
+              true,
+            );
+            channelMappingSyncPending = false;
+          }
+        }
+      } catch (err) {
+        this.logger.error(
+          `Reconciliation account/channel sync failed for user ${userId}`,
+          err instanceof Error ? err.stack : String(err),
+        );
+      }
+    }
+
+    if (goTrueRevocationPending) {
+      try {
+        await this.revokeGoTrueUserSessions(userId, options?.preserveSessionId);
+        goTrueRevocationPending = false;
+      } catch (err) {
+        this.logger.error(
+          `Reconciliation GoTrue session revocation failed for user ${userId}`,
+          err instanceof Error ? err.stack : String(err),
+        );
+      }
+    }
+
+    const completed =
+      !localSessionRevocationPending &&
+      !fallbackBootstrapPending &&
+      !channelMappingSyncPending &&
+      !goTrueRevocationPending &&
+      !metadata.providerUpdateUncertain;
+
+    if (completed) {
+      await this.clearPendingResetCleanupRecord(userId);
+      await this.abuse?.clearPasswordResetOperation?.(userId);
+    } else {
+      await this.abuse?.recordUnfinishedPasswordResetCleanup?.(userId, {
+        ...metadata,
+        localSyncPending:
+          localSessionRevocationPending ||
+          fallbackBootstrapPending ||
+          channelMappingSyncPending,
+        localSessionRevocationPending,
+        accountSyncPending:
+          fallbackBootstrapPending || channelMappingSyncPending,
+        fallbackBootstrapPending,
+        channelMappingSyncPending,
+        goTrueRevocationPending,
+        recordedAt: new Date().toISOString(),
+      });
+    }
 
     return {
-      password_reset: true as const,
+      found: true,
+      completed,
+      remaining: {
+        local_session_revocation: localSessionRevocationPending,
+        account_bootstrap: fallbackBootstrapPending,
+        channel_mapping_sync: channelMappingSyncPending,
+        provider_session_revocation: goTrueRevocationPending,
+      },
     };
+  }
+
+  /** Backwards-compatible alias for `reconcilePendingResetCleanup`. */
+  async reconcilePendingPasswordResetCleanup(
+    userId: string,
+    options?: { preserveSessionId?: string },
+  ) {
+    return this.reconcilePendingResetCleanup(userId, options);
+  }
+
+  private async commitLocalSessionRevocation(
+    userId: string,
+    requireActiveRow: boolean,
+  ): Promise<void> {
+    await this.database.transaction(
+      userId,
+      async (db) => {
+        await this.approvals.revokeAllUserSessions(userId, db);
+      },
+      requireActiveRow,
+      false,
+      false,
+    );
+  }
+
+  private async commitPostResetAccountSync(
+    userId: string,
+    currentUser: { from_auth_fallback?: boolean; [key: string]: unknown },
+    channel: 'email' | 'phone',
+    identifier: string,
+    needsChannelSync: boolean,
+  ): Promise<void> {
+    await this.database.transaction(
+      userId,
+      async (db) => {
+        if (currentUser.from_auth_fallback === true) {
+          await this.bootstrapRecoveredAuthAccount(
+            db,
+            currentUser as Parameters<
+              AuthService['bootstrapRecoveredAuthAccount']
+            >[1],
+            channel,
+            identifier,
+            true,
+            true,
+          );
+        } else if (needsChannelSync) {
+          await this.ensureVerifiedChannelProvider(
+            db,
+            userId,
+            channel,
+            identifier,
+            true,
+          );
+        }
+      },
+      currentUser.from_auth_fallback !== true,
+      false,
+      false,
+    );
+  }
+
+  private buildPrimaryRecoveryLookupSql(
+    channel: 'email' | 'phone',
+    includeChannelFlag: boolean,
+  ): string {
+    if (channel === 'phone') {
+      const flagSql = includeChannelFlag
+        ? `,
+                  EXISTS (
+                    SELECT 1
+                      FROM public.user_auth_providers ep
+                     WHERE ep.user_id = u.id
+                       AND ep.provider = 'phone'
+                       AND ep.verified_at IS NOT NULL
+                  ) AS has_verified_channel_provider,
+                  EXISTS (
+                    SELECT 1
+                      FROM auth.users au
+                     WHERE au.id = u.id
+                       AND (
+                         au.phone_confirmed_at IS NULL
+                         OR COALESCE(au.phone, '') NOT IN ($1, ltrim($1, '+'))
+                       )
+                  ) AS needs_auth_confirm,
+                  EXISTS (
+                    SELECT 1
+                      FROM auth.users au
+                     WHERE au.id = u.id
+                       AND COALESCE(au.phone, '') NOT IN ($1, ltrim($1, '+'))
+                  ) AS needs_auth_contact_sync,
+                  (SELECT au.phone FROM auth.users au WHERE au.id = u.id LIMIT 1) AS auth_phone,
+                  (SELECT au.phone_confirmed_at FROM auth.users au WHERE au.id = u.id LIMIT 1) AS auth_phone_confirmed_at`
+        : '';
+      return `SELECT u.id,
+                     u.phone,
+                     u.status,
+                     u.verified_contact,
+                     p.provider_subject,
+                     p.verified_at,
+                     (p.provider IN ('google', 'facebook')) AS is_oauth_provider${flagSql}
+                FROM public.users u
+                LEFT JOIN public.user_auth_providers p
+                  ON p.user_id = u.id
+                 AND p.provider IN ('phone', 'google', 'facebook')
+                 AND (
+                   p.contact_value IN ($1, ltrim($1, '+'))
+                   OR (
+                     (p.contact_value IS NULL OR p.contact_value IN ($1, ltrim($1, '+')))
+                     AND COALESCE(u.phone, '') IN ($1, ltrim($1, '+'))
+                   )
+                   OR (p.verified_at IS NOT NULL AND COALESCE(u.phone, '') IN ($1, ltrim($1, '+')))
+                 )
+               WHERE (p.contact_value IN ($1, ltrim($1, '+')) OR COALESCE(u.phone, '') IN ($1, ltrim($1, '+')))
+               ORDER BY
+                 (p.verified_at IS NOT NULL) DESC,
+                 (p.provider = 'phone') DESC,
+                 p.created_at ASC NULLS LAST
+               LIMIT 1`;
+    }
+
+    const flagSql = includeChannelFlag
+      ? `,
+                  EXISTS (
+                    SELECT 1
+                      FROM public.user_auth_providers ep
+                     WHERE ep.user_id = u.id
+                       AND ep.provider = 'email'
+                       AND ep.verified_at IS NOT NULL
+                  ) AS has_verified_channel_provider,
+                  EXISTS (
+                    SELECT 1
+                      FROM auth.users au
+                     WHERE au.id = u.id
+                       AND (
+                         au.email_confirmed_at IS NULL
+                         OR lower(COALESCE(au.email, '')) <> $1
+                       )
+                  ) AS needs_auth_confirm,
+                  EXISTS (
+                    SELECT 1
+                      FROM auth.users au
+                     WHERE au.id = u.id
+                       AND lower(COALESCE(au.email, '')) <> $1
+                  ) AS needs_auth_contact_sync,
+                  (SELECT au.email FROM auth.users au WHERE au.id = u.id LIMIT 1) AS auth_email,
+                  (SELECT au.email_confirmed_at FROM auth.users au WHERE au.id = u.id LIMIT 1) AS auth_email_confirmed_at`
+      : '';
+    return `SELECT u.id,
+                   u.email,
+                   u.status,
+                   u.verified_contact,
+                   p.provider_subject,
+                   p.verified_at,
+                   (p.provider IN ('google', 'facebook')) AS is_oauth_provider${flagSql}
+              FROM public.users u
+              LEFT JOIN public.user_auth_providers p
+                ON p.user_id = u.id
+               AND p.provider IN ('email', 'google', 'facebook')
+               AND (
+                 lower(COALESCE(p.contact_value, '')) = $1
+                 OR (
+                   (p.contact_value IS NULL OR lower(p.contact_value) = $1)
+                   AND lower(COALESCE(u.email, '')) = $1
+                 )
+                 OR (p.verified_at IS NOT NULL AND lower(COALESCE(u.email, '')) = $1)
+               )
+             WHERE (lower(COALESCE(p.contact_value, '')) = $1 OR lower(COALESCE(u.email, '')) = $1)
+             ORDER BY
+               (p.verified_at IS NOT NULL) DESC,
+               (p.provider = 'email') DESC,
+               p.created_at ASC NULLS LAST
+             LIMIT 1`;
+  }
+
+  private async findFallbackRecoveryAccount(
+    channel: 'email' | 'phone',
+    identifier: string,
+    queryExecutor: {
+      query: (sql: string, params?: unknown[]) => Promise<unknown>;
+    } = this.database,
+  ): Promise<{
+    id: string;
+    email?: string | null;
+    phone?: string | null;
+    status: 'active' | 'suspended' | 'deleted';
+    verified_contact: boolean;
+    verified_at: string | null;
+    email_confirmed_at?: string | null;
+    phone_confirmed_at?: string | null;
+    oauth_confirmed_at?: string | null;
+    oauth_provider?: 'google' | 'facebook' | null;
+    oauth_subject?: string | null;
+    is_oauth_provider: boolean;
+    has_verified_channel_provider: boolean;
+    needs_auth_confirm: boolean;
+    needs_auth_contact_sync: boolean;
+    from_auth_fallback: true;
+  } | null> {
+    if (typeof queryExecutor?.query !== 'function') {
+      return null;
+    }
+    const isPhone = channel === 'phone';
+    const contactMatch = isPhone
+      ? `u.phone IN ($1, ltrim($1, '+'))`
+      : `lower(COALESCE(u.email, '')) = $1`;
+    const confirmedExpr = isPhone
+      ? 'u.phone_confirmed_at IS NOT NULL'
+      : 'u.email_confirmed_at IS NOT NULL';
+
+    const rows = await queryExecutor.query(
+      `SELECT u.id,
+              u.email,
+              u.phone,
+              u.email_confirmed_at,
+              u.phone_confirmed_at,
+              pu.status::text AS app_status,
+              COALESCE(
+                (
+                  SELECT lower(i.provider)
+                    FROM auth.identities i
+                   WHERE i.user_id = u.id
+                     AND lower(i.provider) IN ('google', 'facebook')
+                   ORDER BY i.created_at ASC NULLS LAST
+                   LIMIT 1
+                ),
+                CASE
+                  WHEN lower(COALESCE(u.raw_app_meta_data->>'provider', '')) IN ('google', 'facebook')
+                  THEN lower(u.raw_app_meta_data->>'provider')
+                  ELSE NULL
+                END,
+                (
+                  SELECT lower(p_el)
+                    FROM jsonb_array_elements_text(
+                      CASE
+                        WHEN jsonb_typeof(u.raw_app_meta_data->'providers') = 'array'
+                          THEN u.raw_app_meta_data->'providers'
+                        ELSE '[]'::jsonb
+                      END
+                    ) p_el
+                   WHERE lower(p_el) IN ('google', 'facebook')
+                   LIMIT 1
+                )
+              ) AS oauth_provider,
+              (
+                SELECT COALESCE(NULLIF(trim(i.identity_data->>'sub'), ''), i.id::text)
+                  FROM auth.identities i
+                 WHERE i.user_id = u.id
+                   AND lower(i.provider) IN ('google', 'facebook')
+                 ORDER BY i.created_at ASC NULLS LAST
+                 LIMIT 1
+              ) AS oauth_subject
+         FROM auth.users u
+         LEFT JOIN public.users pu ON pu.id = u.id
+        WHERE u.deleted_at IS NULL
+          AND COALESCE(u.is_anonymous, false) = false
+          AND ${contactMatch}
+          AND (
+            ${confirmedExpr}
+            OR (
+              (u.email_confirmed_at IS NOT NULL OR u.phone_confirmed_at IS NOT NULL)
+              AND (
+                lower(COALESCE(u.raw_app_meta_data->>'provider', '')) IN ('google', 'facebook')
+                OR EXISTS (
+                  SELECT 1
+                    FROM jsonb_array_elements_text(
+                      CASE
+                        WHEN jsonb_typeof(u.raw_app_meta_data->'providers') = 'array'
+                          THEN u.raw_app_meta_data->'providers'
+                        ELSE '[]'::jsonb
+                      END
+                    ) p_el
+                   WHERE lower(p_el) IN ('google', 'facebook')
+                )
+                OR EXISTS (
+                  SELECT 1
+                    FROM auth.identities i
+                   WHERE i.user_id = u.id
+                     AND lower(i.provider) IN ('google', 'facebook')
+                )
+              )
+            )
+          )
+        ORDER BY
+          COALESCE(pu.status::text = 'deleted', false) ASC,
+          COALESCE(${confirmedExpr}, false) DESC,
+          u.created_at DESC NULLS LAST
+        LIMIT 1`,
+      [identifier],
+    );
+
+    const row = Array.isArray(rows) ? rows[0] : undefined;
+    if (!row?.id) {
+      return null;
+    }
+    if (row.app_status === 'deleted') {
+      return {
+        id: String(row.id),
+        status: 'deleted',
+        verified_contact: false,
+        verified_at: null,
+        email_confirmed_at: null,
+        phone_confirmed_at: null,
+        oauth_confirmed_at: null,
+        is_oauth_provider: false,
+        has_verified_channel_provider: false,
+        needs_auth_confirm: false,
+        needs_auth_contact_sync: false,
+        from_auth_fallback: true,
+      };
+    }
+
+    const oauthProvider =
+      row.oauth_provider === 'google' || row.oauth_provider === 'facebook'
+        ? row.oauth_provider
+        : null;
+    const toIsoTimestamp = (value: unknown): string | null => {
+      if (value instanceof Date) {
+        return value.toISOString();
+      }
+      if (typeof value === 'string' && value.trim()) {
+        return value.trim();
+      }
+      return null;
+    };
+    const emailConfirmedAtIso = toIsoTimestamp(row.email_confirmed_at);
+    const phoneConfirmedAtIso = toIsoTimestamp(row.phone_confirmed_at);
+    const channelConfirmedAtIso = isPhone
+      ? phoneConfirmedAtIso
+      : emailConfirmedAtIso;
+    const rawAuthEmail =
+      typeof row.email === 'string' && row.email.trim()
+        ? row.email.trim().toLowerCase()
+        : '';
+    const nonSyntheticAuthEmail =
+      rawAuthEmail && !rawAuthEmail.endsWith('@synthetic.mentor')
+        ? rawAuthEmail
+        : null;
+    const authEmailMatches = Boolean(
+      nonSyntheticAuthEmail &&
+      nonSyntheticAuthEmail === identifier.trim().toLowerCase(),
+    );
+    const rawAuthPhone = typeof row.phone === 'string' ? row.phone.trim() : '';
+    const identifierDigits = identifier.replace(/^\+/, '');
+    const authPhoneMatches = Boolean(
+      rawAuthPhone &&
+      (rawAuthPhone === identifier || rawAuthPhone === identifierDigits),
+    );
+    const confirmedSecondaryEmail =
+      emailConfirmedAtIso && nonSyntheticAuthEmail
+        ? nonSyntheticAuthEmail
+        : null;
+    const confirmedSecondaryPhone =
+      phoneConfirmedAtIso && rawAuthPhone ? rawAuthPhone : null;
+    return {
+      id: String(row.id),
+      email: !isPhone
+        ? (nonSyntheticAuthEmail ?? identifier)
+        : confirmedSecondaryEmail,
+      phone: isPhone ? rawAuthPhone || identifier : confirmedSecondaryPhone,
+      status: row.app_status === 'suspended' ? 'suspended' : 'active',
+      verified_contact: Boolean(channelConfirmedAtIso),
+      verified_at: channelConfirmedAtIso,
+      email_confirmed_at: emailConfirmedAtIso,
+      phone_confirmed_at: phoneConfirmedAtIso,
+      oauth_confirmed_at: !isPhone
+        ? emailConfirmedAtIso
+        : confirmedSecondaryEmail
+          ? emailConfirmedAtIso
+          : null,
+      oauth_provider: oauthProvider,
+      oauth_subject:
+        typeof row.oauth_subject === 'string' && row.oauth_subject.trim()
+          ? row.oauth_subject.trim()
+          : null,
+      is_oauth_provider: Boolean(oauthProvider),
+      has_verified_channel_provider: false,
+      needs_auth_confirm: isPhone
+        ? !(channelConfirmedAtIso && authPhoneMatches)
+        : !(channelConfirmedAtIso && authEmailMatches),
+      needs_auth_contact_sync: isPhone ? !authPhoneMatches : !authEmailMatches,
+      from_auth_fallback: true,
+    };
+  }
+
+  private computeLiveAuthSyncFlags(
+    channel: 'email' | 'phone',
+    identifier: string,
+    authRow: {
+      email?: string | null;
+      phone?: string | null;
+      email_confirmed_at?: unknown;
+      phone_confirmed_at?: unknown;
+    },
+  ): { needsContactSync: boolean; needsConfirm: boolean } {
+    if (channel === 'phone') {
+      const currentPhone =
+        typeof authRow.phone === 'string' ? authRow.phone.trim() : '';
+      const digits = identifier.replace(/^\+/, '');
+      const phoneMatches = Boolean(
+        currentPhone &&
+        (currentPhone === identifier || currentPhone === digits),
+      );
+      return {
+        needsContactSync: !phoneMatches,
+        needsConfirm: !phoneMatches || !authRow.phone_confirmed_at,
+      };
+    }
+    const currentEmail =
+      typeof authRow.email === 'string'
+        ? authRow.email.trim().toLowerCase()
+        : '';
+    const emailMatches =
+      Boolean(currentEmail) && currentEmail === identifier.trim().toLowerCase();
+    return {
+      needsContactSync: !emailMatches,
+      needsConfirm: !emailMatches || !authRow.email_confirmed_at,
+    };
+  }
+
+  private contactsMatch(
+    channel: 'email' | 'phone',
+    existingValue: string | null | undefined,
+    incomingValue: string,
+  ): boolean {
+    if (typeof existingValue !== 'string' || !existingValue.trim()) {
+      return true;
+    }
+    const existingTrimmed = existingValue.trim();
+    const incomingTrimmed = incomingValue.trim();
+    if (channel === 'phone') {
+      return (
+        existingTrimmed.replace(/^\+/, '') ===
+        incomingTrimmed.replace(/^\+/, '')
+      );
+    }
+    return existingTrimmed.toLowerCase() === incomingTrimmed.toLowerCase();
+  }
+
+  private failVerifiedContactConflict(channel: 'email' | 'phone'): never {
+    if (channel === 'phone') {
+      fail(
+        409,
+        'PHONE_CONFLICT',
+        'A different verified phone number is already linked to this account.',
+      );
+    }
+    fail(
+      409,
+      'IDENTITY_LINK_CONFLICT',
+      'A different verified email address is already linked to this account.',
+    );
+  }
+
+  private hasVerifiedRecoveryChannel(user: {
+    verified_contact?: boolean | null;
+    verified_at?: string | Date | null;
+    is_oauth_provider?: boolean | null;
+  }): boolean {
+    return (
+      user.verified_contact === true &&
+      (user.verified_at !== null || user.is_oauth_provider === true)
+    );
+  }
+
+  private async ensureAccountActiveBeforePasswordUpdate(
+    db: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+    userId: string,
+  ): Promise<void> {
+    const liveStatusRows = (await db.query(
+      `SELECT status::text AS status,
+              suspended_at,
+              (SELECT au.deleted_at FROM auth.users au WHERE au.id = public.users.id LIMIT 1) AS auth_deleted_at
+         FROM public.users
+        WHERE id = $1::uuid
+        FOR UPDATE`,
+      [userId],
+    )) as
+      | Array<{
+          status?: string | null;
+          suspended_at?: string | Date | null;
+          auth_deleted_at?: string | Date | null;
+        }>
+      | undefined;
+    const liveStatusRow = Array.isArray(liveStatusRows)
+      ? liveStatusRows[0]
+      : undefined;
+    if (!liveStatusRow) {
+      fail(401, 'AUTH_REQUIRED', 'Application account not found');
+    }
+    if (
+      liveStatusRow.status === 'deleted' ||
+      (liveStatusRow.auth_deleted_at !== undefined &&
+        liveStatusRow.auth_deleted_at !== null)
+    ) {
+      fail(410, 'VERIFICATION_CODE_EXPIRED', 'Verification challenge expired');
+    }
+    if (
+      liveStatusRow.status !== 'active' ||
+      (liveStatusRow.suspended_at !== undefined &&
+        liveStatusRow.suspended_at !== null)
+    ) {
+      fail(403, 'ACCOUNT_SUSPENDED', 'Account suspended');
+    }
+  }
+
+  private async assertNoVerifiedChannelConflict(
+    db: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+    userId: string,
+    channel: 'email' | 'phone',
+    identifier: string,
+    advisoryLockAlreadyHeld = false,
+  ): Promise<void> {
+    const column = channel === 'phone' ? 'phone' : 'email';
+    const provider = channel === 'phone' ? 'phone' : 'email';
+    if (!advisoryLockAlreadyHeld) {
+      await db.query('SELECT pg_advisory_xact_lock(hashtext($1::text))', [
+        userId,
+      ]);
+    }
+    const existingUsers = (await db.query(
+      `SELECT status, suspended_at, verified_contact, ${column} AS current_contact
+         FROM public.users
+        WHERE id = $1::uuid
+        FOR UPDATE`,
+      [userId],
+    )) as
+      | Array<{
+          status?: string;
+          suspended_at?: string | Date | null;
+          verified_contact?: boolean;
+          current_contact?: string | null;
+        }>
+      | undefined;
+    const existingUser = Array.isArray(existingUsers)
+      ? existingUsers[0]
+      : undefined;
+    if (
+      (existingUser?.status && existingUser.status !== 'active') ||
+      (existingUser?.suspended_at !== undefined &&
+        existingUser.suspended_at !== null)
+    ) {
+      fail(403, 'ACCOUNT_SUSPENDED', 'Account suspended');
+    }
+    if (
+      existingUser?.verified_contact === true &&
+      typeof existingUser.current_contact === 'string' &&
+      existingUser.current_contact.trim() &&
+      !this.contactsMatch(channel, existingUser.current_contact, identifier)
+    ) {
+      this.failVerifiedContactConflict(channel);
+    }
+
+    const existingProviders = (await db.query(
+      `SELECT contact_value, verified_at
+         FROM public.user_auth_providers
+        WHERE user_id = $1::uuid
+          AND provider = '${provider}'
+        FOR UPDATE`,
+      [userId],
+    )) as
+      | Array<{
+          contact_value?: string | null;
+          verified_at?: string | Date | null;
+        }>
+      | undefined;
+    const existingProvider = Array.isArray(existingProviders)
+      ? existingProviders[0]
+      : undefined;
+    if (
+      existingProvider?.verified_at !== undefined &&
+      existingProvider.verified_at !== null &&
+      typeof existingProvider.contact_value === 'string' &&
+      existingProvider.contact_value.trim() &&
+      !this.contactsMatch(channel, existingProvider.contact_value, identifier)
+    ) {
+      this.failVerifiedContactConflict(channel);
+    }
+  }
+
+  private async ensureVerifiedChannelProvider(
+    db: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+    userId: string,
+    channel: 'email' | 'phone',
+    identifier: string,
+    advisoryLockAlreadyHeld = false,
+  ): Promise<void> {
+    const column = channel === 'phone' ? 'phone' : 'email';
+    const provider = channel === 'phone' ? 'phone' : 'email';
+    await this.assertNoVerifiedChannelConflict(
+      db,
+      userId,
+      channel,
+      identifier,
+      advisoryLockAlreadyHeld,
+    );
+
+    await db.query(
+      `INSERT INTO public.users
+         (id, ${column}, verified_contact, last_active_at, last_login_at)
+       VALUES ($2::uuid, $1, true, clock_timestamp(), clock_timestamp())
+       ON CONFLICT (id) DO UPDATE
+         SET ${column} = CASE
+               WHEN public.users.verified_contact = true
+                AND public.users.${column} IS NOT NULL
+                 THEN public.users.${column}
+               ELSE EXCLUDED.${column}
+             END,
+             verified_contact = true,
+             updated_at = now()`,
+      [identifier, userId],
+    );
+    await db.query(
+      `INSERT INTO public.user_auth_providers
+         (user_id, provider, provider_subject, contact_value, verified_at, is_primary)
+       VALUES (
+         $1::uuid,
+         '${provider}',
+         $1::text,
+         $2,
+         now(),
+         NOT EXISTS (SELECT 1 FROM public.user_auth_providers WHERE user_id = $1::uuid AND is_primary = true)
+       )
+       ON CONFLICT (user_id, provider) DO UPDATE
+         SET contact_value = CASE
+               WHEN public.user_auth_providers.verified_at IS NOT NULL
+                AND public.user_auth_providers.contact_value IS NOT NULL
+                 THEN public.user_auth_providers.contact_value
+               ELSE EXCLUDED.contact_value
+             END,
+             provider_subject = CASE
+               WHEN public.user_auth_providers.verified_at IS NOT NULL
+                 THEN public.user_auth_providers.provider_subject
+               ELSE EXCLUDED.provider_subject
+             END,
+             verified_at = COALESCE(public.user_auth_providers.verified_at, EXCLUDED.verified_at),
+             updated_at = now()`,
+      [userId, identifier],
+    );
+  }
+
+  private async assertNoFallbackRecoveryConflict(
+    db: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+    account: {
+      id: string;
+      email?: string | null;
+      phone?: string | null;
+      email_confirmed_at?: string | null;
+      phone_confirmed_at?: string | null;
+      oauth_confirmed_at?: string | null;
+      oauth_provider?: 'google' | 'facebook' | null;
+      oauth_subject?: string | null;
+    },
+    channel: 'email' | 'phone',
+    identifier: string,
+    includeChannelProvider: boolean,
+    advisoryLockAlreadyHeld = false,
+  ): Promise<void> {
+    const normalizedAccountEmail =
+      typeof account.email === 'string' &&
+      account.email.trim() &&
+      !account.email.trim().toLowerCase().endsWith('@synthetic.mentor')
+        ? account.email.trim().toLowerCase()
+        : null;
+
+    if (!advisoryLockAlreadyHeld) {
+      await db.query('SELECT pg_advisory_xact_lock(hashtext($1::text))', [
+        account.id,
+      ]);
+    }
+    const existingRows = (await db.query(
+      'SELECT status, suspended_at, verified_contact, email, phone FROM public.users WHERE id = $1::uuid FOR UPDATE',
+      [account.id],
+    )) as
+      | Array<{
+          status?: string;
+          suspended_at?: string | Date | null;
+          verified_contact?: boolean;
+          email?: string | null;
+          phone?: string | null;
+        }>
+      | undefined;
+    const existingRow = Array.isArray(existingRows)
+      ? existingRows[0]
+      : undefined;
+    if (
+      (existingRow?.status && existingRow.status !== 'active') ||
+      (existingRow?.suspended_at !== undefined &&
+        existingRow.suspended_at !== null)
+    ) {
+      fail(403, 'ACCOUNT_SUSPENDED', 'Account suspended');
+    }
+    if (existingRow?.verified_contact === true) {
+      const existingContact =
+        channel === 'phone' ? existingRow.phone : existingRow.email;
+      if (
+        typeof existingContact === 'string' &&
+        existingContact.trim() &&
+        !this.contactsMatch(channel, existingContact, identifier)
+      ) {
+        this.failVerifiedContactConflict(channel);
+      }
+    }
+
+    if (account.oauth_provider) {
+      const oauthEmail =
+        channel === 'email'
+          ? identifier
+          : account.email_confirmed_at
+            ? normalizedAccountEmail
+            : null;
+      const oauthContactChannel: 'email' | 'phone' | null = oauthEmail
+        ? 'email'
+        : null;
+      const oauthContactValue = oauthEmail;
+
+      const existingOAuthRows = (await db.query(
+        `SELECT contact_value, verified_at
+           FROM public.user_auth_providers
+          WHERE user_id = $1::uuid
+            AND provider = $2::public.auth_provider
+          FOR UPDATE`,
+        [account.id, account.oauth_provider],
+      )) as
+        | Array<{
+            contact_value?: string | null;
+            verified_at?: string | Date | null;
+          }>
+        | undefined;
+      const existingOAuthRow = Array.isArray(existingOAuthRows)
+        ? existingOAuthRows[0]
+        : undefined;
+      const existingOAuthContact =
+        typeof existingOAuthRow?.contact_value === 'string'
+          ? existingOAuthRow.contact_value.trim()
+          : '';
+      const existingOAuthIsEmail = existingOAuthContact.includes('@');
+      const incomingOAuthIsEmail = oauthContactChannel === 'email';
+      const comparableOAuthTypes =
+        oauthContactChannel !== null &&
+        (!existingOAuthContact ||
+          existingOAuthIsEmail === incomingOAuthIsEmail);
+
+      if (
+        comparableOAuthTypes &&
+        oauthContactChannel !== null &&
+        oauthContactValue &&
+        existingOAuthRow?.verified_at !== undefined &&
+        existingOAuthRow.verified_at !== null &&
+        existingOAuthContact &&
+        !this.contactsMatch(
+          oauthContactChannel,
+          existingOAuthContact,
+          oauthContactValue,
+        )
+      ) {
+        this.failVerifiedContactConflict(oauthContactChannel);
+      }
+    }
+
+    if (includeChannelProvider) {
+      await this.assertNoVerifiedChannelConflict(
+        db,
+        account.id,
+        channel,
+        identifier,
+        true,
+      );
+    }
+  }
+
+  private async bootstrapRecoveredAuthAccount(
+    db: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+    account: {
+      id: string;
+      email?: string | null;
+      phone?: string | null;
+      email_confirmed_at?: string | null;
+      phone_confirmed_at?: string | null;
+      oauth_confirmed_at?: string | null;
+      oauth_provider?: 'google' | 'facebook' | null;
+      oauth_subject?: string | null;
+    },
+    channel: 'email' | 'phone',
+    identifier: string,
+    includeChannelProvider: boolean,
+    advisoryLockAlreadyHeld = false,
+  ): Promise<void> {
+    const normalizedAccountEmail =
+      typeof account.email === 'string' &&
+      account.email.trim() &&
+      !account.email.trim().toLowerCase().endsWith('@synthetic.mentor')
+        ? account.email.trim().toLowerCase()
+        : null;
+    const normalizedAccountPhone =
+      this.normalizeRecoveryPhone(account.phone) || null;
+    const resolvedEmail =
+      channel === 'email'
+        ? identifier
+        : account.email_confirmed_at
+          ? normalizedAccountEmail
+          : null;
+    const resolvedPhone =
+      channel === 'phone'
+        ? identifier
+        : account.phone_confirmed_at
+          ? normalizedAccountPhone
+          : null;
+
+    if (!advisoryLockAlreadyHeld) {
+      await db.query('SELECT pg_advisory_xact_lock(hashtext($1::text))', [
+        account.id,
+      ]);
+    }
+    const existingRows = (await db.query(
+      'SELECT status, suspended_at, verified_contact, email, phone FROM public.users WHERE id = $1::uuid FOR UPDATE',
+      [account.id],
+    )) as
+      | Array<{
+          status?: string;
+          suspended_at?: string | Date | null;
+          verified_contact?: boolean;
+          email?: string | null;
+          phone?: string | null;
+        }>
+      | undefined;
+    const existingRow = Array.isArray(existingRows)
+      ? existingRows[0]
+      : undefined;
+    if (
+      (existingRow?.status && existingRow.status !== 'active') ||
+      (existingRow?.suspended_at !== undefined &&
+        existingRow.suspended_at !== null)
+    ) {
+      fail(403, 'ACCOUNT_SUSPENDED', 'Account suspended');
+    }
+    if (existingRow?.verified_contact === true) {
+      const existingContact =
+        channel === 'phone' ? existingRow.phone : existingRow.email;
+      if (
+        typeof existingContact === 'string' &&
+        existingContact.trim() &&
+        !this.contactsMatch(channel, existingContact, identifier)
+      ) {
+        this.failVerifiedContactConflict(channel);
+      }
+    }
+    await db.query(
+      `INSERT INTO public.users(id, email, phone, verified_contact, last_active_at, last_login_at)
+       VALUES($1::uuid, $2, $3, true, clock_timestamp(), clock_timestamp())
+       ON CONFLICT(id) DO UPDATE SET
+         email = CASE
+           WHEN public.users.verified_contact = true AND public.users.email IS NOT NULL
+             THEN public.users.email
+           ELSE COALESCE(EXCLUDED.email, public.users.email)
+         END,
+         phone = CASE
+           WHEN public.users.verified_contact = true AND public.users.phone IS NOT NULL
+             THEN public.users.phone
+           ELSE COALESCE(EXCLUDED.phone, public.users.phone)
+         END,
+         verified_contact = true,
+         updated_at = now()`,
+      [account.id, resolvedEmail, resolvedPhone],
+    );
+    if (account.oauth_provider) {
+      const oauthEmail =
+        channel === 'email'
+          ? identifier
+          : account.email_confirmed_at
+            ? normalizedAccountEmail
+            : null;
+      const oauthContactChannel: 'email' | 'phone' | null = oauthEmail
+        ? 'email'
+        : null;
+      const oauthContactValue = oauthEmail;
+
+      const existingOAuthRows = (await db.query(
+        `SELECT contact_value, verified_at
+           FROM public.user_auth_providers
+          WHERE user_id = $1::uuid
+            AND provider = $2::public.auth_provider
+          FOR UPDATE`,
+        [account.id, account.oauth_provider],
+      )) as
+        | Array<{
+            contact_value?: string | null;
+            verified_at?: string | Date | null;
+          }>
+        | undefined;
+      const existingOAuthRow = Array.isArray(existingOAuthRows)
+        ? existingOAuthRows[0]
+        : undefined;
+      const existingOAuthContact =
+        typeof existingOAuthRow?.contact_value === 'string'
+          ? existingOAuthRow.contact_value.trim()
+          : '';
+      const existingOAuthIsEmail = existingOAuthContact.includes('@');
+      const incomingOAuthIsEmail = oauthContactChannel === 'email';
+      const comparableOAuthTypes =
+        oauthContactChannel !== null &&
+        (!existingOAuthContact ||
+          existingOAuthIsEmail === incomingOAuthIsEmail);
+      const effectiveOAuthContactValue = comparableOAuthTypes
+        ? oauthContactValue
+        : null;
+
+      if (
+        comparableOAuthTypes &&
+        oauthContactChannel !== null &&
+        oauthContactValue &&
+        existingOAuthRow?.verified_at !== undefined &&
+        existingOAuthRow.verified_at !== null &&
+        existingOAuthContact &&
+        !this.contactsMatch(
+          oauthContactChannel,
+          existingOAuthContact,
+          oauthContactValue,
+        )
+      ) {
+        this.failVerifiedContactConflict(oauthContactChannel);
+      }
+
+      const oauthProviderVerifiedAt = !comparableOAuthTypes
+        ? null
+        : (account.email_confirmed_at ??
+          (channel === 'email' ? (account.oauth_confirmed_at ?? null) : null));
+
+      await db.query(
+        `INSERT INTO public.user_auth_providers
+           (user_id, provider, provider_subject, contact_value, verified_at, is_primary)
+         VALUES (
+           $1::uuid,
+           $2::public.auth_provider,
+           $3::text,
+           $4,
+           $5::timestamptz,
+           NOT EXISTS (SELECT 1 FROM public.user_auth_providers WHERE user_id = $1::uuid AND is_primary = true)
+         )
+         ON CONFLICT (user_id, provider) DO UPDATE
+           SET contact_value = CASE
+                 WHEN public.user_auth_providers.verified_at IS NOT NULL
+                  AND public.user_auth_providers.contact_value IS NOT NULL
+                   THEN public.user_auth_providers.contact_value
+                 ELSE COALESCE(EXCLUDED.contact_value, public.user_auth_providers.contact_value)
+               END,
+               provider_subject = CASE
+                 WHEN public.user_auth_providers.verified_at IS NOT NULL
+                   THEN public.user_auth_providers.provider_subject
+                 ELSE EXCLUDED.provider_subject
+               END,
+               verified_at = COALESCE(public.user_auth_providers.verified_at, EXCLUDED.verified_at),
+               updated_at = now()`,
+        [
+          account.id,
+          account.oauth_provider,
+          account.oauth_subject || account.id,
+          effectiveOAuthContactValue,
+          oauthProviderVerifiedAt,
+        ],
+      );
+    }
+    if (includeChannelProvider) {
+      await this.ensureVerifiedChannelProvider(
+        db,
+        account.id,
+        channel,
+        identifier,
+        true,
+      );
+    }
+    await db.query(
+      'INSERT INTO public.user_profiles(user_id) VALUES($1::uuid) ON CONFLICT(user_id) DO NOTHING',
+      [account.id],
+    );
+    await db.query(
+      'INSERT INTO public.user_preferences(user_id) VALUES($1::uuid) ON CONFLICT(user_id) DO NOTHING',
+      [account.id],
+    );
   }
 
   private async updateGoTrueUserPassword(
     userId: string,
     newPassword: string,
+    confirmChannel?: 'email' | 'phone',
+    contactIdentifier?: string,
   ): Promise<void> {
     const supabaseUrl = this.config
       .getOrThrow<string>('SUPABASE_URL')
@@ -3101,6 +5015,19 @@ export class AuthService {
     const serviceRoleKey =
       this.config.get<string>('SUPABASE_SERVICE_ROLE_KEY') ||
       this.config.get<string>('SERVICE_ROLE_KEY');
+
+    const payload: Record<string, unknown> = { password: newPassword };
+    if (confirmChannel === 'email') {
+      if (contactIdentifier) {
+        payload.email = contactIdentifier;
+      }
+      payload.email_confirm = true;
+    } else if (confirmChannel === 'phone') {
+      if (contactIdentifier) {
+        payload.phone = contactIdentifier;
+      }
+      payload.phone_confirm = true;
+    }
 
     let response: Response;
     try {
@@ -3111,13 +5038,14 @@ export class AuthService {
           Authorization: `Bearer ${serviceRoleKey || ''}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ password: newPassword }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(10000),
       });
     } catch (error) {
       if (
         error instanceof Error &&
         (error.name === 'AbortError' ||
+          error.name === 'TimeoutError' ||
           /timeout|timed out/i.test(error.message))
       ) {
         fail(
@@ -3132,6 +5060,64 @@ export class AuthService {
     }
 
     if (!response.ok) {
+      if (response.status === 422) {
+        const errBody =
+          typeof response.json === 'function'
+            ? ((await response.json().catch(() => null)) as {
+                error_code?: string;
+                code?: string | number;
+                msg?: string;
+                message?: string;
+              } | null)
+            : null;
+        const errCode =
+          typeof errBody?.error_code === 'string'
+            ? errBody.error_code.toLowerCase()
+            : typeof errBody?.code === 'string'
+              ? errBody.code.toLowerCase()
+              : '';
+        const rawMsg =
+          typeof errBody?.msg === 'string' && errBody.msg.trim()
+            ? errBody.msg.trim()
+            : typeof errBody?.message === 'string' && errBody.message.trim()
+              ? errBody.message.trim()
+              : '';
+
+        if (
+          errCode === 'same_password' ||
+          (!errCode &&
+            /same password|different from (the )?old password/i.test(rawMsg))
+        ) {
+          const message =
+            'New password must be different from your current password.';
+          fail(422, 'PASSWORD_POLICY_FAILED', message, [
+            {
+              field: 'new_password',
+              code: 'PASSWORD_POLICY_FAILED',
+              message,
+            },
+          ]);
+        }
+
+        if (
+          errCode === 'weak_password' ||
+          (!errCode &&
+            /password (?:is )?(?:known to be )?weak|weak password|easy to guess|password should be at least|password must (?:contain|be at least)/i.test(
+              rawMsg,
+            ))
+        ) {
+          const message =
+            'Password does not meet security requirements. Choose a stronger password with a mix of letters, numbers, and symbols.';
+          fail(422, 'PASSWORD_POLICY_FAILED', message, [
+            {
+              field: 'new_password',
+              code: 'PASSWORD_POLICY_FAILED',
+              message,
+            },
+          ]);
+        }
+      }
+
       fail(
         502,
         'PROVIDER_ERROR',
@@ -3142,7 +5128,10 @@ export class AuthService {
     }
   }
 
-  private async revokeGoTrueUserSessions(userId: string): Promise<void> {
+  private async revokeGoTrueUserSessions(
+    userId: string,
+    preserveSessionId?: string,
+  ): Promise<void> {
     const configuredTimeout = Number(this.config.get('GOTRUE_TIMEOUT_MS'));
     const timeoutMs =
       Number.isFinite(configuredTimeout) && configuredTimeout > 0
@@ -3157,18 +5146,36 @@ export class AuthService {
           async (qr) => {
             await qr.query(`SET LOCAL statement_timeout = ${safeTimeoutMs}`);
             await qr.query(`SET LOCAL lock_timeout = ${safeTimeoutMs}`);
-            await qr.query(
-              `UPDATE auth.refresh_tokens
-                  SET revoked = true,
-                      updated_at = clock_timestamp()
-                WHERE user_id = $1::text
-                  AND COALESCE(revoked, false) = false`,
-              [userId],
-            );
-            await qr.query(
-              'DELETE FROM auth.sessions WHERE user_id = $1::uuid',
-              [userId],
-            );
+            if (preserveSessionId) {
+              await qr.query(
+                `UPDATE auth.refresh_tokens
+                    SET revoked = true,
+                        updated_at = clock_timestamp()
+                  WHERE user_id = $1::text
+                    AND COALESCE(revoked, false) = false
+                    AND session_id IS DISTINCT FROM $2::uuid`,
+                [userId, preserveSessionId],
+              );
+              await qr.query(
+                `DELETE FROM auth.sessions
+                  WHERE user_id = $1::uuid
+                    AND id IS DISTINCT FROM $2::uuid`,
+                [userId, preserveSessionId],
+              );
+            } else {
+              await qr.query(
+                `UPDATE auth.refresh_tokens
+                    SET revoked = true,
+                        updated_at = clock_timestamp()
+                  WHERE user_id = $1::text
+                    AND COALESCE(revoked, false) = false`,
+                [userId],
+              );
+              await qr.query(
+                'DELETE FROM auth.sessions WHERE user_id = $1::uuid',
+                [userId],
+              );
+            }
           },
           false,
           false,

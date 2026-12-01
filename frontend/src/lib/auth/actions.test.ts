@@ -56,8 +56,9 @@ const mockCookieStore = {
   delete: vi.fn(),
 };
 
-vi.mock('@/lib/supabase/server', () => ({
-  createSupabaseServerClient: () => ({
+const mockCreateSupabaseServerClient = vi.fn((options?: { rememberMe?: boolean; readOnly?: boolean }) => {
+  void options;
+  return {
     auth: {
       signUp: mockSignUp,
       signOut: mockSignOut,
@@ -69,7 +70,12 @@ vi.mock('@/lib/supabase/server', () => ({
       linkIdentity: mockLinkIdentity,
       exchangeCodeForSession: mockExchangeCodeForSession,
     },
-  }),
+  };
+});
+
+vi.mock('@/lib/supabase/server', () => ({
+  createSupabaseServerClient: (options?: { rememberMe?: boolean; readOnly?: boolean }) =>
+    mockCreateSupabaseServerClient(options),
 }));
 
 // Mock API Client
@@ -195,7 +201,7 @@ describe('Auth Actions', () => {
       expect(redirect).toHaveBeenCalledWith('/dashboard');
     });
 
-    it('redirects active user to /onboarding/profile when next_step is profile_setup', async () => {
+    it('redirects active user to /onboarding when next_step is profile_setup', async () => {
       const formData = new FormData();
       formData.set('email', 'newuser@example.com');
       formData.set('password', 'password123');
@@ -209,7 +215,7 @@ describe('Auth Actions', () => {
       mockSetSession.mockResolvedValueOnce({ error: null });
 
       await loginAction({}, formData);
-      expect(redirect).toHaveBeenCalledWith('/onboarding/profile');
+      expect(redirect).toHaveBeenCalledWith('/onboarding');
     });
 
     it('redirects suspended user to /settings shell regardless of next_step', async () => {
@@ -258,9 +264,56 @@ describe('Auth Actions', () => {
         contact: '+8801712345678',
       });
       expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'mentor_remember_me',
+        '0',
+        expect.objectContaining({
+          httpOnly: false,
+          sameSite: 'lax',
+          path: '/',
+        }),
+      );
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
         'mentor_verification_context',
         expect.any(String),
         expect.objectContaining({ path: '/verify', maxAge: 600 }),
+      );
+    });
+
+    it('persists mentor_remember_me=1 before redirecting unverified login when rememberMe is checked', async () => {
+      const formData = new FormData();
+      formData.set('email', 'candidate@example.com');
+      formData.set('password', 'password123');
+      formData.set('rememberMe', 'on');
+
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+        new ApiError(
+          403,
+          'Account unapproved; contact confirmation required',
+          'UNVERIFIED_ACCOUNT',
+        ),
+      );
+      vi.mocked(resendVerification).mockResolvedValueOnce({
+        verification_channel: 'email',
+        contact_masked: 'c***@example.com',
+        expires_in_seconds: 600,
+        resend_available_at: '2026-01-01T00:00:00Z',
+      });
+
+      const result = await loginAction({}, formData);
+      expect(result).toEqual({
+        error: 'Please verify your contact before logging in.',
+        redirectTo: '/verify?channel=email',
+      });
+      expect(mockCookieStore.delete).toHaveBeenCalledWith('auth_remember');
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'mentor_remember_me',
+        '1',
+        expect.objectContaining({
+          httpOnly: false,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 60 * 60 * 24 * 30,
+        }),
       );
     });
 
@@ -478,6 +531,171 @@ describe('Auth Actions', () => {
       });
       expect(mockCookieStore.set).not.toHaveBeenCalled();
     });
+
+    it('allows short non-empty passwords on sign-in and surfaces 404/401 credential errors', async () => {
+      const shortPwForm = new FormData();
+      shortPwForm.set('email', 'test@example.com');
+      shortPwForm.set('password', '123456');
+
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+        new ApiError(
+          404,
+          'No account found with this email address.',
+          'AUTH_USER_NOT_FOUND',
+        ),
+      );
+
+      const notFoundResult = await loginAction({}, shortPwForm);
+      expect(loginUser).toHaveBeenCalledWith('test@example.com', '123456');
+      expect(notFoundResult).toEqual({
+        error: 'No account found with this email address.',
+        status: 404,
+        code: 'AUTH_USER_NOT_FOUND',
+      });
+      expect(resendVerification).not.toHaveBeenCalled();
+
+      const phoneForm = new FormData();
+      phoneForm.set('identifier', '01712345678');
+      phoneForm.set('password', '123456');
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+        new ApiError(
+          404,
+          'No account found with this phone number.',
+          'AUTH_USER_NOT_FOUND',
+        ),
+      );
+      const phoneNotFoundResult = await loginAction({}, phoneForm);
+      expect(loginUser).toHaveBeenCalledWith('+8801712345678', '123456');
+      expect(phoneNotFoundResult).toEqual({
+        error: 'No account found with this phone number.',
+        status: 404,
+        code: 'AUTH_USER_NOT_FOUND',
+      });
+
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+        new ApiError(
+          401,
+          'Invalid credentials. Please try again.',
+          'AUTH_INVALID_CREDENTIALS',
+        ),
+      );
+
+      const invalidCredResult = await loginAction({}, shortPwForm);
+      expect(invalidCredResult).toEqual({
+        error: 'Please verify your credentials. The password entered is incorrect.',
+        status: 401,
+        code: 'AUTH_INVALID_CREDENTIALS',
+      });
+
+      // Supports distinct phone FormData field name in addition to email/identifier
+      const phoneFieldForm = new FormData();
+      phoneFieldForm.set('phone', '+8801712345678');
+      phoneFieldForm.set('password', 'ValidPass123!');
+      vi.mocked(loginUser).mockResolvedValueOnce({
+        access_token: 'acc',
+        refresh_token: 'ref',
+        expires_in: 3600,
+        token_type: 'Bearer',
+        user: {
+          id: 'u-phone',
+          email: null,
+          phone: '+8801712345678',
+          status: 'active',
+          role: 'USER',
+          verified_contact: true,
+        },
+        profile_complete: true,
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      vi.mocked(redirect).mockImplementationOnce(() => {
+        throw new Error('NEXT_REDIRECT');
+      });
+
+      await expect(loginAction({}, phoneFieldForm)).rejects.toThrow('NEXT_REDIRECT');
+      expect(loginUser).toHaveBeenCalledWith('+8801712345678', 'ValidPass123!');
+    });
+
+    it('sets 30-day persistent mentor_remember_me=1 when rememberMe is checked and session-only mentor_remember_me=0 when unchecked', async () => {
+      const formData = new FormData();
+      formData.set('email', 'user@example.com');
+      formData.set('password', 'password123');
+      formData.set('rememberMe', 'on');
+
+      vi.mocked(loginUser).mockResolvedValueOnce({
+        access_token: 'acc',
+        refresh_token: 'ref',
+        expires_in: 3600,
+        token_type: 'Bearer',
+        user: { id: 'u1', email: 'user@example.com', phone: null, status: 'active', role: 'USER', verified_contact: true },
+        profile_complete: true,
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      vi.mocked(redirect).mockImplementationOnce(() => {
+        throw new Error('NEXT_REDIRECT');
+      });
+
+      await expect(loginAction({}, formData)).rejects.toThrow('NEXT_REDIRECT');
+      expect(mockCookieStore.delete).toHaveBeenCalledWith('auth_remember');
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'mentor_remember_me',
+        '1',
+        expect.objectContaining({
+          httpOnly: false,
+          maxAge: 60 * 60 * 24 * 30,
+          path: '/',
+        }),
+      );
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'mentor_login_hint',
+        JSON.stringify({
+          channel: 'email',
+          identifier: 'user@example.com',
+          rememberMe: true,
+        }),
+        expect.objectContaining({
+          httpOnly: false,
+          maxAge: 60 * 60 * 24 * 30,
+          path: '/',
+        }),
+      );
+
+      mockCookieStore.set.mockClear();
+      mockCookieStore.delete.mockClear();
+      const sessionFormData = new FormData();
+      sessionFormData.set('email', 'user@example.com');
+      sessionFormData.set('password', 'password123');
+
+      vi.mocked(loginUser).mockResolvedValueOnce({
+        access_token: 'acc',
+        refresh_token: 'ref',
+        expires_in: 3600,
+        token_type: 'Bearer',
+        user: { id: 'u1', email: 'user@example.com', phone: null, status: 'active', role: 'USER', verified_contact: true },
+        profile_complete: true,
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      vi.mocked(redirect).mockImplementationOnce(() => {
+        throw new Error('NEXT_REDIRECT');
+      });
+
+      await expect(loginAction({}, sessionFormData)).rejects.toThrow('NEXT_REDIRECT');
+      expect(mockCookieStore.delete).toHaveBeenCalledWith('mentor_login_hint');
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'mentor_remember_me',
+        '0',
+        expect.objectContaining({
+          httpOnly: false,
+          path: '/',
+        }),
+      );
+      const call = mockCookieStore.set.mock.calls.find(
+        (c) => c[0] === 'mentor_remember_me',
+      );
+      expect(call?.[2]).not.toHaveProperty('maxAge');
+    });
   });
 
   describe('registerAction', () => {
@@ -529,8 +747,27 @@ describe('Auth Actions', () => {
       vi.mocked(registerUser).mockRejectedValueOnce(new ApiError(429, 'Too many requests'));
 
       const result = await registerAction({}, formData);
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         error: 'Email delivery is temporarily rate-limited. Please try again later.',
+      });
+    });
+
+    it('returns SMS-specific 429 message for phone registration rate limit', async () => {
+      const formData = new FormData();
+      formData.set('type', 'phone');
+      formData.set('identifier', '+8801629795421');
+      formData.set('password', 'password123');
+      formData.set('confirmPassword', 'password123');
+      formData.set('privacy_consent', 'on');
+
+      vi.mocked(registerUser).mockRejectedValueOnce(
+        new ApiError(429, 'Too many requests', 'OTP_LIMIT_EXCEEDED', undefined, [], true, 60),
+      );
+
+      const result = await registerAction({}, formData);
+      expect(result).toMatchObject({
+        error: 'SMS delivery is temporarily rate-limited. Please try again later.',
+        retryAfterSeconds: 60,
       });
     });
 
@@ -585,6 +822,71 @@ describe('Auth Actions', () => {
         expect.objectContaining({ httpOnly: true, maxAge: 600, path: '/verify' }),
       );
     });
+
+    it('normalizes phone (01629795421 -> +8801629795421), clears stale account_deleted cookie, and redirects on fresh post-deletion re-registration', async () => {
+      const formData = new FormData();
+      formData.set('type', 'phone');
+      formData.set('identifier', '01629795421');
+      formData.set('password', 'password123');
+      formData.set('confirmPassword', 'password123');
+      formData.set('privacy_consent', 'on');
+      vi.mocked(registerUser).mockResolvedValueOnce({
+        verification_channel: 'phone',
+        contact_masked: '+8801****5421',
+        expires_in_seconds: 600,
+        resend_available_at: '2026-01-01T00:00:00Z',
+      });
+      vi.mocked(redirect).mockImplementationOnce(() => {
+        throw new Error('NEXT_REDIRECT');
+      });
+
+      await expect(registerAction({}, formData)).rejects.toThrow('NEXT_REDIRECT');
+      expect(registerUser).toHaveBeenCalledWith({
+        email: null,
+        phone: '+8801629795421',
+        password: 'password123',
+        confirm_password: 'password123',
+        privacy_consent: true,
+      });
+      expect(mockCookieStore.delete).toHaveBeenCalledWith('account_deleted');
+      expect(redirect).toHaveBeenCalledWith('/verify?channel=phone');
+    });
+
+    it('returns channel-specific 409 CONTACT_ALREADY_REGISTERED fieldErrors for email and phone registration without top-level alert error', async () => {
+      const emailForm = new FormData();
+      emailForm.set('type', 'email');
+      emailForm.set('identifier', 'dup@example.com');
+      emailForm.set('password', 'password123');
+      emailForm.set('confirmPassword', 'password123');
+      emailForm.set('privacy_consent', 'on');
+
+      vi.mocked(registerUser).mockRejectedValueOnce(
+        new ApiError(409, 'Contact already registered', 'CONTACT_ALREADY_REGISTERED'),
+      );
+      const emailConflict = await registerAction({}, emailForm);
+      expect(emailConflict).toEqual({
+        status: 409,
+        code: 'CONTACT_ALREADY_REGISTERED',
+        fieldErrors: { email: 'This email is already registered.' },
+      });
+
+      const phoneForm = new FormData();
+      phoneForm.set('type', 'phone');
+      phoneForm.set('identifier', '01712345678');
+      phoneForm.set('password', 'password123');
+      phoneForm.set('confirmPassword', 'password123');
+      phoneForm.set('privacy_consent', 'on');
+
+      vi.mocked(registerUser).mockRejectedValueOnce(
+        new ApiError(409, 'Contact already registered', 'CONTACT_ALREADY_REGISTERED'),
+      );
+      const phoneConflict = await registerAction({}, phoneForm);
+      expect(phoneConflict).toEqual({
+        status: 409,
+        code: 'CONTACT_ALREADY_REGISTERED',
+        fieldErrors: { phone: 'This phone number is already registered.' },
+      });
+    });
   });
 
   describe('verifyOtpAction', () => {
@@ -604,7 +906,7 @@ describe('Auth Actions', () => {
       expect(result).toEqual({ error: 'Invalid verification request.' });
     });
 
-    it('verifies email via backend EP-A02 and returns redirectTo /onboarding/profile on profile_setup', async () => {
+    it('verifies email via backend EP-A02 and returns redirectTo /onboarding on profile_setup', async () => {
       vi.mocked(verifyEmail).mockResolvedValueOnce({
         access_token: 'test-access-token',
         refresh_token: 'test-refresh-token',
@@ -645,7 +947,7 @@ describe('Auth Actions', () => {
       );
       expect(result).toEqual({
         success: true,
-        redirectTo: '/onboarding/profile',
+        redirectTo: '/onboarding',
       });
     });
 
@@ -682,7 +984,7 @@ describe('Auth Actions', () => {
       });
       expect(result).toEqual({
         success: true,
-        redirectTo: '/onboarding/profile',
+        redirectTo: '/onboarding',
       });
     });
 
@@ -728,10 +1030,10 @@ describe('Auth Actions', () => {
       formData.set('token', '000000');
 
       const result = await verifyOtpAction({}, formData);
-      expect(result).toEqual({ error: 'Verification code is invalid' });
+      expect(result).toMatchObject({ error: 'Verification code is invalid' });
     });
 
-    it('verifies phone via backend EP-A03 and redirects to /onboarding/profile', async () => {
+    it('verifies phone via backend EP-A03 and redirects to /onboarding', async () => {
       const phoneContext = Buffer.from(
         JSON.stringify({ type: 'phone', identifier: '+8801712345678' }),
       ).toString('base64url');
@@ -777,8 +1079,71 @@ describe('Auth Actions', () => {
       );
       expect(result).toEqual({
         success: true,
-        redirectTo: '/onboarding/profile',
+        redirectTo: '/onboarding',
       });
+    });
+
+    it('passes rememberMe from mentor_remember_me cookie into createSupabaseServerClient during verification', async () => {
+      mockCreateSupabaseServerClient.mockClear();
+      mockCookieStore.get.mockImplementation((name?: string) => {
+        if (name === 'mentor_remember_me') return { value: '1' };
+        return { value: verificationContext };
+      });
+      vi.mocked(verifyEmail).mockResolvedValueOnce({
+        access_token: 'acc-remember',
+        refresh_token: 'ref-remember',
+        expires_in: 3600,
+        token_type: 'Bearer',
+        user: {
+          id: 'test-user-id',
+          email: 'test@example.com',
+          phone: null,
+          role: 'USER',
+          status: 'active',
+          linked_providers: ['email'],
+          verified_contact: true,
+        },
+        profile_complete: true,
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+
+      const formData = new FormData();
+      formData.set('type', 'email');
+      formData.set('token', '123456');
+
+      const rememberedResult = await verifyOtpAction({}, formData);
+      expect(rememberedResult).toEqual({ success: true, redirectTo: '/dashboard' });
+      expect(mockCreateSupabaseServerClient).toHaveBeenCalledWith({ rememberMe: true });
+
+      mockCreateSupabaseServerClient.mockClear();
+      mockCookieStore.get.mockImplementation((name?: string) => {
+        if (name === 'mentor_remember_me') return { value: '0' };
+        return { value: verificationContext };
+      });
+      vi.mocked(verifyEmail).mockResolvedValueOnce({
+        access_token: 'acc-session',
+        refresh_token: 'ref-session',
+        expires_in: 3600,
+        token_type: 'Bearer',
+        user: {
+          id: 'test-user-id',
+          email: 'test@example.com',
+          phone: null,
+          role: 'USER',
+          status: 'active',
+          linked_providers: ['email'],
+          verified_contact: true,
+        },
+        profile_complete: true,
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+
+      const sessionResult = await verifyOtpAction({}, formData);
+      expect(sessionResult).toEqual({ success: true, redirectTo: '/dashboard' });
+      expect(mockCreateSupabaseServerClient).toHaveBeenCalledWith({ rememberMe: false });
+      mockCookieStore.get.mockImplementation(() => ({ value: verificationContext }));
     });
   });
 
@@ -813,7 +1178,7 @@ describe('Auth Actions', () => {
       vi.mocked(resendVerification).mockRejectedValueOnce(new ApiError(429, 'Rate limit'));
 
       const result = await resendOtpAction('email');
-      expect(result).toEqual({
+      expect(result).toMatchObject({
         error: 'Email delivery is temporarily rate-limited. Please try again later.',
       });
     });
@@ -1158,7 +1523,7 @@ describe('Auth Actions', () => {
       expect(response.headers.get('location')).toBe('http://localhost:3001/dashboard');
     });
 
-    it('redirects OAuth user to /onboarding/profile when next_step is profile_setup', async () => {
+    it('redirects OAuth user to /onboarding when next_step is profile_setup', async () => {
       mockExchangeCodeForSession.mockResolvedValueOnce({ error: null });
       mockGetSession.mockResolvedValueOnce({
         data: {
@@ -1182,7 +1547,7 @@ describe('Auth Actions', () => {
       );
       const response = await authCallbackGet(request);
       expect(response.status).toBe(307);
-      expect(response.headers.get('location')).toBe('http://localhost:3001/onboarding/profile');
+      expect(response.headers.get('location')).toBe('http://localhost:3001/onboarding');
     });
 
     it("signs out with scope: 'local' and redirects to /login?error=oauth_failed if user lacks matching identity", async () => {
@@ -1355,6 +1720,9 @@ describe('Auth Actions', () => {
 
       expect(logoutUser).toHaveBeenCalledWith('active-token');
       expect(mockSignOut).toHaveBeenCalled();
+      expect(mockCookieStore.delete).toHaveBeenCalledWith('mentor_remember_me');
+      expect(mockCookieStore.delete).toHaveBeenCalledWith('auth_remember');
+      expect(mockCookieStore.delete).not.toHaveBeenCalledWith('mentor_login_hint');
       expect(redirect).toHaveBeenCalledWith('/login');
     });
 
@@ -1409,6 +1777,68 @@ describe('Auth Actions', () => {
       );
       expect(redirect).toHaveBeenCalledWith('/reset-password');
     });
+
+    it('returns { success: true } without redirecting when mode is resend', async () => {
+      const formData = new FormData();
+      formData.set('identifier', 'user@example.com');
+      formData.set('mode', 'resend');
+      vi.mocked(forgotPassword).mockResolvedValueOnce({
+        message: 'If the account exists, a code was sent.',
+      });
+
+      const result = await forgotPasswordAction({}, formData);
+
+      expect(result).toEqual({ success: true });
+      expect(forgotPassword).toHaveBeenCalledWith('user@example.com');
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'mentor_recovery_context',
+        expect.any(String),
+        expect.objectContaining({ path: '/reset-password' }),
+      );
+      expect(redirect).not.toHaveBeenCalled();
+    });
+
+    it('returns channel-specific 404 error without setting cookie or redirecting when email or phone account does not exist', async () => {
+      const emailFormData = new FormData();
+      emailFormData.set('identifier', 'missing@example.com');
+      vi.mocked(forgotPassword).mockRejectedValueOnce(
+        new ApiError(
+          404,
+          'No account found with this email address.',
+          'AUTH_USER_NOT_FOUND',
+        ),
+      );
+
+      const emailResult = await forgotPasswordAction({}, emailFormData);
+
+      expect(emailResult).toEqual({
+        error: 'No account found with this email address.',
+        status: 404,
+        code: 'AUTH_USER_NOT_FOUND',
+      });
+      expect(mockCookieStore.set).not.toHaveBeenCalled();
+      expect(redirect).not.toHaveBeenCalled();
+
+      const phoneFormData = new FormData();
+      phoneFormData.set('identifier', '01712345678');
+      vi.mocked(forgotPassword).mockRejectedValueOnce(
+        new ApiError(
+          404,
+          'No account found with this phone number.',
+          'AUTH_USER_NOT_FOUND',
+        ),
+      );
+
+      const phoneResult = await forgotPasswordAction({}, phoneFormData);
+
+      expect(phoneResult).toEqual({
+        error: 'No account found with this phone number.',
+        status: 404,
+        code: 'AUTH_USER_NOT_FOUND',
+      });
+      expect(mockCookieStore.set).not.toHaveBeenCalled();
+      expect(redirect).not.toHaveBeenCalled();
+    });
   });
 
   describe('resetPasswordAction', () => {
@@ -1426,9 +1856,18 @@ describe('Auth Actions', () => {
       formData.set('confirm_new_password', 'Mismatch!');
       const mismatch = await resetPasswordAction({}, formData);
       expect(mismatch.error).toContain('Passwords do not match');
+
+      const missingPwForm = new FormData();
+      missingPwForm.set('identifier', 'user@example.com');
+      missingPwForm.set('code', '123456');
+      const missingPw = await resetPasswordAction({}, missingPwForm);
+      expect(missingPw).toEqual({
+        error: 'Password must be at least 8 characters.',
+        fieldErrors: { new_password: 'Password must be at least 8 characters.' },
+      });
     });
 
-    it('calls resetPassword, clears recovery cookie, and redirects to /login?reset=success', async () => {
+    it('calls resetPassword, clears recovery cookie, sets post-reset email hint cookie, and redirects to /login?reset=success&channel=email', async () => {
       const formData = new FormData();
       formData.set('identifier', 'user@example.com');
       formData.set('code', '123456');
@@ -1450,7 +1889,150 @@ describe('Auth Actions', () => {
         '',
         expect.objectContaining({ maxAge: 0 }),
       );
-      expect(redirect).toHaveBeenCalledWith('/login?reset=success');
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'mentor_post_reset_login_hint',
+        JSON.stringify({ channel: 'email', identifier: 'user@example.com' }),
+        expect.objectContaining({
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/login',
+          maxAge: 300,
+        }),
+      );
+      expect(redirect).toHaveBeenCalledWith('/login?reset=success&channel=email');
+    });
+
+    it('calls resetPassword for phone, sets normalized local phone post-reset hint cookie, and redirects to /login?reset=success&channel=phone', async () => {
+      const formData = new FormData();
+      formData.set('identifier', '+8801712345678');
+      formData.set('code', '654321');
+      formData.set('new_password', 'N3w!Passw0rd');
+      formData.set('confirm_new_password', 'N3w!Passw0rd');
+
+      vi.mocked(resetPassword).mockResolvedValueOnce({ password_reset: true });
+
+      await resetPasswordAction({}, formData);
+
+      expect(resetPassword).toHaveBeenCalledWith(
+        '+8801712345678',
+        '654321',
+        'N3w!Passw0rd',
+        'N3w!Passw0rd',
+      );
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'mentor_post_reset_login_hint',
+        JSON.stringify({ channel: 'phone', identifier: '01712345678' }),
+        expect.objectContaining({
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/login',
+          maxAge: 300,
+        }),
+      );
+      expect(redirect).toHaveBeenCalledWith('/login?reset=success&channel=phone');
+    });
+
+    it('preserves actionable invalid-OTP, expired-OTP, and password-policy error messages instead of collapsing to generic availability errors', async () => {
+      const makeForm = () => {
+        const fd = new FormData();
+        fd.set('identifier', 'user@example.com');
+        fd.set('code', '123456');
+        fd.set('new_password', 'N3w!Passw0rd');
+        fd.set('confirm_new_password', 'N3w!Passw0rd');
+        return fd;
+      };
+
+      vi.mocked(resetPassword).mockRejectedValueOnce(
+        new ApiError(422, 'Verification code is invalid', 'VERIFICATION_CODE_INVALID'),
+      );
+      const invalidCodeRes = await resetPasswordAction({}, makeForm());
+      expect(invalidCodeRes).toMatchObject({
+        error: 'Verification code is invalid',
+        code: 'VERIFICATION_CODE_INVALID',
+      });
+
+      vi.mocked(resetPassword).mockRejectedValueOnce(
+        new ApiError(410, 'Verification challenge expired', 'VERIFICATION_CODE_EXPIRED'),
+      );
+      const expiredRes = await resetPasswordAction({}, makeForm());
+      expect(expiredRes).toMatchObject({
+        error: 'Verification challenge expired',
+        code: 'VERIFICATION_CODE_EXPIRED',
+      });
+
+      vi.mocked(resetPassword).mockRejectedValueOnce(
+        new ApiError(
+          422,
+          'New password must be different from your current password.',
+          'PASSWORD_POLICY_FAILED',
+          undefined,
+          [
+            {
+              field: 'new_password',
+              code: 'PASSWORD_POLICY_FAILED',
+              message: 'New password must be different from your current password.',
+            },
+          ],
+        ),
+      );
+      const weakPwRes = await resetPasswordAction({}, makeForm());
+      expect(weakPwRes).toMatchObject({
+        error: 'New password must be different from your current password.',
+        code: 'PASSWORD_POLICY_FAILED',
+        fieldErrors: {
+          new_password: 'New password must be different from your current password.',
+        },
+      });
+    });
+
+    it('returns pending state without redirecting when account_ready_for_signin is false or post-commit 5xx cleanup is pending', async () => {
+      const makeForm = () => {
+        const fd = new FormData();
+        fd.set('identifier', 'user@example.com');
+        fd.set('code', '123456');
+        fd.set('new_password', 'NewStrong1!@');
+        fd.set('confirm_new_password', 'NewStrong1!@');
+        return fd;
+      };
+
+      vi.mocked(resetPassword).mockResolvedValueOnce({
+        password_reset: true,
+        cleanup_status: 'pending_account_sync',
+        account_ready_for_signin: false,
+        message:
+          'Password was updated, but required sign-in provider mapping sync did not finish yet.',
+      });
+
+      const pendingRes = await resetPasswordAction({}, makeForm());
+      expect(redirect).not.toHaveBeenCalled();
+      expect(pendingRes).toMatchObject({
+        success: true,
+        accountReadyForSignin: false,
+        cleanupStatus: 'pending_account_sync',
+        otpConsumed: true,
+        error: expect.stringContaining('required sign-in provider mapping sync'),
+      });
+
+      const postCommitMsg =
+        'Password was updated, but local session sync and auth session revocation did not complete. Do not resubmit the reset code; sign in with your new password.';
+      vi.mocked(resetPassword).mockRejectedValueOnce(
+        new ApiError(504, postCommitMsg, 'PROVIDER_TIMEOUT', undefined, [
+          {
+            field: 'password_reset',
+            code: 'PASSWORD_RESET_POST_COMMIT_CLEANUP_PENDING',
+            message: postCommitMsg,
+          },
+        ]),
+      );
+
+      const postCommitErrRes = await resetPasswordAction({}, makeForm());
+      expect(redirect).not.toHaveBeenCalled();
+      expect(postCommitErrRes).toMatchObject({
+        error: postCommitMsg,
+        status: 504,
+        code: 'PROVIDER_TIMEOUT',
+        otpConsumed: true,
+      });
     });
   });
 
@@ -1574,6 +2156,30 @@ describe('Auth Actions', () => {
         redirectTo: '/settings?verified=contact',
       });
       expect(redirect).not.toHaveBeenCalled();
+    });
+
+    it('normalizes local 01712345678 phone contact to +8801712345678 before calling addContact', async () => {
+      mockGetSession.mockResolvedValueOnce({
+        data: { session: { access_token: 'active-token' } },
+      });
+      vi.mocked(addContact).mockResolvedValueOnce({
+        verification_channel: 'phone',
+        contact_masked: '+88017****78',
+        expires_in_seconds: 600,
+        resend_available_at: '2026-01-01T00:01:00.000Z',
+      });
+
+      const formData = new FormData();
+      formData.set('channel', 'phone');
+      formData.set('contact', '01712345678');
+
+      await addContactAction({}, formData);
+
+      expect(addContact).toHaveBeenCalledWith('active-token', {
+        channel: 'phone',
+        contact: '+8801712345678',
+      });
+      expect(redirect).toHaveBeenCalledWith('/verify?channel=phone');
     });
   });
 
@@ -2129,13 +2735,29 @@ describe('Auth Actions', () => {
   });
 
   describe('Account Deletion Actions (EP-X01 / EP-X02)', () => {
-    it("returns error when confirmation is not literal 'DELETE'", async () => {
+    it('submits confirmation="DELETE" automatically even when confirmation field is omitted from FormData', async () => {
+      mockGetSession.mockResolvedValueOnce({
+        data: { session: { access_token: 'active-token' } },
+      });
+
+      vi.mocked(requestAccountDeletion).mockResolvedValueOnce({
+        id: 'del-id-auto',
+        status: 'completed',
+        requested_at: '2026-11-10T12:00:00.000Z',
+        completed_at: '2026-11-10T12:01:00.000Z',
+        provider_deletion_requested: false,
+      });
+
       const formData = new FormData();
-      formData.append('confirmation', 'delete');
       formData.append('password', 'Pass1234!');
 
       const res = await requestAccountDeletionAction({}, formData);
-      expect(res.error).toMatch(/DELETE/);
+      expect(res.success).toBe(true);
+      expect(requestAccountDeletion).toHaveBeenCalledWith('active-token', {
+        confirmation: 'DELETE',
+        password: 'Pass1234!',
+        reauth_token: undefined,
+      });
     });
 
     it('returns error when session is missing or expired', async () => {
@@ -2261,7 +2883,7 @@ describe('Auth Actions', () => {
         new UnauthorizedError('Re-authentication required', 'REAUTH_REQUIRED'),
       );
       const reauthRes = await requestAccountDeletionAction({}, formData);
-      expect(reauthRes.error).toMatch(/Invalid password or re-authentication required/);
+      expect(reauthRes.error).toBe('Incorrect password.');
       expect(mockSignOut).not.toHaveBeenCalled();
 
       // 2. DELETION_ALREADY_REQUESTED
@@ -2269,12 +2891,12 @@ describe('Auth Actions', () => {
         new ApiError(409, 'Already requested', 'DELETION_ALREADY_REQUESTED'),
       );
       const conflictRes = await requestAccountDeletionAction({}, formData);
-      expect(conflictRes.error).toMatch(/Deletion request already in progress/);
+      expect(conflictRes.error).toBe('Deletion request already in progress.');
 
       // 3. NetworkError
       vi.mocked(requestAccountDeletion).mockRejectedValueOnce(new NetworkError('Failed to fetch'));
       const netRes = await requestAccountDeletionAction({}, formData);
-      expect(netRes.error).toMatch(/Network error/);
+      expect(netRes.error).toBe('Unable to reach the server. Please try again.');
     });
 
     it('forwards only password when both password and reauth_token are provided in FormData', async () => {
@@ -2331,6 +2953,143 @@ describe('Auth Actions', () => {
 
       const res2 = await pollAccountDeletionStatusAction('   ');
       expect(res2.error).toMatch(/Valid deletion receipt token is required/);
+    });
+
+    it('deletes account for phone-registered user with profile metadata using password-only re-auth', async () => {
+      mockGetSession.mockResolvedValueOnce({
+        data: {
+          session: {
+            access_token: 'phone-user-token',
+            user: {
+              id: 'phone-user-1',
+              phone: '+8801629795421',
+              email: '',
+              user_metadata: {
+                full_name: 'Phone User',
+                contact_email: 'profile-only@example.com',
+              },
+            },
+          },
+        },
+      });
+
+      vi.mocked(requestAccountDeletion).mockResolvedValueOnce({
+        id: 'del-phone-1',
+        user_id: 'phone-user-1',
+        status: 'completed',
+        requested_at: '2026-11-15T12:00:00.000Z',
+        completed_at: '2026-11-15T12:00:01.000Z',
+        provider_deletion_requested: false,
+        deletion_receipt: 'phone-receipt-token',
+        receipt_expires_at: '2026-11-16T12:00:00.000Z',
+      });
+
+      const formData = new FormData();
+      formData.append('confirmation', 'DELETE');
+      formData.append('password', 'PhonePass123!');
+
+      const res = await requestAccountDeletionAction({}, formData);
+      expect(res).toEqual({
+        success: true,
+        status: 'completed',
+        requestId: 'del-phone-1',
+        deletionReceipt: 'phone-receipt-token',
+        receiptExpiresAt: '2026-11-16T12:00:00.000Z',
+      });
+      expect(requestAccountDeletion).toHaveBeenCalledWith('phone-user-token', {
+        confirmation: 'DELETE',
+        password: 'PhonePass123!',
+        reauth_token: undefined,
+      });
+      expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
+      expect(mockCookieStore.delete).toHaveBeenCalledWith('mentor_login_hint');
+      expect(mockCookieStore.delete).toHaveBeenCalledWith('mentor_oauth_hint');
+      expect(mockCookieStore.delete).toHaveBeenCalledWith('mentor_remember_me');
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'mentor_login_hint',
+        '',
+        expect.objectContaining({ path: '/', maxAge: 0 }),
+      );
+      expect(mockCookieStore.set).toHaveBeenCalledWith(
+        'mentor_oauth_hint',
+        '',
+        expect.objectContaining({ path: '/', maxAge: 0 }),
+      );
+    });
+
+    it('cleans up partial session and returns channel-specific account-not-found error instead of Service temporarily unavailable when signing in with a deleted account', async () => {
+      const phoneForm = new FormData();
+      phoneForm.set('identifier', '01629795421');
+      phoneForm.set('password', 'PhonePass123!');
+
+      vi.mocked(loginUser).mockRejectedValueOnce(
+        new ApiError(
+          404,
+          'No account found with this phone number.',
+          'AUTH_USER_NOT_FOUND',
+        ),
+      );
+
+      const phoneResult = await loginAction({}, phoneForm);
+      expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
+      expect(phoneResult).toEqual({
+        error: 'No account found with this phone number.',
+        status: 404,
+        code: 'AUTH_USER_NOT_FOUND',
+      });
+      expect(phoneResult.error).not.toBe(
+        'Service temporarily unavailable. Please try again.',
+      );
+
+      mockSignOut.mockClear();
+      const emailForm = new FormData();
+      emailForm.set('email', 'deleted@example.com');
+      emailForm.set('password', 'EmailPass123!');
+
+      vi.mocked(loginUser).mockRejectedValueOnce(
+        new ApiError(404, 'Account has been deleted.', 'ACCOUNT_DELETED'),
+      );
+
+      const emailResult = await loginAction({}, emailForm);
+      expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
+      expect(emailResult).toEqual({
+        error: 'No account found with this email address.',
+        status: 404,
+        code: 'ACCOUNT_DELETED',
+      });
+      expect(emailResult.error).not.toBe(
+        'Service temporarily unavailable. Please try again.',
+      );
+
+      // Also verify 401 Application account not found (DatabaseService AUTH_REQUIRED) resolves cleanly
+      mockSignOut.mockClear();
+      vi.mocked(loginUser).mockRejectedValueOnce(
+        new ApiError(401, 'Application account not found', 'AUTH_REQUIRED'),
+      );
+      const authReqPhoneResult = await loginAction({}, phoneForm);
+      expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
+      expect(authReqPhoneResult).toEqual({
+        error: 'No account found with this phone number.',
+        status: 401,
+        code: 'AUTH_REQUIRED',
+      });
+
+      // Active account wrong password returns specific credential message
+      mockSignOut.mockClear();
+      vi.mocked(loginUser).mockRejectedValueOnce(
+        new ApiError(
+          401,
+          'Invalid credentials. Please try again.',
+          'AUTH_INVALID_CREDENTIALS',
+        ),
+      );
+      const wrongPassResult = await loginAction({}, phoneForm);
+      expect(mockSignOut).not.toHaveBeenCalled();
+      expect(wrongPassResult).toEqual({
+        error: 'Please verify your credentials. The password entered is incorrect.',
+        status: 401,
+        code: 'AUTH_INVALID_CREDENTIALS',
+      });
     });
   });
 });

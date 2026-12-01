@@ -1,5 +1,15 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
+import {
+  createTimedAbortSignal,
+  DEFAULT_AUTH_STATE_TIMEOUT_MS,
+} from "@/lib/api/client";
+import {
+  applyRememberPreference,
+  buildRememberMeCookie,
+  REMEMBER_ME_COOKIE,
+  resolveRememberCookieValue,
+} from "./remember";
 
 /**
  * Creates a Supabase client configured for server-side use
@@ -14,7 +24,10 @@ import { cookies } from "next/headers";
  * This client is NOT a singleton — call it per-request to get
  * a fresh cookie-bound instance.
  */
-export async function createSupabaseServerClient(options?: { readOnly?: boolean }) {
+export async function createSupabaseServerClient(options?: {
+  readOnly?: boolean;
+  rememberMe?: boolean;
+}) {
   const cookieStore = await cookies();
 
   return createServerClient(
@@ -30,9 +43,35 @@ export async function createSupabaseServerClient(options?: { readOnly?: boolean 
             return;
           }
           try {
-            cookiesToSet.forEach(({ name, value, options: cookieOptions }) =>
-              cookieStore.set(name, value, cookieOptions),
+            const rememberCookie =
+              typeof cookieStore.get === "function"
+                ? cookieStore.get(REMEMBER_ME_COOKIE)?.value
+                : undefined;
+            const effectiveRememberMe =
+              options?.rememberMe ?? resolveRememberCookieValue(rememberCookie);
+
+            cookiesToSet.forEach(({ name, value, options: cookieOptions }) => {
+              cookieStore.set(
+                name,
+                value,
+                applyRememberPreference(
+                  value,
+                  cookieOptions,
+                  effectiveRememberMe,
+                ),
+              );
+            });
+            const renewedRememberCookie = buildRememberMeCookie(
+              effectiveRememberMe,
+              cookiesToSet,
             );
+            if (renewedRememberCookie) {
+              cookieStore.set(
+                renewedRememberCookie.name,
+                renewedRememberCookie.value,
+                renewedRememberCookie.options,
+              );
+            }
           } catch {
             // setAll can throw in Server Components where cookies
             // are read-only. This is expected and safe — the Proxy
@@ -42,7 +81,7 @@ export async function createSupabaseServerClient(options?: { readOnly?: boolean 
       },
       global: {
         fetch: options?.readOnly
-          ? (input, init) => {
+          ? async (input, init) => {
               const urlStr =
                 typeof input === "string"
                   ? input
@@ -66,7 +105,56 @@ export async function createSupabaseServerClient(options?: { readOnly?: boolean 
                   ),
                 );
               }
-              return fetch(input, init);
+              const { signal, cleanup } = createTimedAbortSignal(
+                DEFAULT_AUTH_STATE_TIMEOUT_MS,
+                init?.signal,
+              );
+              try {
+                const response = await fetch(input, { ...init, signal });
+                if (
+                  response.body === null ||
+                  response.status === 204 ||
+                  response.status === 205 ||
+                  response.status === 304
+                ) {
+                  return response;
+                }
+                const bodyBuffer = await new Promise<ArrayBuffer>(
+                  (resolve, reject) => {
+                    if (signal.aborted) {
+                      void response.body
+                        ?.cancel(signal.reason)
+                        .catch(() => undefined);
+                      reject(signal.reason);
+                      return;
+                    }
+                    const onAbort = () => {
+                      void response.body
+                        ?.cancel(signal.reason)
+                        .catch(() => undefined);
+                      reject(signal.reason);
+                    };
+                    signal.addEventListener("abort", onAbort, { once: true });
+                    response.arrayBuffer().then(
+                      (buf) => {
+                        signal.removeEventListener("abort", onAbort);
+                        resolve(buf);
+                      },
+                      (err) => {
+                        signal.removeEventListener("abort", onAbort);
+                        reject(err);
+                      },
+                    );
+                  },
+                );
+                return new Response(bodyBuffer, {
+                  status: response.status,
+                  statusText: response.statusText,
+                  headers: response.headers,
+                });
+              } finally {
+                cleanup();
+              }
             }
           : fetch,
       },

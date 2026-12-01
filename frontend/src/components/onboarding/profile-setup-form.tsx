@@ -1,31 +1,222 @@
 'use client';
 
-import { useActionState, useEffect, useRef, useState } from 'react';
+import {
+  memo,
+  type ChangeEvent,
+  type RefObject,
+  type SyntheticEvent,
+  useActionState,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   saveProfileSetupAction,
+  type ProfileContactInfo,
   type ProfileSetupActionState,
+  type ProfileSetupFieldKey,
   type ProfileSetupFormValues,
 } from '@/lib/profile/actions';
 import type { ProfileResponse } from '@/lib/api/client';
+import { AuthAlert, useDismissedActionState } from '@/components/auth/auth-alert';
+import { Alert } from '@/components/ui/alert';
+import { Toast } from '@/components/ui/toast';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { CheckCircleIcon } from '@/components/ui/icons';
+import { cn } from '@/components/ui/cn';
+import { useOptionalAppShellContext } from '@/components/ui/app-shell-context';
+import { OnboardingStepHeader } from '@/components/ui/multi-step-form-wrapper';
+import {
+  normalizeBdPhone,
+  normalizeEmail,
+} from '@/lib/validation/auth-schemas';
+import {
+  CURRENT_ROLE_MAX,
+  EDUCATION_MAX,
+  FULL_NAME_MAX,
+  validateCurrentRole,
+  validateEducation,
+  validateExperienceLevel,
+  validateFullName,
+  validateIanaTimezone,
+  validateOptionalBdPhone,
+  validateOptionalEmail,
+} from '@/lib/validation/profile-schemas';
+import { useI18n, type Locale, type TranslateFn } from '@/lib/i18n';
+
+type LocalizedFieldError = (locale: Locale, t: TranslateFn) => string;
+
+function validationErrorText<T>(
+  result: { ok: true; value: T } | { ok: false; error: string },
+): string {
+  return result.ok ? '' : result.error;
+}
 
 const DRAFT_STORAGE_KEY = 'mentor_onboarding_profile_draft';
 
-const ONBOARDING_STEPS = [
-  '1. প্রোফাইল (Profile)',
-  '2. স্কিলস (Skills)',
-  '3. পছন্দ (Preferences)',
-  '4. লক্ষ্য (Career Goal)',
-  '5. নিশ্চিতকরণ (Confirm Level)',
+const FIELD_ORDER: readonly ProfileSetupFieldKey[] = [
+  'full_name',
+  'email',
+  'phone',
+  'education',
+  'current_role',
+  'experience_level',
 ];
 
+const EMPTY_CONTACT: ProfileContactInfo = {
+  email: '',
+  emailVerified: false,
+  phone: '',
+  phoneVerified: false,
+};
+
+const MemoizedInput = memo(Input);
+
+const ExperienceLevelField = memo(function ExperienceLevelField({
+  selectRef,
+  value,
+  error,
+  isPending,
+  onChange,
+}: {
+  selectRef: RefObject<HTMLSelectElement | null>;
+  value: string;
+  error?: string;
+  isPending: boolean;
+  onChange: (e: ChangeEvent<HTMLSelectElement>) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <Select
+      ref={selectRef}
+      id="experience_level"
+      name="experience_level"
+      label={t('onboarding.profile.experienceLevelLabel')}
+      required
+      aria-disabled={isPending || undefined}
+      tabIndex={isPending ? -1 : undefined}
+      value={value}
+      error={error}
+      onChange={onChange}
+      className={cn(
+        isPending &&
+          'pointer-events-none bg-surface-subtle opacity-(--opacity-disabled)',
+      )}
+    >
+      <option value="">{t('onboarding.profile.experienceSelectPlaceholder')}</option>
+      <option value="beginner">
+        {t('onboarding.profile.experienceBeginner')}
+      </option>
+      <option value="junior">
+        {t('onboarding.profile.experienceJunior')}
+      </option>
+      <option value="mid">
+        {t('onboarding.profile.experienceMid')}
+      </option>
+      <option value="senior">
+        {t('onboarding.profile.experienceSenior')}
+      </option>
+    </Select>
+  );
+});
+
+const ProfileFormFooter = memo(function ProfileFormFooter({
+  isPending,
+  canSubmit,
+  embedded = false,
+  standalone = false,
+  onBack,
+}: {
+  isPending: boolean;
+  canSubmit: boolean;
+  embedded?: boolean;
+  standalone?: boolean;
+  onBack?: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="mt-8 flex flex-col-reverse gap-3 border-t border-border-subtle pt-6 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800/80">
+      {onBack ? (
+        <button
+          type="button"
+          onClick={onBack}
+          disabled={isPending}
+          className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)"
+        >
+          {t('onboarding.common.back')}
+        </button>
+      ) : embedded || standalone ? (
+        <span aria-hidden="true" className="hidden sm:block" />
+      ) : (
+        <Link
+          href="/dashboard"
+          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-transparent px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800/70"
+        >
+          {t('onboarding.common.goToDashboard')}
+        </Link>
+      )}
+
+      <Button
+        type="submit"
+        variant="primary"
+        size="lg"
+        isLoading={isPending}
+        disabled={!canSubmit || isPending}
+        loadingText={
+          standalone
+            ? t('onboarding.profile.savingChanges')
+            : t('onboarding.profile.savingProfile')
+        }
+        className="min-w-[160px]"
+      >
+        {standalone
+          ? t('onboarding.profile.saveChanges')
+          : t('onboarding.common.saveAndNext')}
+      </Button>
+    </div>
+  );
+});
+
 /**
- * Props for the `ProfileSetupForm` component on Screen 07 (`/onboarding/profile`).
+ * Props for the `ProfileSetupForm` component on Screen 07 (`/onboarding`, Step 1 of 5) or standalone `/profile`.
  */
 export interface ProfileSetupFormProps {
   initialProfile: ProfileResponse | null;
+  initialContact?: ProfileContactInfo;
+  initialFullName?: string;
   loadError?: string;
   userId?: string;
+  /** Rendering mode: `'wizard'` (default onboarding step) or `'standalone'` (dedicated `/profile` page). */
+  mode?: 'wizard' | 'standalone';
+  /** Notifies an outer wizard container whenever submission enters or exits pending state. */
+  onPendingChange?: (pending: boolean) => void;
+  /** Optional callback fired on successful save instead of router navigation (for wizard / inline reuse). */
+  onSuccess?: (payload: {
+    profile: ProfileResponse | null;
+    fullName: string;
+    values?: ProfileSetupFormValues;
+  }) => void;
+  /** Optional Back handler when embedded inside a multi-step container. */
+  onBack?: () => void;
+  /** When true, omits the standalone stepper header so an outer shell owns stepper chrome. */
+  embedded?: boolean;
+}
+
+/**
+ * Returns a valid IANA timezone string or `undefined` if empty/invalid.
+ */
+function sanitizeIanaTimezone(candidate: unknown): string | undefined {
+  if (typeof candidate !== 'string') {
+    return undefined;
+  }
+  const check = validateIanaTimezone(candidate);
+  return check.ok ? check.value : undefined;
 }
 
 /**
@@ -34,9 +225,7 @@ export interface ProfileSetupFormProps {
 function detectBrowserTimezone(): string {
   try {
     const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return typeof resolved === 'string' && resolved.trim().length > 0
-      ? resolved
-      : 'Asia/Dhaka';
+    return sanitizeIanaTimezone(resolved) ?? 'Asia/Dhaka';
   } catch {
     return 'Asia/Dhaka';
   }
@@ -55,7 +244,6 @@ function getDraftStorageKey(userId?: string): string {
 function saveDraft(
   userId: string | undefined,
   formValues: ProfileSetupFormValues,
-  skillsNoneTouched: boolean,
   educationTouched: boolean,
 ): void {
   if (typeof window === 'undefined') {
@@ -66,7 +254,6 @@ function saveDraft(
       ...formValues,
       user_id: userId,
       values: formValues,
-      skills_none_touched: skillsNoneTouched,
       education_touched: educationTouched,
     };
     window.sessionStorage.setItem(
@@ -96,18 +283,27 @@ function clearDraft(userId?: string): void {
 }
 
 /**
- * Builds server-deterministic initial controlled form state using ONLY initialProfile props.
+ * Builds server-deterministic initial controlled form state using ONLY initial props.
  * Avoids hydration mismatch by not reading window, sessionStorage, or browser Intl during initial render.
  */
 function buildInitialState(
   profile: ProfileResponse | null,
+  contact: ProfileContactInfo,
+  fullName: string,
 ): ProfileSetupFormValues {
+  const experienceLevel = profile?.experience_level ?? '';
   return {
+    full_name: fullName,
+    email: contact.email,
+    phone: contact.phone,
     current_role: profile?.current_role ?? '',
     education: profile?.education ?? profile?.education_level ?? '',
-    experience_level: profile?.experience_level ?? '',
-    existing_skills_none: profile?.existing_skills_none ?? false,
-    timezone: profile?.timezone ?? '',
+    experience_level: experienceLevel,
+    existing_skills_none:
+      experienceLevel === 'beginner'
+        ? Boolean(profile?.existing_skills_none)
+        : false,
+    timezone: sanitizeIanaTimezone(profile?.timezone) ?? 'Asia/Dhaka',
     preferred_daily_hours:
       profile?.preferred_daily_hours !== null &&
       profile?.preferred_daily_hours !== undefined
@@ -117,53 +313,254 @@ function buildInitialState(
 }
 
 /**
- * Screen 07 (`/onboarding/profile`) client form component consuming EP-P01, EP-P02, and EP-P04.
- * Preserves optional education, explicit beginner `None`, and user inputs across failed loads/saves.
- * Enforces account-scoped draft isolation and SSR hydration safety.
+ * Screen 07 (`/onboarding`) client form component consuming EP-P01, EP-P02, EP-P04, and Supabase user metadata.
+ * Keys the inner stateful form by `userId` so `useActionState`, pending flags, and ephemeral validation reset cleanly on account change.
  */
-export function ProfileSetupForm({
+export function ProfileSetupForm(props: ProfileSetupFormProps) {
+  return (
+    <ProfileSetupFormInner
+      key={props.userId ?? 'anonymous'}
+      {...props}
+    />
+  );
+}
+
+/**
+ * Inner stateful form for Screen 07 (`/onboarding`).
+ * Enforces client + server validation, verified contact prefill, optional education, explicit beginner `None`,
+ * auto-reset of invalid beginner-only states, account-scoped draft isolation, and SSR hydration safety.
+ */
+type InternalProfileSetupActionState = ProfileSetupActionState & {
+  _superseded?: boolean;
+};
+
+function ProfileSetupFormInner({
   initialProfile,
+  initialContact = EMPTY_CONTACT,
+  initialFullName = '',
   loadError,
   userId,
+  mode = 'wizard',
+  onPendingChange,
+  onSuccess,
+  onBack,
+  embedded = false,
 }: ProfileSetupFormProps) {
-  const [state, formAction, isPending] = useActionState<
-    ProfileSetupActionState,
-    FormData
-  >(saveProfileSetupAction, {});
+  const { locale, t } = useI18n();
+  const isStandalone = mode === 'standalone';
+  const router = useRouter();
+  const appShell = useOptionalAppShellContext();
+  const isMountedRef = useRef(true);
+  const draftVersionRef = useRef(0);
 
+  const [state, formAction, isPending] = useActionState<
+    InternalProfileSetupActionState,
+    FormData
+  >(async (prevState, formData) => {
+    const submittedDraftVersion = draftVersionRef.current;
+    const result = await saveProfileSetupAction(prevState, formData);
+    const isSuperseded =
+      !isMountedRef.current ||
+      draftVersionRef.current !== submittedDraftVersion;
+    if (result?.success && !isSuperseded) {
+      clearDraft(userId);
+      const submittedFullName = formData.get('full_name');
+      const committedFullName =
+        result.values?.full_name ??
+        (typeof submittedFullName === 'string' ? submittedFullName.trim() : '');
+      const committedRole =
+        result.profile?.current_role?.trim() ??
+        result.values?.current_role?.trim() ??
+        '';
+      appShell?.syncState({
+        user: {
+          ...(committedFullName ? { fullName: committedFullName } : {}),
+          ...(committedRole ? { currentRole: committedRole } : {}),
+        },
+      });
+      if (onSuccess) {
+        onSuccess({
+          profile: result.profile ?? null,
+          fullName: committedFullName,
+          values: result.values,
+        });
+      } else if (!isStandalone) {
+        router.push('/onboarding');
+      }
+    }
+    if (isSuperseded) {
+      return { ...result, _superseded: true };
+    }
+    return result;
+  }, {});
+
+  const [savedBaseline, setSavedBaseline] = useState<ProfileSetupFormValues>(
+    () => buildInitialState(initialProfile, initialContact, initialFullName),
+  );
+  const [hasPendingMetadataRetry, setHasPendingMetadataRetry] = useState(false);
   const [formState, setFormState] = useState<{
     values: ProfileSetupFormValues;
     hasDraft: boolean;
-    skillsNoneTouched: boolean;
     educationTouched: boolean;
   }>(() => ({
-    values: buildInitialState(initialProfile),
+    values: buildInitialState(initialProfile, initialContact, initialFullName),
     hasDraft: false,
-    skillsNoneTouched: false,
     educationTouched: false,
   }));
 
-  const [dismissedActionState, setDismissedActionState] =
-    useState<ProfileSetupActionState | null>(null);
+  const [lastHandledState, setLastHandledState] = useState(state);
+  const [clientErrors, setClientErrors] = useState<
+    Partial<Record<ProfileSetupFieldKey, LocalizedFieldError>>
+  >({});
+  const [dismissedServer, setDismissedServer] = useState<{
+    ref: ProfileSetupActionState;
+    fields: Set<ProfileSetupFieldKey>;
+  } | null>(null);
+  const [dismissedSuccessState, setDismissedSuccessState] =
+    useState<InternalProfileSetupActionState | null>(null);
+
+  const hydratedRef = useRef(false);
   const errorAlertRef = useRef<HTMLDivElement | null>(null);
+  const experienceSelectRef = useRef<HTMLSelectElement | null>(null);
+  const formStateRef = useRef(formState);
+  const stateRef = useRef(state);
 
-  const { values, hasDraft, skillsNoneTouched, educationTouched } = formState;
-  const effectiveProfile = state.profile ?? initialProfile;
+  const emailVerified = Boolean(initialContact.emailVerified && initialContact.email);
+  const phoneVerified = Boolean(initialContact.phoneVerified && initialContact.phone);
+  const contactEmailProp = initialContact.email;
+  const contactPhoneProp = initialContact.phone;
 
-  // Mount effect: safely restores draft from sessionStorage, detects timezone, and initializes skillsNoneTouched
   useEffect(() => {
-    if (typeof window === 'undefined') {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    onPendingChange?.(isPending);
+    return () => {
+      onPendingChange?.(false);
+    };
+  }, [isPending, onPendingChange]);
+
+  // Render-time reconciliation when useActionState emits a new submission result:
+  // updates formState in the same render pass without a post-commit useEffect cascade.
+  if (state !== lastHandledState) {
+    setLastHandledState(state);
+    if (state.success && !state._superseded) {
+      setHasPendingMetadataRetry(false);
+      const nextBaselineValues: ProfileSetupFormValues | null = state.values
+        ? {
+            full_name: state.values.full_name ?? formState.values.full_name,
+            email: emailVerified
+              ? contactEmailProp
+              : (state.values.email ?? formState.values.email),
+            phone: phoneVerified
+              ? contactPhoneProp
+              : (state.values.phone ?? formState.values.phone),
+            current_role:
+              state.values.current_role ?? formState.values.current_role,
+            education: state.values.education ?? formState.values.education,
+            experience_level:
+              state.values.experience_level ??
+              formState.values.experience_level,
+            existing_skills_none:
+              state.values.existing_skills_none ??
+              formState.values.existing_skills_none,
+            timezone:
+              sanitizeIanaTimezone(state.values.timezone) ??
+              sanitizeIanaTimezone(formState.values.timezone) ??
+              'Asia/Dhaka',
+            preferred_daily_hours:
+              state.values.preferred_daily_hours ??
+              formState.values.preferred_daily_hours,
+          }
+        : null;
+
+      if (nextBaselineValues) {
+        setSavedBaseline(nextBaselineValues);
+      } else {
+        setSavedBaseline(formState.values);
+      }
+
+      setFormState((prev) => {
+        if (!nextBaselineValues) {
+          return prev.hasDraft ? { ...prev, hasDraft: false } : prev;
+        }
+        return {
+          hasDraft: false,
+          educationTouched: false,
+          values: nextBaselineValues,
+        };
+      });
+    } else if (!state.success && !state._superseded && state.profile) {
+      // Partial save (e.g. EP-P02/EP-P04 succeeded while Supabase metadata write failed):
+      // advance baseline ONLY for server-committed profile fields while preserving all user inputs
+      // and keeping Save Changes enabled until the metadata write succeeds.
+      const committed = state.profile;
+      setHasPendingMetadataRetry(true);
+      setSavedBaseline((prev) => ({
+        ...prev,
+        current_role: committed.current_role ?? prev.current_role,
+        education: committed.education ?? committed.education_level ?? '',
+        experience_level: committed.experience_level ?? prev.experience_level,
+        existing_skills_none:
+          committed.experience_level === 'beginner'
+            ? Boolean(committed.existing_skills_none)
+            : false,
+        timezone: sanitizeIanaTimezone(committed.timezone) ?? prev.timezone,
+        preferred_daily_hours:
+          committed.preferred_daily_hours !== null &&
+          committed.preferred_daily_hours !== undefined
+            ? String(committed.preferred_daily_hours)
+            : prev.preferred_daily_hours,
+      }));
+    }
+  }
+
+  useEffect(() => {
+    formStateRef.current = formState;
+  }, [formState]);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  const { values, hasDraft, educationTouched } = formState;
+
+  useEffect(() => {
+    // React 19 calls HTMLFormElement.reset() after <form action={...}> completes;
+    // keep the controlled experience select DOM value synchronized with state.
+    if (
+      experienceSelectRef.current &&
+      experienceSelectRef.current.value !== values.experience_level
+    ) {
+      experienceSelectRef.current.value = values.experience_level;
+    }
+  });
+  const displayedEmail = emailVerified ? contactEmailProp : values.email;
+  const displayedPhone = phoneVerified ? contactPhoneProp : values.phone;
+
+  const {
+    visibleState: visibleAlertState,
+    dismiss: dismissAlert,
+    onFormActivity,
+  } = useDismissedActionState(state);
+
+  // Mount effect (per keyed userId instance): restores userId-scoped draft once,
+  // enforces verified server contact precedence, and detects browser timezone when unset.
+  useEffect(() => {
+    if (typeof window === 'undefined' || hydratedRef.current) {
       return;
     }
+    hydratedRef.current = true;
 
     const detectedTz = detectBrowserTimezone();
-    const fallbackTz = loadError ? '' : detectedTz;
     const storageKey = getDraftStorageKey(userId);
-    let restoredValues: Partial<ProfileSetupFormValues> | null = null;
-    let storedTouched: boolean | undefined = undefined;
+    let restoredValues: Record<string, unknown> | null = null;
     let storedEducationTouched: boolean | undefined = undefined;
 
-    // 1. Unconditionally clean up legacy un-scoped draft when userId is present
     if (userId) {
       try {
         window.sessionStorage.removeItem(DRAFT_STORAGE_KEY);
@@ -172,7 +569,6 @@ export function ProfileSetupForm({
       }
     }
 
-    // 2. Read and parse account-scoped draft
     try {
       const rawDraft = window.sessionStorage.getItem(storageKey);
       if (rawDraft) {
@@ -188,13 +584,11 @@ export function ProfileSetupForm({
           const draftObj = parsed as {
             user_id?: unknown;
             values?: unknown;
-            skills_none_touched?: unknown;
             education_touched?: unknown;
           };
           const draftUserId =
             typeof draftObj.user_id === 'string' ? draftObj.user_id : undefined;
 
-          // Account-scoped isolation: reject and clear draft belonging to another user
           if (userId && draftUserId && draftUserId !== userId) {
             window.sessionStorage.removeItem(storageKey);
           } else {
@@ -204,13 +598,7 @@ export function ProfileSetupForm({
                 : (parsed as Record<string, unknown>);
 
             if (payloadValues && typeof payloadValues === 'object') {
-              restoredValues = payloadValues as Partial<ProfileSetupFormValues>;
-              storedTouched =
-                typeof draftObj.skills_none_touched === 'boolean'
-                  ? draftObj.skills_none_touched
-                  : typeof payloadValues.skills_none_touched === 'boolean'
-                    ? (payloadValues.skills_none_touched as boolean)
-                    : undefined;
+              restoredValues = payloadValues;
               storedEducationTouched =
                 typeof draftObj.education_touched === 'boolean'
                   ? draftObj.education_touched
@@ -229,37 +617,39 @@ export function ProfileSetupForm({
       // Ignore sessionStorage read errors
     }
 
-    const serverTz = initialProfile?.timezone;
-    const serverSkillsNone = Boolean(initialProfile?.existing_skills_none);
+    const contactSnapshot: ProfileContactInfo = {
+      email: contactEmailProp,
+      emailVerified,
+      phone: contactPhoneProp,
+      phoneVerified,
+    };
+    const baseline = buildInitialState(
+      initialProfile,
+      contactSnapshot,
+      initialFullName,
+    );
+    const serverTz = sanitizeIanaTimezone(initialProfile?.timezone);
     const serverEducation =
       initialProfile?.education ?? initialProfile?.education_level ?? '';
     const hasServerBaseline = Boolean(initialProfile) && !loadError;
 
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setFormState((prev) => {
+    setFormState(() => {
       if (restoredValues) {
         const draftTz =
-          typeof restoredValues.timezone === 'string' &&
-          restoredValues.timezone.length > 0
-            ? restoredValues.timezone
-            : serverTz || fallbackTz;
+          sanitizeIanaTimezone(restoredValues.timezone) ??
+          serverTz ??
+          detectedTz;
 
-        const draftSkillsNone =
-          typeof restoredValues.existing_skills_none === 'boolean'
-            ? restoredValues.existing_skills_none
-            : serverSkillsNone;
-
-        const isTouched =
-          storedTouched !== undefined
-            ? storedTouched
-            : draftSkillsNone !== serverSkillsNone;
+        const restoredLevel =
+          typeof restoredValues.experience_level === 'string'
+            ? restoredValues.experience_level
+            : baseline.experience_level;
 
         const rawDraftEducation =
           typeof restoredValues.education === 'string'
             ? restoredValues.education
-            : typeof (restoredValues as { education_level?: unknown })
-                  .education_level === 'string'
-              ? (restoredValues as { education_level: string }).education_level
+            : typeof restoredValues.education_level === 'string'
+              ? restoredValues.education_level
               : undefined;
 
         const restoredEducationTouched =
@@ -270,516 +660,608 @@ export function ProfileSetupForm({
               rawDraftEducation.trim().length > 0 &&
               rawDraftEducation !== serverEducation;
 
+        // Verified server contacts always take precedence over any local draft entry;
+        // explicit "" in a draft for an unverified contact is treated as an intentional removal.
+        const resolvedEmail = emailVerified
+          ? contactEmailProp
+          : typeof restoredValues.email === 'string'
+            ? restoredValues.email
+            : baseline.email;
+        const resolvedPhone = phoneVerified
+          ? contactPhoneProp
+          : typeof restoredValues.phone === 'string'
+            ? restoredValues.phone
+            : baseline.phone;
+
         return {
           hasDraft: true,
-          skillsNoneTouched: isTouched,
           educationTouched: restoredEducationTouched,
           values: {
+            full_name:
+              typeof restoredValues.full_name === 'string'
+                ? restoredValues.full_name
+                : baseline.full_name,
+            email: resolvedEmail,
+            phone: resolvedPhone,
             current_role:
-              typeof restoredValues?.current_role === 'string'
+              typeof restoredValues.current_role === 'string'
                 ? restoredValues.current_role
-                : prev.values.current_role,
+                : baseline.current_role,
             education:
               restoredEducationTouched && typeof rawDraftEducation === 'string'
                 ? rawDraftEducation
                 : serverEducation,
-            experience_level:
-              typeof restoredValues?.experience_level === 'string'
-                ? restoredValues.experience_level
-                : prev.values.experience_level,
-            existing_skills_none:
-              typeof restoredValues?.existing_skills_none === 'boolean'
-                ? restoredValues.existing_skills_none
-                : prev.values.existing_skills_none,
+            experience_level: restoredLevel,
+            existing_skills_none: baseline.existing_skills_none,
             timezone: draftTz,
-            preferred_daily_hours:
-              typeof restoredValues?.preferred_daily_hours === 'string'
-                ? restoredValues.preferred_daily_hours
-                : prev.values.preferred_daily_hours,
+            preferred_daily_hours: baseline.preferred_daily_hours,
           },
         };
       }
 
-      if (!serverTz && !loadError) {
-        return {
-          ...prev,
-          values: {
-            ...prev.values,
-            timezone: prev.values.timezone || detectedTz,
-          },
-        };
-      }
-
-      return prev;
+      return {
+        hasDraft: false,
+        educationTouched: false,
+        values: {
+          ...baseline,
+          timezone: serverTz ?? detectedTz,
+        },
+      };
     });
-  }, [initialProfile, loadError, userId]);
+  }, [
+    initialProfile,
+    contactEmailProp,
+    contactPhoneProp,
+    emailVerified,
+    phoneVerified,
+    initialFullName,
+    loadError,
+    userId,
+  ]);
 
-  const isActionStateDismissed = state === dismissedActionState;
-  const isErrorDismissed = isActionStateDismissed;
-  const isSuccessVisible = Boolean(state.success) && !isActionStateDismissed;
+  const isSuccessVisible =
+    Boolean(state.success) &&
+    !state._superseded &&
+    dismissedSuccessState !== state;
 
-  // Effect 1: Success handling - clears draft and reconciles values when save succeeds
+  const handleDismissSuccessToast = useCallback(() => {
+    setDismissedSuccessState(stateRef.current);
+  }, []);
+
+  // Error alert focus - focuses visible server alert when error occurs
   useEffect(() => {
-    if (state.success) {
-      clearDraft(userId);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setFormState((prev) => {
-        if (!state.values) {
-          return prev.hasDraft ? { ...prev, hasDraft: false } : prev;
-        }
-
-        return {
-          hasDraft: false,
-          skillsNoneTouched: false,
-          educationTouched: false,
-          values: {
-            current_role: state.values.current_role ?? prev.values.current_role,
-            education: state.values.education ?? prev.values.education,
-            experience_level:
-              state.values.experience_level ?? prev.values.experience_level,
-            existing_skills_none:
-              typeof state.values.existing_skills_none === 'boolean'
-                ? state.values.existing_skills_none
-                : prev.values.existing_skills_none,
-            timezone: state.values.timezone ?? prev.values.timezone,
-            preferred_daily_hours:
-              state.values.preferred_daily_hours ??
-              prev.values.preferred_daily_hours,
-          },
-        };
-      });
-    }
-  }, [state, userId]);
-
-  // Effect 2: Error alert focus - focuses alert when error occurs and is not dismissed
-  useEffect(() => {
-    if (state.error && !isErrorDismissed && errorAlertRef.current) {
+    if (visibleAlertState?.error && errorAlertRef.current) {
       errorAlertRef.current.focus();
     }
-  }, [state, isErrorDismissed]);
+  }, [visibleAlertState]);
 
-  /**
-   * Updates a controlled field value, dismisses stale action errors/success banners, and persists the local draft in sessionStorage.
-   */
-  const updateField = <K extends keyof ProfileSetupFormValues>(
-    key: K,
-    nextValue: ProfileSetupFormValues[K],
-    overrideTouched?: boolean,
-  ) => {
-    setDismissedActionState(state);
-    const nextTouched = overrideTouched ?? skillsNoneTouched;
-    const nextEducationTouched =
-      key === 'education' ? true : educationTouched;
-    const updatedValues: ProfileSetupFormValues = { ...values, [key]: nextValue };
-    setFormState((prev) => ({
-      ...prev,
-      values: updatedValues,
-      skillsNoneTouched: nextTouched,
-      educationTouched: nextEducationTouched,
-    }));
-    saveDraft(userId, updatedValues, nextTouched, nextEducationTouched);
+  const setFieldError = useCallback(
+    (field: ProfileSetupFieldKey, error?: LocalizedFieldError) => {
+      setClientErrors((prev) => {
+        if (!error) {
+          if (!prev[field]) return prev;
+          const next = { ...prev };
+          delete next[field];
+          return next;
+        }
+        if (prev[field] === error) return prev;
+        return { ...prev, [field]: error };
+      });
+    },
+    [],
+  );
+
+  const dismissServerField = useCallback((field: ProfileSetupFieldKey) => {
+    const currentState = stateRef.current;
+    setDismissedServer((prev) => {
+      if (!currentState?.fieldErrors?.[field]) return prev;
+      if (prev?.ref === currentState && prev.fields.has(field)) return prev;
+      const fields = new Set(prev?.ref === currentState ? prev.fields : []);
+      fields.add(field);
+      return { ref: currentState, fields };
+    });
+  }, []);
+
+  const getFieldError = (field: ProfileSetupFieldKey): string | undefined => {
+    const clientResolver = clientErrors[field];
+    if (clientResolver) return clientResolver(locale, t);
+    if (
+      dismissedServer?.ref === state &&
+      dismissedServer.fields.has(field)
+    ) {
+      return undefined;
+    }
+    return state?.fieldErrors?.[field];
   };
 
   /**
-   * Toggles the explicit beginner `None` (`existing_skills_none`) switch and persists touched state.
+   * Updates controlled field values, dismisses stale errors/success banners, and persists account-scoped draft.
    */
-  const handleToggleSkillsNone = () => {
-    const nextSkillsNone = !values.existing_skills_none;
-    updateField('existing_skills_none', nextSkillsNone, true);
+  const commitFieldPatch = useCallback(
+    (
+      patch: Partial<ProfileSetupFormValues>,
+      options?: {
+        educationTouched?: boolean;
+      },
+    ) => {
+      dismissAlert();
+      const currentState = stateRef.current;
+      if (currentState.success) {
+        setDismissedSuccessState(currentState);
+      }
+      const current = formStateRef.current;
+      const nextEducationTouched =
+        options?.educationTouched ?? current.educationTouched;
+      const updatedValues: ProfileSetupFormValues = {
+        ...current.values,
+        ...patch,
+        email: emailVerified
+          ? contactEmailProp
+          : (patch.email ?? current.values.email),
+        phone: phoneVerified
+          ? contactPhoneProp
+          : (patch.phone ?? current.values.phone),
+      };
+      const nextFormState = {
+        ...current,
+        values: updatedValues,
+        educationTouched: nextEducationTouched,
+      };
+      formStateRef.current = nextFormState;
+      draftVersionRef.current += 1;
+      setFormState(nextFormState);
+      saveDraft(
+        userId,
+        updatedValues,
+        nextEducationTouched,
+      );
+    },
+    [
+      dismissAlert,
+      emailVerified,
+      contactEmailProp,
+      phoneVerified,
+      contactPhoneProp,
+      userId,
+    ],
+  );
+
+  const handleFullNameChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const v = e.target.value;
+      dismissServerField('full_name');
+      setFieldError('full_name', undefined);
+      commitFieldPatch({ full_name: v });
+    },
+    [commitFieldPatch, dismissServerField, setFieldError],
+  );
+
+  const handleFullNameBlur = useCallback(
+    (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const check = validateFullName(e.target.value, locale);
+      if (check.ok && check.value !== formStateRef.current.values.full_name) {
+        commitFieldPatch({ full_name: check.value });
+      }
+    },
+    [commitFieldPatch, locale],
+  );
+
+  const handleEmailChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (emailVerified) return;
+      const v = e.target.value;
+      dismissServerField('email');
+      setFieldError('email', undefined);
+      commitFieldPatch({ email: v });
+    },
+    [commitFieldPatch, dismissServerField, emailVerified, setFieldError],
+  );
+
+  const handleEmailBlur = useCallback(
+    (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (emailVerified || !e.target.value.trim()) return;
+      const check = validateOptionalEmail(e.target.value, locale);
+      if (check.ok && check.value !== formStateRef.current.values.email) {
+        commitFieldPatch({ email: check.value });
+      }
+    },
+    [commitFieldPatch, emailVerified, locale],
+  );
+
+  const handlePhoneChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (phoneVerified) return;
+      const v = e.target.value;
+      dismissServerField('phone');
+      setFieldError('phone', undefined);
+      if (
+        !emailVerified &&
+        !formStateRef.current.values.email.trim() &&
+        v.trim()
+      ) {
+        setFieldError('email', undefined);
+      }
+      commitFieldPatch({ phone: v });
+    },
+    [
+      commitFieldPatch,
+      dismissServerField,
+      emailVerified,
+      phoneVerified,
+      setFieldError,
+    ],
+  );
+
+  const handleEducationChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const v = e.target.value;
+      dismissServerField('education');
+      setFieldError('education', undefined);
+      commitFieldPatch({ education: v }, { educationTouched: true });
+    },
+    [commitFieldPatch, dismissServerField, setFieldError],
+  );
+
+  const handleCurrentRoleChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const v = e.target.value;
+      dismissServerField('current_role');
+      setFieldError('current_role', undefined);
+      commitFieldPatch({ current_role: v });
+    },
+    [commitFieldPatch, dismissServerField, setFieldError],
+  );
+
+  const handleExperienceLevelChange = useCallback(
+    (e: ChangeEvent<HTMLSelectElement>) => {
+      if (isPending) {
+        return;
+      }
+      const nextLevel = e.target.value;
+      dismissServerField('experience_level');
+      setFieldError('experience_level', undefined);
+      commitFieldPatch({ experience_level: nextLevel });
+    },
+    [commitFieldPatch, dismissServerField, isPending, setFieldError],
+  );
+
+  const handleSubmit = (e: SyntheticEvent<HTMLFormElement>) => {
+    if (isPending) {
+      e.preventDefault();
+      return;
+    }
+
+    const errors: Partial<Record<ProfileSetupFieldKey, LocalizedFieldError>> =
+      {};
+
+    const fullNameSnapshot = values.full_name;
+    const fullNameCheck = validateFullName(fullNameSnapshot, locale);
+    if (!fullNameCheck.ok) {
+      errors.full_name = (l) =>
+        validationErrorText(validateFullName(fullNameSnapshot, l));
+    }
+
+    const emailSnapshot = displayedEmail;
+    const emailCheck = emailVerified
+      ? { ok: true as const, value: normalizeEmail(contactEmailProp) }
+      : validateOptionalEmail(emailSnapshot, locale);
+    if (!emailCheck.ok) {
+      errors.email = (l) =>
+        validationErrorText(validateOptionalEmail(emailSnapshot, l));
+    }
+
+    const phoneSnapshot = displayedPhone;
+    const phoneCheck = phoneVerified
+      ? {
+          ok: true as const,
+          value:
+            normalizeBdPhone(contactPhoneProp) ?? contactPhoneProp.trim(),
+        }
+      : validateOptionalBdPhone(phoneSnapshot, locale);
+    if (!phoneCheck.ok) {
+      errors.phone = (l) =>
+        validationErrorText(validateOptionalBdPhone(phoneSnapshot, l));
+    }
+
+    if (
+      emailCheck.ok &&
+      phoneCheck.ok &&
+      !emailCheck.value &&
+      !phoneCheck.value
+    ) {
+      errors.email = (_l, tr) => tr('onboarding.profile.contactRequiredError');
+    }
+
+    const roleSnapshot = values.current_role;
+    const roleCheck = validateCurrentRole(roleSnapshot, locale);
+    if (!roleCheck.ok) {
+      errors.current_role = (l) =>
+        validationErrorText(validateCurrentRole(roleSnapshot, l));
+    }
+
+    const eduSnapshot = values.education;
+    const eduCheck = validateEducation(eduSnapshot, locale);
+    if (!eduCheck.ok) {
+      errors.education = (l) =>
+        validationErrorText(validateEducation(eduSnapshot, l));
+    }
+
+    const levelSnapshot = values.experience_level;
+    const levelCheck = validateExperienceLevel(levelSnapshot, locale);
+    if (!levelCheck.ok) {
+      errors.experience_level = (l) =>
+        validationErrorText(validateExperienceLevel(levelSnapshot, l));
+    }
+
+    const resolvedSubmitTimezone =
+      sanitizeIanaTimezone(values.timezone) ?? detectBrowserTimezone();
+    const tzCheck = validateIanaTimezone(resolvedSubmitTimezone, locale);
+    if (!tzCheck.ok) {
+      errors.timezone = (l) =>
+        validationErrorText(validateIanaTimezone(resolvedSubmitTimezone, l));
+    }
+
+    if (Object.keys(errors).length > 0) {
+      e.preventDefault();
+      dismissAlert();
+      setClientErrors(errors);
+      const firstInvalidKey = FIELD_ORDER.find((key) => Boolean(errors[key]));
+      if (firstInvalidKey && typeof document !== 'undefined') {
+        document.getElementById(firstInvalidKey)?.focus();
+      }
+      return;
+    }
+
+    setClientErrors({});
+    if (state.success) {
+      setDismissedSuccessState(state);
+    }
   };
 
-  const baselineSkillsNone = Boolean(effectiveProfile?.existing_skills_none);
-  const effectiveSkillsNoneTouched =
-    skillsNoneTouched || values.existing_skills_none !== baselineSkillsNone;
-  const fieldErrors = isErrorDismissed ? {} : (state.fieldErrors ?? {});
-  const storedSkills = effectiveProfile?.existing_skills ?? [];
   const showDraftRestored = hasDraft && !isSuccessVisible;
+
+  const alertResult = useMemo(
+    () =>
+      visibleAlertState?.error
+        ? {
+            ...visibleAlertState,
+            retryAfterSeconds: visibleAlertState.retryAfterSeconds ?? undefined,
+          }
+        : null,
+    [visibleAlertState],
+  );
+
+  const fullNameError = getFieldError('full_name');
+  const emailError = getFieldError('email');
+  const phoneError = getFieldError('phone');
+  const currentRoleError = getFieldError('current_role');
+  const educationError = getFieldError('education');
+  const experienceLevelError = getFieldError('experience_level');
+  const resolvedTimezone = sanitizeIanaTimezone(values.timezone) ?? 'Asia/Dhaka';
+  const hasRequiredContact =
+    emailVerified ||
+    phoneVerified ||
+    displayedEmail.trim().length > 0 ||
+    displayedPhone.trim().length > 0;
+  const showContactHelper = !hasRequiredContact;
+  const isDirty =
+    !isStandalone ||
+    hasPendingMetadataRetry ||
+    values.full_name.trim() !== savedBaseline.full_name.trim() ||
+    (!emailVerified && values.email.trim() !== savedBaseline.email.trim()) ||
+    (!phoneVerified && values.phone.trim() !== savedBaseline.phone.trim()) ||
+    values.education.trim() !== savedBaseline.education.trim() ||
+    values.current_role.trim() !== savedBaseline.current_role.trim() ||
+    values.experience_level !== savedBaseline.experience_level;
+
+  const canSubmit =
+    values.full_name.trim().length > 0 &&
+    values.current_role.trim().length > 0 &&
+    values.experience_level.trim().length > 0 &&
+    hasRequiredContact &&
+    isDirty;
+
+  const verifiedBadge = useMemo(
+    () => (
+      <span className="inline-flex items-center gap-1 rounded-full border border-feedback-success-border bg-feedback-success-background px-2 py-0.5 text-caption font-medium text-feedback-success-text">
+        <CheckCircleIcon className="h-3 w-3 shrink-0 text-feedback-success-icon" />
+        <span>{t('onboarding.profile.verifiedBadge')}</span>
+      </span>
+    ),
+    [t],
+  );
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Step 1 of 5 Progress Indicator (C09 Component 04) */}
-      <div
-        role="progressbar"
-        aria-valuenow={1}
-        aria-valuemin={1}
-        aria-valuemax={5}
-        aria-label="Onboarding progress: Step 1 of 5"
-        className="flex flex-col gap-2"
-      >
-        <div className="flex items-center justify-between text-xs font-medium text-foreground/70">
-          <span>ধাপ ১ / ৫ (Step 1 of 5): প্রোফাইল সেটআপ (Profile Setup)</span>
-          <span>20%</span>
+      {isStandalone ? null : embedded ? (
+        <div className="flex flex-col gap-1">
+          <h1 dir="auto" className="text-heading-xl text-text-primary">
+            {t('onboarding.profile.heading')}
+          </h1>
+          <p dir="auto" className="text-body-sm text-text-secondary">
+            {t('onboarding.profile.descriptionPrefix')}{' '}
+            <span aria-hidden="true" className="font-medium text-text-danger">
+              *
+            </span>
+            <span className="sr-only">{t('onboarding.profile.asteriskSr')}</span>{' '}
+            {t('onboarding.profile.descriptionSuffix')}
+          </p>
         </div>
-        <div className="h-2 w-full overflow-hidden rounded-full bg-foreground/10">
-          <div className="h-full w-1/5 rounded-full bg-foreground transition-all" />
-        </div>
-        <ol className="hidden gap-2 text-xs text-foreground/60 sm:grid sm:grid-cols-5">
-          {ONBOARDING_STEPS.map((label, idx) => (
-            <li
-              key={label}
-              className={
-                idx === 0
-                  ? 'font-semibold text-foreground'
-                  : 'text-foreground/50'
-              }
-            >
-              {label}
-            </li>
-          ))}
-        </ol>
-      </div>
+      ) : (
+        /* Step 1 of 5 Modern Multi-Step Header */
+        <OnboardingStepHeader currentStep={1} />
+      )}
 
       {/* Initial Profile Load Warning Banner (preserves form usability on failed GET /profile) */}
       {loadError && (
-        <div
+        <Alert
+          variant="warning"
           role="alert"
-          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-200"
+          title={t('onboarding.profile.loadErrorTitle')}
         >
-          <p className="font-medium">প্রোফাইল লোড করা যায়নি (Profile load warning)</p>
-          <p className="mt-1">{loadError}</p>
-        </div>
+          {loadError}
+        </Alert>
       )}
 
       {showDraftRestored && (
         <p
           role="status"
           aria-live="polite"
-          className="text-xs text-foreground/70"
+          className="text-caption text-text-muted"
         >
-          ড্রাফট সংরক্ষিত (Saved locally — unsaved changes restored).
+          {t('onboarding.profile.draftRestored')}
         </p>
       )}
 
-      {state.error && !isErrorDismissed && (
+      {alertResult && (
         <div
           ref={errorAlertRef}
-          role="alert"
           tabIndex={-1}
-          className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-300 focus:outline-none"
+          className="outline-none focus:outline-none focus-visible:outline-none"
         >
-          <p>{state.error}</p>
-          {state.retryAfterSeconds !== null &&
-            state.retryAfterSeconds !== undefined && (
-              <p className="mt-1 text-xs">
-                অনুগ্রহ করে {state.retryAfterSeconds} সেকেন্ড পর আবার চেষ্টা করুন (Retry after{' '}
-                {state.retryAfterSeconds}s).
-              </p>
-            )}
+          <AuthAlert result={alertResult} />
         </div>
       )}
 
-      {isSuccessVisible && state.message && (
-        <div
+      {isSuccessVisible && (
+        <Toast
+          variant="success"
+          position="top-center"
           role="status"
-          aria-live="polite"
-          className="rounded-lg border border-green-600/40 bg-green-600/10 p-3 text-sm text-green-800 dark:text-green-200"
+          ariaLive="polite"
+          autoDismissMs={4000}
+          onDismiss={handleDismissSuccessToast}
         >
-          <p className="font-medium">{state.message}</p>
-          <p className="mt-1 text-xs">
-            আপনি এখন ড্যাশবোর্ডে যেতে পারেন। পরবর্তী ধাপগুলো (Skills, Preferences, Career Goal) M05-এ যুক্ত হবে।
-          </p>
-        </div>
+          {isStandalone
+            ? t('onboarding.profile.profileUpdatedToast')
+            : t('onboarding.profile.profileSavedToast')}
+        </Toast>
       )}
 
-      <form action={formAction} noValidate className="flex flex-col gap-5">
-        {/* Current Role / Profession (Required, <= 120 chars) */}
-        <div className="flex flex-col gap-1.5">
-          <label
-            htmlFor="current_role"
-            className="text-sm font-medium text-foreground"
-          >
-            বর্তমান পেশা বা ভূমিকা (Current Role / Profession) <span aria-hidden="true">*</span>
-          </label>
-          <input
-            id="current_role"
-            name="current_role"
-            type="text"
-            required
-            maxLength={120}
-            disabled={isPending}
-            value={values.current_role}
-            onChange={(e) => updateField('current_role', e.target.value)}
-            aria-invalid={Boolean(fieldErrors.current_role)}
-            aria-describedby={
-              fieldErrors.current_role ? 'current_role-error' : 'current_role-hint'
-            }
-            placeholder="যেমন: Student, Frontend Developer, QA Engineer"
-            className="h-11 w-full rounded-lg border border-foreground/20 bg-background px-3 text-base text-foreground placeholder:text-foreground/40 focus:border-foreground focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50"
-          />
-          <p id="current_role-hint" className="text-xs text-foreground/60">
-            সর্বোচ্চ ১২০ অক্ষর (Maximum 120 characters).
-          </p>
-          {fieldErrors.current_role && (
-            <p id="current_role-error" role="alert" className="text-xs text-red-600">
-              {fieldErrors.current_role}
+      <form
+        action={formAction}
+        noValidate
+        onFocusCapture={onFormActivity}
+        onChangeCapture={onFormActivity}
+        onSubmit={handleSubmit}
+        className="flex flex-col gap-5"
+      >
+        {/* Full Name (Required, 2-100 chars) */}
+        <MemoizedInput
+          id="full_name"
+          name="full_name"
+          variant="text"
+          label={t('onboarding.profile.fullNameLabel')}
+          required
+          maxLength={FULL_NAME_MAX}
+          autoComplete="name"
+          readOnly={isPending}
+          value={values.full_name}
+          error={fullNameError}
+          placeholder={t('onboarding.profile.fullNamePlaceholder')}
+          onChange={handleFullNameChange}
+          onBlur={handleFullNameBlur}
+        />
+
+        {/* Email & Phone Contacts (Prefilled Verified Contact = readOnly) */}
+        <div className="flex flex-col gap-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <MemoizedInput
+              id="email"
+              name="email"
+              variant="email"
+              label={t('onboarding.profile.emailLabel')}
+              readOnly={emailVerified || isPending}
+              labelBadge={emailVerified ? verifiedBadge : undefined}
+              value={displayedEmail}
+              error={emailError}
+              placeholder={t('onboarding.profile.emailPlaceholder')}
+              onChange={handleEmailChange}
+              onBlur={handleEmailBlur}
+            />
+
+            <MemoizedInput
+              id="phone"
+              name="phone"
+              variant="phone_bd"
+              label={t('onboarding.profile.phoneLabel')}
+              readOnly={phoneVerified || isPending}
+              labelBadge={phoneVerified ? verifiedBadge : undefined}
+              value={displayedPhone}
+              error={phoneError}
+              placeholder={t('onboarding.profile.phonePlaceholder')}
+              onChange={handlePhoneChange}
+            />
+          </div>
+          {showContactHelper && (
+            <p className="text-caption text-text-secondary">
+              {t('onboarding.profile.contactHelper')}
             </p>
           )}
         </div>
 
         {/* Education (Optional, <= 200 chars) */}
-        <div className="flex flex-col gap-1.5">
+        <div>
           <input
             type="hidden"
             name="education_touched"
             value={educationTouched ? 'true' : 'false'}
           />
-          <label
-            htmlFor="education"
-            className="text-sm font-medium text-foreground"
-          >
-            শিক্ষাগত যোগ্যতা — ঐচ্ছিক (Education — Optional)
-          </label>
           <input
+            type="hidden"
+            id="timezone"
+            name="timezone"
+            value={resolvedTimezone}
+          />
+          <MemoizedInput
             id="education"
             name="education"
-            type="text"
-            maxLength={200}
-            disabled={isPending}
+            variant="text"
+            label={t('onboarding.profile.educationLabel')}
+            maxLength={EDUCATION_MAX}
+            readOnly={isPending}
             value={values.education}
-            onChange={(e) => updateField('education', e.target.value)}
-            aria-invalid={Boolean(fieldErrors.education)}
-            aria-describedby={
-              fieldErrors.education ? 'education-error' : 'education-hint'
-            }
-            placeholder="যেমন: BSc in CSE, Diploma in Engineering (ঐচ্ছিক / Optional)"
-            className="h-11 w-full rounded-lg border border-foreground/20 bg-background px-3 text-base text-foreground placeholder:text-foreground/40 focus:border-foreground focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50"
+            error={educationError}
+            placeholder={t('onboarding.profile.educationPlaceholder')}
+            onChange={handleEducationChange}
           />
-          <p id="education-hint" className="text-xs text-foreground/60">
-            এই তথ্যটি ঐচ্ছিক — ফাঁকা রাখা যাবে (Optional field — not required for profile completion).
-          </p>
-          {fieldErrors.education && (
-            <p id="education-error" role="alert" className="text-xs text-red-600">
-              {fieldErrors.education}
-            </p>
-          )}
         </div>
 
-        {/* Experience Level (Required, beginner | junior | mid | senior — no forced junior fallback) */}
-        <div className="flex flex-col gap-1.5">
-          <label
-            htmlFor="experience_level"
-            className="text-sm font-medium text-foreground"
-          >
-            অভিজ্ঞতার স্তর (Experience Level) <span aria-hidden="true">*</span>
-          </label>
-          <select
-            id="experience_level"
-            name="experience_level"
+        {/* Core Profile Responsive Grid */}
+        <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-2">
+          {/* Grid Cell 1 (Left): Current Role / Profession (Required, 2-120 chars) */}
+          <MemoizedInput
+            id="current_role"
+            name="current_role"
+            variant="text"
+            label={t('onboarding.profile.currentRoleLabel')}
             required
-            disabled={isPending}
+            maxLength={CURRENT_ROLE_MAX}
+            readOnly={isPending}
+            value={values.current_role}
+            error={currentRoleError}
+            placeholder={t('onboarding.profile.currentRolePlaceholder')}
+            onChange={handleCurrentRoleChange}
+          />
+
+          {/* Grid Cell 2 (Right): Experience Level (Required, beginner | junior | mid | senior) */}
+          <ExperienceLevelField
+            selectRef={experienceSelectRef}
             value={values.experience_level}
-            onChange={(e) => updateField('experience_level', e.target.value)}
-            aria-invalid={Boolean(fieldErrors.experience_level)}
-            aria-describedby={
-              fieldErrors.experience_level
-                ? 'experience_level-error'
-                : 'experience_level-hint'
-            }
-            className="h-11 w-full rounded-lg border border-foreground/20 bg-background px-3 text-base text-foreground focus:border-foreground focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50"
-          >
-            <option value="">
-              অভিজ্ঞতার স্তর নির্বাচন করুন (Select experience level)
-            </option>
-            <option value="beginner">
-              Beginner — সম্পূর্ণ নতুন / শিক্ষার্থী (Complete Beginner)
-            </option>
-            <option value="junior">
-              Junior — প্রাথমিক পেশাদার অভিজ্ঞতা (Junior)
-            </option>
-            <option value="mid">
-              Mid-Level — মধ্যম পর্যায়ের অভিজ্ঞতা (Mid-Level)
-            </option>
-            <option value="senior">
-              Senior — অভিজ্ঞ পেশাদার (Senior)
-            </option>
-          </select>
-          <p id="experience_level-hint" className="text-xs text-foreground/60">
-            নতুনদের জন্য Beginner নির্বাচন করুন (Choose Beginner if starting from zero).
-          </p>
-          {fieldErrors.experience_level && (
-            <p
-              id="experience_level-error"
-              role="alert"
-              className="text-xs text-red-600"
-            >
-              {fieldErrors.experience_level}
-            </p>
-          )}
-        </div>
-
-        {/* Explicit Beginner "None" Skills Toggle (C01 §14 / C05 EP-P02 / C09 Component 08) */}
-        <div className="flex flex-col gap-2 rounded-lg border border-foreground/15 bg-foreground/[0.02] p-4">
-          <input
-            type="hidden"
-            name="existing_skills_none"
-            value={values.existing_skills_none ? 'true' : 'false'}
+            error={experienceLevelError}
+            isPending={isPending}
+            onChange={handleExperienceLevelChange}
           />
-          <input
-            type="hidden"
-            name="existing_skills_none_touched"
-            value={effectiveSkillsNoneTouched ? 'true' : 'false'}
-          />
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex flex-col gap-1">
-              <span
-                id="existing_skills_none_label"
-                className="text-sm font-medium text-foreground"
-              >
-                আমার এখনো কোনো টেক স্কিল নেই (None — Complete Beginner)
-              </span>
-              <span
-                id="existing_skills_none_hint"
-                className="text-xs text-foreground/60"
-              >
-                নতুনদের জন্য বৈধ — কোনো কৃত্রিম স্কিল তৈরি করা হবে না (Valid for beginners; creates no fabricated skills).
-              </span>
-            </div>
-            <button
-              type="button"
-              id="existing_skills_none_toggle"
-              role="switch"
-              aria-checked={values.existing_skills_none}
-              aria-labelledby="existing_skills_none_label"
-              aria-describedby="existing_skills_none_hint"
-              disabled={isPending}
-              onClick={handleToggleSkillsNone}
-              className={`relative inline-flex h-11 min-w-[76px] items-center justify-center rounded-full border px-3 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50 ${
-                values.existing_skills_none
-                  ? 'border-foreground bg-foreground text-background'
-                  : 'border-foreground/30 bg-background text-foreground'
-              }`}
-            >
-              {values.existing_skills_none ? 'None: ON' : 'None: OFF'}
-            </button>
-          </div>
-
-          {storedSkills.length > 0 && !values.existing_skills_none && (
-            <div className="mt-1 text-xs text-foreground/70">
-              <span>সংরক্ষিত স্কিল (Stored skills preserved): </span>
-              <span className="font-medium">
-                {storedSkills.map((s) => s.name).join(', ')}
-              </span>
-            </div>
-          )}
-
-          {(fieldErrors.existing_skills || fieldErrors.existing_skills_none) && (
-            <p role="alert" className="text-xs text-red-600">
-              {fieldErrors.existing_skills || fieldErrors.existing_skills_none}
-            </p>
-          )}
         </div>
 
-        {/* IANA Timezone & Preferred Daily Hours (EP-P04) */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="timezone"
-              className="text-sm font-medium text-foreground"
-            >
-              টাইমজোন (IANA Timezone)
-            </label>
-            <input
-              id="timezone"
-              name="timezone"
-              type="text"
-              disabled={isPending}
-              value={values.timezone}
-              onChange={(e) => updateField('timezone', e.target.value)}
-              aria-invalid={Boolean(fieldErrors.timezone)}
-              aria-describedby={
-                fieldErrors.timezone ? 'timezone-error' : 'timezone-hint'
-              }
-              placeholder="Asia/Dhaka"
-              className="h-11 w-full rounded-lg border border-foreground/20 bg-background px-3 text-base text-foreground placeholder:text-foreground/40 focus:border-foreground focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50"
-            />
-            <p id="timezone-hint" className="text-xs text-foreground/60">
-              উদাহরণ: Asia/Dhaka, UTC
-            </p>
-            {fieldErrors.timezone && (
-              <p id="timezone-error" role="alert" className="text-xs text-red-600">
-                {fieldErrors.timezone}
-              </p>
-            )}
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="preferred_daily_hours"
-              className="text-sm font-medium text-foreground"
-            >
-              দৈনিক শেখার সময় — ঘণ্টা (Preferred Daily Hours)
-            </label>
-            <input
-              id="preferred_daily_hours"
-              name="preferred_daily_hours"
-              type="number"
-              min="0.5"
-              max="12"
-              step="0.5"
-              disabled={isPending}
-              value={values.preferred_daily_hours}
-              onChange={(e) =>
-                updateField('preferred_daily_hours', e.target.value)
-              }
-              aria-invalid={Boolean(fieldErrors.preferred_daily_hours)}
-              aria-describedby={
-                fieldErrors.preferred_daily_hours
-                  ? 'preferred_daily_hours-error'
-                  : 'preferred_daily_hours-hint'
-              }
-              placeholder="2"
-              className="h-11 w-full rounded-lg border border-foreground/20 bg-background px-3 text-base text-foreground placeholder:text-foreground/40 focus:border-foreground focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50"
-            />
-            <p id="preferred_daily_hours-hint" className="text-xs text-foreground/60">
-              ০.৫ থেকে ১২ ঘণ্টা, ০.৫ ধাপে (0.5 to 12 hours in 0.5 steps).
-            </p>
-            {fieldErrors.preferred_daily_hours && (
-              <p
-                id="preferred_daily_hours-error"
-                role="alert"
-                className="text-xs text-red-600"
-              >
-                {fieldErrors.preferred_daily_hours}
-              </p>
-            )}
-          </div>
-        </div>
-
-        {/* Action Buttons: Save Profile, Disabled M05 Next Step, and Working Skip to Dashboard */}
-        <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <button
-            type="submit"
-            disabled={isPending}
-            className="h-11 rounded-lg bg-foreground px-6 text-sm font-medium text-background transition-colors hover:bg-foreground/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-50"
-          >
-            {isPending
-              ? 'সংরক্ষণ হচ্ছে... (Saving...)'
-              : 'প্রোফাইল সংরক্ষণ করুন (Save Profile)'}
-          </button>
-
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <button
-              type="button"
-              disabled
-              aria-disabled="true"
-              aria-describedby="m05-step-note"
-              className="h-11 cursor-not-allowed rounded-lg border border-foreground/15 px-4 text-sm font-medium text-foreground/40"
-            >
-              পরবর্তী: স্কিলস (Next: Skills — M05)
-            </button>
-
-            <Link
-              href="/dashboard"
-              className="inline-flex h-11 items-center justify-center rounded-lg border border-foreground/20 px-4 text-sm font-medium text-foreground transition-colors hover:bg-foreground/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
-            >
-              ড্যাশবোর্ডে যান (Skip to Dashboard)
-            </Link>
-          </div>
-        </div>
-
-        <p id="m05-step-note" className="text-xs text-foreground/60">
-          দ্রষ্টব্য: প্রোফাইল সম্পূর্ণ না হলেও আপনি যেকোনো সময় ড্যাশবোর্ড ব্যবহার করতে পারবেন (Profile completion is only required before roadmap generation; Steps 2–5 are scheduled for Milestone M05).
-        </p>
+        {/* Footer Actions Bar */}
+        <ProfileFormFooter
+          isPending={isPending}
+          canSubmit={canSubmit}
+          embedded={embedded}
+          standalone={isStandalone}
+          onBack={onBack}
+        />
       </form>
     </div>
   );

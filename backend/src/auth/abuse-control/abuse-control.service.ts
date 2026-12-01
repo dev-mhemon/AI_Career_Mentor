@@ -1,4 +1,4 @@
-import { HttpException, Inject, Injectable } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import type { OnModuleDestroy } from '@nestjs/common';
 import { createHmac, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -10,20 +10,65 @@ import {
   issueScript,
   challengeScript,
   loginScript,
+  ipQuotaScript,
   policyGuard,
+  captureContactKeysScript,
+  clearCapturedKeysScript,
 } from './scripts.js';
 
 export const AUTH_ABUSE_CONFIGURATION = Symbol('AUTH_ABUSE_CONFIGURATION');
 type ScriptResult = [number, number, string?];
+type AuthRedisClient = ReturnType<
+  typeof createClient<
+    Record<string, never>,
+    Record<string, never>,
+    Record<string, never>,
+    2
+  >
+>;
+const SAFE_REDIS_ERROR_PREFIXES = new Set([
+  'ERR',
+  'CROSSSLOT',
+  'NOAUTH',
+  'WRONGPASS',
+  'NOPERM',
+  'WRONGTYPE',
+  'NOSCRIPT',
+  'READONLY',
+  'CLUSTERDOWN',
+  'LOADING',
+  'BUSY',
+  'OOM',
+  'MOVED',
+  'ASK',
+  'TRYAGAIN',
+  'EXECABORT',
+  'UNBLOCKED',
+  'MISCONF',
+  'MASTERDOWN',
+  'MAXCLIENTS',
+]);
 export interface Contact {
   channel: 'email' | 'phone';
   /** Validated, lower-cased email or normalized +880 phone, supplied by the caller. */
   identifier: string;
 }
 
+export interface ContactAbuseSnapshotEntry {
+  key: string;
+  kind: 'string' | 'hash';
+  value: string;
+  pexpiretime: number;
+}
+
+export interface ContactAbuseSnapshot {
+  entries: ContactAbuseSnapshotEntry[];
+}
+
 @Injectable()
 export class AuthAbuseControl implements OnModuleDestroy {
-  private client?: ReturnType<typeof createClient>;
+  private readonly logger = new Logger(AuthAbuseControl.name);
+  private client?: AuthRedisClient;
   private connecting?: Promise<unknown>;
   private stopped = false;
 
@@ -84,13 +129,78 @@ export class AuthAbuseControl implements OnModuleDestroy {
     return this.digest('ip', canonical);
   }
 
-  private async getConnectedClient(): Promise<ReturnType<typeof createClient>> {
+  private extractSafeRedisErrorCode(error: unknown): string {
+    const inspectCode = (candidate: unknown): string | undefined => {
+      if (!candidate || typeof candidate !== 'object') return undefined;
+      const rawCode = (candidate as { code?: unknown }).code;
+      if (
+        typeof rawCode === 'string' &&
+        /^(?:E[A-Z0-9_]{2,31}|ERR_[A-Z0-9_]{2,40})$/.test(rawCode)
+      ) {
+        return rawCode;
+      }
+      return undefined;
+    };
+
+    const directCode = inspectCode(error);
+    if (directCode) return directCode;
+
+    if (error && typeof error === 'object') {
+      const causeCode = inspectCode((error as { cause?: unknown }).cause);
+      if (causeCode) return causeCode;
+
+      const subErrors = (error as { errors?: unknown }).errors;
+      if (Array.isArray(subErrors)) {
+        for (const sub of subErrors) {
+          const subCode = inspectCode(sub);
+          if (subCode) return subCode;
+        }
+      }
+    }
+
+    if (error instanceof Error && typeof error.message === 'string') {
+      if (error.message === 'Auth Redis deadline exceeded') {
+        return 'DEADLINE_EXCEEDED';
+      }
+      const prefix = /^([A-Z]{2,24})(?:\s|:|$)/.exec(error.message.trim())?.[1];
+      if (prefix && SAFE_REDIS_ERROR_PREFIXES.has(prefix)) {
+        return prefix;
+      }
+    }
+
+    return 'UNKNOWN';
+  }
+
+  private logRedisFailure(
+    operation: 'connect' | 'evaluate',
+    error: unknown,
+  ): void {
+    const rawName =
+      error instanceof Error
+        ? error.name
+        : error && typeof error === 'object' && 'name' in error
+          ? (error as { name?: unknown }).name
+          : undefined;
+    const errorName =
+      typeof rawName === 'string' &&
+      /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(rawName)
+        ? rawName
+        : 'UnknownError';
+    const code = this.extractSafeRedisErrorCode(error);
+    this.logger.warn(
+      `Auth Redis ${operation} failed (errorName=${errorName}, code=${code})`,
+    );
+  }
+
+  private async getConnectedClient(): Promise<AuthRedisClient> {
     if (!this.configuration || this.stopped) this.unavailable();
     const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
     try {
       if (!this.client) {
         this.client = createClient({
           url: this.configuration.url,
+          RESP: 2,
+          maintNotifications: 'disabled',
           disableOfflineQueue: true,
           socket: { connectTimeout: timeout, reconnectStrategy: false },
         });
@@ -105,7 +215,8 @@ export class AuthAbuseControl implements OnModuleDestroy {
         await this.withDeadline(this.connecting, timeout);
       }
       return client;
-    } catch {
+    } catch (error) {
+      this.logRedisFailure('connect', error);
       if (this.client?.isOpen) this.client.destroy();
       this.client = undefined;
       this.unavailable();
@@ -144,6 +255,7 @@ export class AuthAbuseControl implements OnModuleDestroy {
       )) as ScriptResult;
     } catch (error) {
       if (error instanceof HttpException) throw error;
+      this.logRedisFailure('evaluate', error);
       // An ambiguous command is never replayed here. It may already have changed state.
       if (this.client?.isOpen) this.client.destroy();
       this.client = undefined;
@@ -234,37 +346,131 @@ export class AuthAbuseControl implements OnModuleDestroy {
           retry,
         );
       case 9:
-        return fail(401, 'INVALID_CREDENTIALS', 'Invalid credentials');
+        return fail(
+          401,
+          'INVALID_CREDENTIALS',
+          'Invalid credentials. Please try again.',
+        );
+      case 10:
+        return fail(
+          429,
+          'RATE_LIMITED',
+          'Too many login attempts. Please wait and try again.',
+          [],
+          true,
+          retry,
+        );
       default:
         return this.unavailable();
     }
+  }
+
+  /** Enforce an atomic per-IP request budget before running database account lookups. */
+  async enforceIpQuota(
+    scope: 'forgot-password' | 'login' | 'register',
+    ip: string,
+  ): Promise<void> {
+    if (!this.configuration) this.unavailable();
+    const address = this.ipKey(ip);
+    const p = this.configuration.policy;
+    const isForgotPassword = scope === 'forgot-password';
+    const isRegister = scope === 'register';
+    const keys = isForgotPassword
+      ? [`auth:v1:ip:forgot-password:${address}`, `auth:v1:send:ip:${address}`]
+      : isRegister
+        ? [`auth:v1:ip:register:${address}`]
+        : [`auth:v1:ip:login:${address}`];
+    const limit =
+      isForgotPassword || isRegister
+        ? p.AUTH_SEND_IP_LIMIT
+        : p.AUTH_SEND_IP_LIMIT * 2;
+    const windowMs =
+      isForgotPassword || isRegister
+        ? p.AUTH_SEND_WINDOW_SECONDS * 1000
+        : p.AUTH_LOGIN_WINDOW_SECONDS * 1000;
+    const rejectionCode = isForgotPassword || isRegister ? 2 : 10;
+    this.check(
+      await this.evaluate(ipQuotaScript, keys, [
+        limit,
+        windowMs,
+        rejectionCode,
+        keys.length,
+      ]),
+    );
+  }
+
+  private sendKeyScope(purpose?: string): string {
+    if (!purpose) return '';
+    const normalized = purpose.trim();
+    if (!/^[a-z0-9_-]+$/i.test(normalized)) {
+      throw new Error('Invalid abuse-control send purpose');
+    }
+    return `${normalized}:`;
   }
 
   /** Reserve before provider delivery, including unknown contacts. Delivery failure does not refund quota. */
   async reserveSend(
     contact: Contact,
     ip: string,
+    options?: { ipOnly?: boolean; purpose?: string },
   ): Promise<{ retryAfterSeconds: number }> {
     const id = this.contactKey(contact);
+    const scope = this.sendKeyScope(options?.purpose);
     const address = this.ipKey(ip);
     if (!this.configuration) this.unavailable();
     const p = this.configuration.policy;
+    const args: (string | number)[] = [
+      p.AUTH_RESEND_COOLDOWN_SECONDS * 1000,
+      p.AUTH_SEND_CONTACT_LIMIT,
+      p.AUTH_SEND_IP_LIMIT,
+      p.AUTH_SEND_WINDOW_SECONDS * 1000,
+    ];
+    if (options?.ipOnly) {
+      args.push(1);
+    }
     const result = await this.evaluate(
       sendScript,
       [
-        `auth:v1:send:cooldown:${id}`,
-        `auth:v1:send:contact:${id}`,
+        `auth:v1:send:cooldown:${scope}${id}`,
+        `auth:v1:send:contact:${scope}${id}`,
         `auth:v1:send:ip:${address}`,
       ],
-      [
-        p.AUTH_RESEND_COOLDOWN_SECONDS * 1000,
-        p.AUTH_SEND_CONTACT_LIMIT,
-        p.AUTH_SEND_IP_LIMIT,
-        p.AUTH_SEND_WINDOW_SECONDS * 1000,
-      ],
+      args,
     );
     this.check(result);
     return { retryAfterSeconds: Math.ceil(result[1] / 1000) };
+  }
+
+  /** Best-effort cleanup of per-contact send cooldown when a verification or reset flow completes. */
+  async clearSendCooldown(contact: Contact, purpose?: string): Promise<void> {
+    if (!this.configuration || this.stopped) return;
+    let key: string;
+    try {
+      const trimmed =
+        typeof contact.identifier === 'string' ? contact.identifier.trim() : '';
+      if (!trimmed) return;
+      const canonical: Contact =
+        contact.channel === 'email'
+          ? { channel: 'email', identifier: trimmed.toLowerCase() }
+          : {
+              channel: 'phone',
+              identifier: trimmed.startsWith('+') ? trimmed : `+${trimmed}`,
+            };
+      key = `auth:v1:send:cooldown:${this.sendKeyScope(purpose)}${this.contactKey(canonical)}`;
+    } catch {
+      return;
+    }
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    try {
+      const client = await this.getConnectedClient();
+      await this.withDeadline(
+        client.withCommandOptions({ timeout }).del(key),
+        timeout,
+      );
+    } catch {
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+    }
   }
 
   /** Store only an opaque generation and attempt state, never the OTP or its digest. */
@@ -366,6 +572,326 @@ export class AuthAbuseControl implements OnModuleDestroy {
       this.client = undefined;
       this.unavailable();
     }
+  }
+
+  /**
+   * Acquires a short-lived Redis per-user mutation fence so external GoTrue writes
+   * (such as password reset) coordinate with concurrent contact/account updates
+   * without holding PostgreSQL row locks across outbound HTTP calls.
+   *
+   * Fails closed with retryable `503 SERVICE_UNAVAILABLE` if Redis is unavailable
+   * or errors during acquisition, returns `409 CONCURRENT_ACCOUNT_UPDATE` on confirmed
+   * contention, and returns an ownership token ONLY after confirmed `SET NX` success.
+   */
+  async acquireUserMutationFence(
+    userId: string,
+    ttlMs = 15_000,
+  ): Promise<string> {
+    if (!this.configuration || this.stopped) this.unavailable();
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    const key = `auth:v1:user-mutation-lock:${userId}`;
+    const token = randomUUID();
+    const safeTtl = Math.max(1000, Math.trunc(ttlMs));
+    try {
+      const client = await this.getConnectedClient();
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const acquired = await this.withDeadline(
+          client.withCommandOptions({ timeout }).set(key, token, {
+            NX: true,
+            PX: safeTtl,
+          }),
+          timeout,
+        );
+        if (acquired === 'OK') {
+          return token;
+        }
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        }
+      }
+      fail(
+        409,
+        'CONCURRENT_ACCOUNT_UPDATE',
+        'Another account security update is already in progress. Please try again shortly.',
+        [],
+        true,
+        2,
+      );
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+      this.unavailable();
+    }
+  }
+
+  /**
+   * Extends the per-user mutation fence TTL atomically only if `token` still owns it.
+   * Returns `true` when ownership is confirmed and extended, `false` if ownership was lost.
+   */
+  async renewUserMutationFence(
+    userId: string,
+    token: string,
+    ttlMs = 15_000,
+  ): Promise<boolean> {
+    if (!token || !this.configuration || this.stopped) this.unavailable();
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    const key = `auth:v1:user-mutation-lock:${userId}`;
+    const safeTtl = Math.max(1000, Math.trunc(ttlMs));
+    const renewScript =
+      "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], tonumber(ARGV[2])) else return 0 end";
+    try {
+      const client = await this.getConnectedClient();
+      const renewed = await this.withDeadline(
+        client.withCommandOptions({ timeout }).eval(renewScript, {
+          keys: [key],
+          arguments: [token, String(safeTtl)],
+        }),
+        timeout,
+      );
+      return Number(renewed) === 1;
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+      this.unavailable();
+    }
+  }
+
+  /**
+   * Verifies that `token` still owns the per-user mutation fence (and refreshes its lease)
+   * right before a protected provider or DB write, failing closed on ownership loss or Redis error.
+   */
+  async assertUserMutationFenceOwned(
+    userId: string,
+    token: string,
+    ttlMs = 15_000,
+  ): Promise<void> {
+    const stillOwned = await this.renewUserMutationFence(userId, token, ttlMs);
+    if (!stillOwned) {
+      fail(
+        409,
+        'CONCURRENT_ACCOUNT_UPDATE',
+        'Account security lock expired or was superseded. Please retry.',
+        [],
+        true,
+        2,
+      );
+    }
+  }
+
+  /** Releases a previously acquired per-user Redis mutation fence only if the token still matches. */
+  async releaseUserMutationFence(
+    userId: string,
+    token: string | null,
+  ): Promise<void> {
+    if (!token || !this.configuration || this.stopped) return;
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    const key = `auth:v1:user-mutation-lock:${userId}`;
+    const releaseScript =
+      "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+    try {
+      const client = await this.getConnectedClient();
+      await this.withDeadline(
+        client.withCommandOptions({ timeout }).eval(releaseScript, {
+          keys: [key],
+          arguments: [token],
+        }),
+        timeout,
+      );
+    } catch {
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+    }
+  }
+
+  /**
+   * Persists a non-secret, non-PII pre-provider password-reset operation record
+   * before calling GoTrue so uncertain provider outcomes can be reconciled safely.
+   */
+  async recordPasswordResetOperation(
+    userId: string,
+    record: {
+      operationId: string;
+      userId: string;
+      channel: 'email' | 'phone';
+      status:
+        'pending_provider_update' | 'provider_updated' | 'provider_uncertain';
+      fromAuthFallback: boolean;
+      needsChannelSync: boolean;
+      contactHash?: string;
+      startedAt: string;
+      updatedAt: string;
+    },
+    ttlSeconds = 86_400,
+  ): Promise<void> {
+    if (!this.configuration || this.stopped) return;
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    const key = `auth:v1:reset-op:${userId}`;
+    try {
+      const client = await this.getConnectedClient();
+      await this.withDeadline(
+        client
+          .withCommandOptions({ timeout })
+          .set(key, JSON.stringify(record), { EX: ttlSeconds }),
+        timeout,
+      );
+    } catch {
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+    }
+  }
+
+  /** Reads any recorded non-secret password-reset operation state for reconciliation. */
+  async getPasswordResetOperation(userId: string): Promise<{
+    operationId: string;
+    userId: string;
+    channel: 'email' | 'phone';
+    status:
+      'pending_provider_update' | 'provider_updated' | 'provider_uncertain';
+    fromAuthFallback: boolean;
+    needsChannelSync: boolean;
+    contactHash?: string;
+    startedAt: string;
+    updatedAt: string;
+  } | null> {
+    if (!this.configuration || this.stopped) return null;
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    const key = `auth:v1:reset-op:${userId}`;
+    try {
+      const client = await this.getConnectedClient();
+      const raw = await this.withDeadline(
+        client.withCommandOptions({ timeout }).get(key),
+        timeout,
+      );
+      if (typeof raw !== 'string' || !raw) return null;
+      return JSON.parse(raw);
+    } catch {
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+      return null;
+    }
+  }
+
+  /** Clears a resolved or confirmed-rejected password-reset operation record. */
+  async clearPasswordResetOperation(userId: string): Promise<void> {
+    if (!this.configuration || this.stopped) return;
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    const key = `auth:v1:reset-op:${userId}`;
+    try {
+      const client = await this.getConnectedClient();
+      await this.withDeadline(
+        client.withCommandOptions({ timeout }).del(key),
+        timeout,
+      );
+    } catch {
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+    }
+  }
+
+  /**
+   * Persists non-secret, non-PII unfinished password-reset cleanup or bootstrap metadata in Redis
+   * so incomplete local session revocation, provider session cleanup, fallback account bootstrap,
+   * or channel mapping sync can be reconciled without resubmitting an OTP.
+   */
+  async recordUnfinishedPasswordResetCleanup(
+    userId: string,
+    metadata: {
+      operationId?: string;
+      recoveryOpId?: string;
+      localSyncPending: boolean;
+      localSessionRevocationPending?: boolean;
+      accountSyncPending?: boolean;
+      fallbackBootstrapPending?: boolean;
+      channelMappingSyncPending?: boolean;
+      goTrueRevocationPending: boolean;
+      providerUpdateUncertain?: boolean;
+      channel: 'email' | 'phone';
+      contactHash?: string;
+      needsAuthConfirm?: boolean;
+      needsAuthContactSync?: boolean;
+      recordedAt: string;
+    },
+    ttlSeconds = 86_400,
+  ): Promise<void> {
+    if (!this.configuration || this.stopped) return;
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    const key = `auth:v1:reset-cleanup:${userId}`;
+    try {
+      const client = await this.getConnectedClient();
+      await this.withDeadline(
+        client
+          .withCommandOptions({ timeout })
+          .set(key, JSON.stringify(metadata), { EX: ttlSeconds }),
+        timeout,
+      );
+    } catch {
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+    }
+  }
+
+  /** Reads unfinished password-reset cleanup metadata for login-time or background reconciliation. */
+  async getPendingResetCleanup(userId: string): Promise<{
+    operationId?: string;
+    recoveryOpId?: string;
+    localSyncPending: boolean;
+    localSessionRevocationPending?: boolean;
+    accountSyncPending?: boolean;
+    fallbackBootstrapPending?: boolean;
+    channelMappingSyncPending?: boolean;
+    goTrueRevocationPending: boolean;
+    providerUpdateUncertain?: boolean;
+    channel: 'email' | 'phone';
+    contactHash?: string;
+    needsAuthConfirm?: boolean;
+    needsAuthContactSync?: boolean;
+    recordedAt: string;
+  } | null> {
+    if (!this.configuration || this.stopped) return null;
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    const key = `auth:v1:reset-cleanup:${userId}`;
+    try {
+      const client = await this.getConnectedClient();
+      const raw = await this.withDeadline(
+        client.withCommandOptions({ timeout }).get(key),
+        timeout,
+      );
+      if (typeof raw !== 'string' || !raw) return null;
+      return JSON.parse(raw);
+    } catch {
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+      return null;
+    }
+  }
+
+  /** Clears finished password-reset cleanup metadata once all pending actions succeed. */
+  async clearPendingResetCleanup(userId: string): Promise<void> {
+    if (!this.configuration || this.stopped) return;
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    const key = `auth:v1:reset-cleanup:${userId}`;
+    try {
+      const client = await this.getConnectedClient();
+      await this.withDeadline(
+        client.withCommandOptions({ timeout }).del(key),
+        timeout,
+      );
+    } catch {
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+    }
+  }
+
+  /** Backwards-compatible alias for `getPendingResetCleanup`. */
+  async getUnfinishedPasswordResetCleanup(userId: string) {
+    return this.getPendingResetCleanup(userId);
+  }
+
+  /** Backwards-compatible alias for `clearPendingResetCleanup`. */
+  async clearUnfinishedPasswordResetCleanup(userId: string): Promise<void> {
+    return this.clearPendingResetCleanup(userId);
   }
 
   /** The code exists only in memory; Redis reserves the current generation before provider verification. */
@@ -470,6 +996,191 @@ export class AuthAbuseControl implements OnModuleDestroy {
     );
     if (!result.success) this.unavailable();
     return result.value;
+  }
+
+  private buildContactClearKeys(
+    contacts: ReadonlyArray<Contact>,
+    includeSendLimits = true,
+  ): string[] {
+    const keys = new Set<string>();
+    for (const contact of contacts) {
+      let id: string;
+      try {
+        const trimmed =
+          typeof contact.identifier === 'string'
+            ? contact.identifier.trim()
+            : '';
+        if (!trimmed) continue;
+        const canonical: Contact =
+          contact.channel === 'email'
+            ? { channel: 'email', identifier: trimmed.toLowerCase() }
+            : {
+                channel: 'phone',
+                identifier: trimmed.startsWith('+') ? trimmed : `+${trimmed}`,
+              };
+        id = this.contactKey(canonical);
+      } catch {
+        continue;
+      }
+      if (includeSendLimits) {
+        keys.add(`auth:v1:send:cooldown:${id}`);
+        keys.add(`auth:v1:send:contact:${id}`);
+      }
+      keys.add(`auth:v1:challenge:${id}`);
+      keys.add(`auth:v1:challenge:verify_email:${id}`);
+      keys.add(`auth:v1:challenge:verify_phone:${id}`);
+      keys.add(`auth:v1:challenge:reset_password:${id}`);
+      if (includeSendLimits) {
+        keys.add(`auth:v1:send:cooldown:reset_password:${id}`);
+        keys.add(`auth:v1:send:contact:reset_password:${id}`);
+      }
+    }
+    return [...keys];
+  }
+
+  private buildUserOtpKeys(userIds: ReadonlyArray<string>): string[] {
+    const keys = new Set<string>();
+    for (const userId of userIds) {
+      const normalizedId = typeof userId === 'string' ? userId.trim() : '';
+      if (!normalizedId) continue;
+      keys.add(`auth:v1:otp:secret:${normalizedId}`);
+      keys.add(`auth:v1:otp:secret:verify_email:${normalizedId}`);
+      keys.add(`auth:v1:otp:secret:verify_phone:${normalizedId}`);
+      keys.add(`auth:v1:otp:secret:reset_password:${normalizedId}`);
+    }
+    return [...keys];
+  }
+
+  /**
+   * Captures current per-contact Redis abuse-control values/generations and absolute `PEXPIRETIME`
+   * timestamps before account deletion commits so post-commit cleanup never erases a concurrent signup.
+   */
+  async captureContactsState(
+    contacts: ReadonlyArray<Contact>,
+  ): Promise<ContactAbuseSnapshot | undefined> {
+    if (!this.configuration || this.stopped) return undefined;
+    const keys = this.buildContactClearKeys(contacts);
+    if (keys.length === 0) return { entries: [] };
+
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    try {
+      const client = await this.getConnectedClient();
+      const raw = (await this.withDeadline(
+        client.withCommandOptions({ timeout }).eval(captureContactKeysScript, {
+          keys,
+          arguments: [],
+        }),
+        timeout,
+      )) as unknown[];
+      if (!Array.isArray(raw)) return undefined;
+      const entries: ContactAbuseSnapshotEntry[] = [];
+      for (let i = 0; i < keys.length; i += 1) {
+        const kind = raw[i * 3];
+        const value = raw[i * 3 + 1];
+        const pexpiretime = Number(raw[i * 3 + 2]);
+        if (
+          (kind === 'string' || kind === 'hash') &&
+          typeof value === 'string' &&
+          Number.isFinite(pexpiretime) &&
+          pexpiretime >= 0
+        ) {
+          entries.push({ key: keys[i], kind, value, pexpiretime });
+        }
+      }
+      return { entries };
+    } catch {
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+      return undefined;
+    }
+  }
+
+  /**
+   * Atomically deletes only pre-commit contact keys whose Redis type, value/generation, and
+   * absolute `PEXPIRETIME` match `captureContactsState` (leaving any concurrent signup untouched),
+   * while unconditionally clearing UUID-scoped `userIds` OTP secrets.
+   */
+  async clearCapturedContactsState(
+    snapshot: ContactAbuseSnapshot | undefined,
+    userIds: ReadonlyArray<string> = [],
+  ): Promise<void> {
+    if (!this.configuration || this.stopped) return;
+    const condEntries = snapshot?.entries ?? [];
+    const condKeys = condEntries.map((e) => e.key);
+    const userOtpKeys = this.buildUserOtpKeys(userIds);
+    const allKeys = [...condKeys, ...userOtpKeys];
+    if (allKeys.length === 0) return;
+
+    const args = [String(condEntries.length)];
+    for (const entry of condEntries) {
+      args.push(entry.kind, entry.value, String(entry.pexpiretime));
+    }
+
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    try {
+      const client = await this.getConnectedClient();
+      await this.withDeadline(
+        client.withCommandOptions({ timeout }).eval(clearCapturedKeysScript, {
+          keys: allKeys,
+          arguments: args,
+        }),
+        timeout,
+      );
+    } catch {
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+    }
+  }
+
+  /**
+   * Best-effort cleanup of per-contact challenge and per-user OTP secret keys after
+   * orphaned-account purge, explicitly preserving send-cooldown and send-contact quota keys.
+   */
+  async clearChallengeState(
+    contacts: ReadonlyArray<Contact>,
+    userIds: ReadonlyArray<string> = [],
+  ): Promise<void> {
+    await this.clearContactsState(contacts, userIds, {
+      preserveSendLimits: true,
+    });
+  }
+
+  /**
+   * Best-effort cleanup of per-contact rate-limit, cooldown, challenge, and OTP secret keys
+   * after account deletion or orphaned-account purge. Pass `preserveSendLimits: true` during
+   * registration orphan self-healing so caller send cooldown/contact quotas stay enforced.
+   */
+  async clearContactsState(
+    contacts: ReadonlyArray<Contact>,
+    userIds: ReadonlyArray<string> = [],
+    options?: { preserveSendLimits?: boolean },
+  ): Promise<void> {
+    if (!this.configuration || this.stopped) return;
+    const includeSendLimits = !options?.preserveSendLimits;
+    const keys = Array.from(
+      new Set([
+        ...this.buildContactClearKeys(contacts, includeSendLimits),
+        ...this.buildUserOtpKeys(userIds),
+      ]),
+    );
+    if (keys.length === 0) return;
+
+    const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    try {
+      const client = await this.getConnectedClient();
+      await this.withDeadline(
+        client.withCommandOptions({ timeout }).del(keys),
+        timeout,
+      );
+    } catch {
+      if (this.client?.isOpen) this.client.destroy();
+      this.client = undefined;
+    }
+  }
+
+  /** Clears per-contact abuse-control keys for a single contact identifier. */
+  async clearContactState(contact: Contact): Promise<void> {
+    await this.clearContactsState([contact]);
   }
 
   onModuleDestroy(): void {

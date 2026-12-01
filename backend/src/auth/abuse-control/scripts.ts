@@ -1,34 +1,50 @@
 /** All scripts target one standalone Redis authority; multi-key Redis Cluster is excluded. */
 /** Keep one policy active until all state created by its latest operation can expire. */
 export const policyGuard = `
-local policyKey = table.remove(KEYS)
-local fingerprint = table.remove(ARGV, 1)
-local lifetime = table.remove(ARGV, 1)
+local origKeys = KEYS
+local origArgv = ARGV
+local policyKey = origKeys[#origKeys]
+local fingerprint = origArgv[1]
+local lifetime = origArgv[2]
 local existing = redis.call('GET', policyKey)
 if existing and existing ~= fingerprint then
   return {6, math.max(1, redis.call('PTTL', policyKey))}
 end
 redis.call('SET', policyKey, fingerprint, 'PX', lifetime)
+local KEYS = {}
+for i = 1, #origKeys - 1 do
+  KEYS[i] = origKeys[i]
+end
+local ARGV = {}
+for i = 3, #origArgv do
+  ARGV[i - 2] = origArgv[i]
+end
 `;
 
 export const sendScript = `
-local cooldown = redis.call('PTTL', KEYS[1])
-if cooldown == -1 then return {6, 1000} end
-if cooldown >= 0 then return {1, math.max(1, cooldown)} end
+local ipOnly = ARGV[5] == '1'
+if not ipOnly then
+  local cooldown = redis.call('PTTL', KEYS[1])
+  if cooldown == -1 then return {6, 1000} end
+  if cooldown >= 0 then return {1, math.max(1, cooldown)} end
+end
+local startIdx = ipOnly and 3 or 2
 local wait = 0
-for i = 2, 3 do
+for i = startIdx, 3 do
   if redis.call('PTTL', KEYS[i]) == -1 then return {6, 1000} end
   if tonumber(redis.call('GET', KEYS[i]) or '0') >= tonumber(ARGV[i]) then
     wait = math.max(wait, math.max(1, redis.call('PTTL', KEYS[i])))
   end
 end
 if wait > 0 then return {2, wait} end
-for i = 2, 3 do
+for i = startIdx, 3 do
   local n = redis.call('INCR', KEYS[i])
   if n == 1 then redis.call('PEXPIRE', KEYS[i], ARGV[4]) end
 end
-redis.call('SET', KEYS[1], '1', 'PX', ARGV[1])
-return {0, tonumber(ARGV[1])}
+if not ipOnly then
+  redis.call('SET', KEYS[1], '1', 'PX', ARGV[1])
+end
+return {0, ipOnly and 0 or tonumber(ARGV[1])}
 `;
 
 export const issueScript = `
@@ -99,4 +115,70 @@ if failures >= tonumber(ARGV[3]) then
   return {8, tonumber(ARGV[5])}
 end
 return {9, 0}
+`;
+
+export const ipQuotaScript = `
+local counterCount = tonumber(ARGV[4])
+local maxTtl = 0
+for i = 1, counterCount do
+  local ttl = redis.call('PTTL', KEYS[i])
+  if ttl == -1 then return {6, 1000} end
+  if tonumber(redis.call('GET', KEYS[i]) or '0') >= tonumber(ARGV[1]) then
+    local remaining = ttl < 0 and math.max(1, tonumber(ARGV[2])) or math.max(1, ttl)
+    maxTtl = math.max(maxTtl, remaining)
+  end
+end
+if maxTtl > 0 then
+  return {tonumber(ARGV[3]), maxTtl}
+end
+local n = redis.call('INCR', KEYS[1])
+if n == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
+return {0, 0}
+`;
+
+export const captureContactKeysScript = `
+local out = {}
+for i = 1, #KEYS do
+  local k = KEYS[i]
+  local t = redis.call('TYPE', k).ok
+  if t == 'string' then
+    table.insert(out, 'string')
+    table.insert(out, redis.call('GET', k) or '')
+    table.insert(out, tostring(redis.call('PEXPIRETIME', k)))
+  elseif t == 'hash' then
+    table.insert(out, 'hash')
+    table.insert(out, redis.call('HGET', k, 'generation') or '')
+    table.insert(out, tostring(redis.call('PEXPIRETIME', k)))
+  else
+    table.insert(out, 'none')
+    table.insert(out, '')
+    table.insert(out, '-2')
+  end
+end
+return out
+`;
+
+export const clearCapturedKeysScript = `
+local condCount = tonumber(ARGV[1])
+for i = 1, condCount do
+  local k = KEYS[i]
+  local kind = ARGV[1 + (i - 1) * 3 + 1]
+  local expectedVal = ARGV[1 + (i - 1) * 3 + 2]
+  local expectedPexpiretime = tonumber(ARGV[1 + (i - 1) * 3 + 3])
+  local t = redis.call('TYPE', k).ok
+  local curPexpiretime = redis.call('PEXPIRETIME', k)
+  if kind == 'hash' then
+    if t == 'hash' and (redis.call('HGET', k, 'generation') or '') == expectedVal and curPexpiretime >= 0 and curPexpiretime == expectedPexpiretime then
+      redis.call('DEL', k)
+    end
+  elseif kind == 'string' then
+    if t == 'string' and (redis.call('GET', k) or '') == expectedVal and curPexpiretime >= 0 and curPexpiretime == expectedPexpiretime then
+      redis.call('DEL', k)
+    end
+  end
+end
+for i = condCount + 1, #KEYS do
+  redis.call('DEL', KEYS[i])
+end
+return 1
 `;
