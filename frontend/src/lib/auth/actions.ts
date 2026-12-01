@@ -739,7 +739,9 @@ export async function loginAction(
 ): Promise<AuthActionResult> {
   const { locale, t } = await getServerTranslations();
   let rawIdentifier = (
-    (formData.get('email') as string) || (formData.get('identifier') as string)
+    (formData.get('email') as string) ||
+    (formData.get('phone') as string) ||
+    (formData.get('identifier') as string)
   )?.trim();
   const password = formData.get('password') as string;
 

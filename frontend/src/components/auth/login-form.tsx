@@ -2,7 +2,9 @@
 
 import {
   memo,
+  type AnimationEvent,
   type ChangeEvent,
+  type KeyboardEvent,
   type SyntheticEvent,
   useActionState,
   useCallback,
@@ -88,6 +90,42 @@ type Channel = "email" | "phone";
 const MemoizedTabs = memo(Tabs);
 const MemoizedInput = memo(Input);
 const MemoizedCheckbox = memo(Checkbox);
+
+const AUTOFILL_ANIMATION_NAME = "autofill-start";
+const AUTOFILL_BD_PHONE_RE = /^(?:\+?88)?01[3-9]\d{8}$/;
+
+function isInputAutofilled(
+  el: HTMLInputElement | HTMLTextAreaElement | null,
+): boolean {
+  if (!el || typeof el.matches !== "function") return false;
+  try {
+    if (el.matches(":-webkit-autofill")) return true;
+  } catch {
+    // Unsupported selector in current engine
+  }
+  try {
+    if (el.matches(":autofill")) return true;
+  } catch {
+    // Unsupported selector in current engine
+  }
+  return false;
+}
+
+function parseAutofilledBdPhone(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("@")) return null;
+  const compact = trimmed.replace(/[\s\-()]/g, "");
+  if (!AUTOFILL_BD_PHONE_RE.test(compact)) return null;
+  const display = sanitizeBdPhoneDisplay(compact);
+  return display && validateBdPhone(display).ok ? display : null;
+}
+
+function parseAutofilledEmail(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !trimmed.includes("@")) return null;
+  const check = validateEmail(trimmed);
+  return check.ok ? check.value : null;
+}
 
 function readValidRecoveryDraftHintSnapshot(): string | null {
   const raw = getRawVerificationDraft();
@@ -571,11 +609,26 @@ export function LoginForm({
   const activeTabRef = useRef(activeTab);
   const emailValueRef = useRef(emailValue);
   const phoneValueRef = useRef(phoneValue);
+  const passwordRef = useRef(password);
   useEffect(() => {
     activeTabRef.current = activeTab;
     emailValueRef.current = emailValue;
     phoneValueRef.current = phoneValue;
-  }, [activeTab, emailValue, phoneValue]);
+    passwordRef.current = password;
+  }, [activeTab, emailValue, phoneValue, password]);
+
+  const emailInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(
+    null,
+  );
+  const phoneInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(
+    null,
+  );
+  const passwordInputRef = useRef<
+    HTMLInputElement | HTMLTextAreaElement | null
+  >(null);
+  const emailAutofillActiveRef = useRef(false);
+  const phoneAutofillActiveRef = useRef(false);
+  const didCheckMountAutofillRef = useRef(false);
 
   const dismissServerField = useCallback(
     (field: string) =>
@@ -592,8 +645,124 @@ export function LoginForm({
     [],
   );
 
+  const syncAutofilledPassword = useCallback(() => {
+    const domPassword = passwordInputRef.current?.value;
+    if (domPassword) {
+      if (domPassword !== passwordRef.current) {
+        setPassword(domPassword);
+      }
+      dismissServerField("password");
+      setFieldError("password", undefined);
+    }
+  }, [dismissServerField, setFieldError]);
+
+  const syncSameChannelEmailAutofill = useCallback(
+    (rawValue: string) => {
+      if (!rawValue) return;
+      if (rawValue !== emailValueRef.current) {
+        setEmailOverride(rawValue);
+      }
+      dismissServerField("email");
+      dismissServerField("phone");
+      dismissServerField("identifier");
+      setFieldError("identifier", undefined);
+    },
+    [dismissServerField, setFieldError],
+  );
+
+  const syncSameChannelPhoneAutofill = useCallback(
+    (rawValue: string) => {
+      if (!rawValue) return;
+      const display = sanitizeBdPhoneDisplay(rawValue);
+      if (!display) return;
+      if (display !== phoneValueRef.current) {
+        setPhoneOverride(display);
+      }
+      dismissServerField("email");
+      dismissServerField("phone");
+      dismissServerField("identifier");
+      setFieldError("identifier", undefined);
+    },
+    [dismissServerField, setFieldError],
+  );
+
+  const routeAutofilledEmailValue = useCallback(
+    (rawValue: string): boolean => {
+      const normalizedPhone = parseAutofilledBdPhone(rawValue);
+      if (!normalizedPhone) return false;
+      syncAutofilledPassword();
+      emailAutofillActiveRef.current = false;
+      phoneAutofillActiveRef.current = false;
+      setTabOverride("phone");
+      setPhoneOverride(normalizedPhone);
+      setEmailOverride("");
+      dismissServerField("email");
+      dismissServerField("phone");
+      dismissServerField("identifier");
+      setFieldError("identifier", undefined);
+      return true;
+    },
+    [dismissServerField, setFieldError, syncAutofilledPassword],
+  );
+
+  const routeAutofilledPhoneValue = useCallback(
+    (rawValue: string): boolean => {
+      const normalizedEmail = parseAutofilledEmail(rawValue);
+      if (!normalizedEmail) return false;
+      syncAutofilledPassword();
+      emailAutofillActiveRef.current = false;
+      phoneAutofillActiveRef.current = false;
+      setTabOverride("email");
+      setEmailOverride(normalizedEmail);
+      setPhoneOverride("");
+      dismissServerField("email");
+      dismissServerField("phone");
+      dismissServerField("identifier");
+      setFieldError("identifier", undefined);
+      return true;
+    },
+    [dismissServerField, setFieldError, syncAutofilledPassword],
+  );
+
+  useEffect(() => {
+    if (didCheckMountAutofillRef.current) return;
+    didCheckMountAutofillRef.current = true;
+    const timer = window.setTimeout(() => {
+      if (isInputAutofilled(passwordInputRef.current)) {
+        syncAutofilledPassword();
+      }
+      if (activeTabRef.current === "email") {
+        const emailEl = emailInputRef.current;
+        if (emailEl && isInputAutofilled(emailEl)) {
+          const rawValue = emailEl.value;
+          if (!routeAutofilledEmailValue(rawValue) && rawValue) {
+            syncSameChannelEmailAutofill(rawValue);
+          }
+        }
+      } else {
+        const phoneEl = phoneInputRef.current;
+        if (phoneEl && isInputAutofilled(phoneEl)) {
+          const rawValue = phoneEl.value;
+          if (!routeAutofilledPhoneValue(rawValue) && rawValue) {
+            syncSameChannelPhoneAutofill(rawValue);
+          }
+        }
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [
+    routeAutofilledEmailValue,
+    routeAutofilledPhoneValue,
+    syncAutofilledPassword,
+    syncSameChannelEmailAutofill,
+    syncSameChannelPhoneAutofill,
+  ]);
+
   const handleTabChange = useCallback(
     (id: string) => {
+      syncAutofilledPassword();
+      emailAutofillActiveRef.current = false;
+      phoneAutofillActiveRef.current = false;
       setTabOverride(id as Channel);
       setClientErrors({});
       const currentState = stateRef.current;
@@ -605,7 +774,7 @@ export function LoginForm({
       }
       dismissAlert();
     },
-    [dismissAlert],
+    [dismissAlert, syncAutofilledPassword],
   );
 
   const handleFormReset = useCallback((e: SyntheticEvent<HTMLFormElement>) => {
@@ -613,26 +782,89 @@ export function LoginForm({
     e.preventDefault();
   }, []);
 
+  const handleFormKeyDownCapture = useCallback(
+    (e: KeyboardEvent<HTMLFormElement>) => {
+      if (e.target === emailInputRef.current) {
+        emailAutofillActiveRef.current = false;
+      } else if (e.target === phoneInputRef.current) {
+        phoneAutofillActiveRef.current = false;
+      }
+    },
+    [],
+  );
+
+  const handleEmailAnimationStart = useCallback(
+    (e: AnimationEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (e.animationName !== AUTOFILL_ANIMATION_NAME) return;
+      emailAutofillActiveRef.current = true;
+      syncAutofilledPassword();
+      const rawValue = e.currentTarget.value;
+      if (!routeAutofilledEmailValue(rawValue) && rawValue) {
+        syncSameChannelEmailAutofill(rawValue);
+      }
+    },
+    [
+      routeAutofilledEmailValue,
+      syncAutofilledPassword,
+      syncSameChannelEmailAutofill,
+    ],
+  );
+
+  const handlePhoneAnimationStart = useCallback(
+    (e: AnimationEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (e.animationName !== AUTOFILL_ANIMATION_NAME) return;
+      phoneAutofillActiveRef.current = true;
+      syncAutofilledPassword();
+      const rawValue = e.currentTarget.value;
+      if (!routeAutofilledPhoneValue(rawValue) && rawValue) {
+        syncSameChannelPhoneAutofill(rawValue);
+      }
+    },
+    [
+      routeAutofilledPhoneValue,
+      syncAutofilledPassword,
+      syncSameChannelPhoneAutofill,
+    ],
+  );
+
+  const handlePasswordAnimationStart = useCallback(
+    (e: AnimationEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (e.animationName !== AUTOFILL_ANIMATION_NAME) return;
+      syncAutofilledPassword();
+    },
+    [syncAutofilledPassword],
+  );
+
   const handleEmailChange = useCallback(
     (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const isAutofill =
+        isInputAutofilled(e.target) || emailAutofillActiveRef.current;
+      if (isAutofill && routeAutofilledEmailValue(e.target.value)) {
+        return;
+      }
       setEmailOverride(e.target.value);
       dismissServerField("email");
       dismissServerField("phone");
       dismissServerField("identifier");
       setFieldError("identifier", undefined);
     },
-    [dismissServerField, setFieldError],
+    [dismissServerField, routeAutofilledEmailValue, setFieldError],
   );
 
   const handlePhoneChange = useCallback(
     (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const isAutofill =
+        isInputAutofilled(e.target) || phoneAutofillActiveRef.current;
+      if (isAutofill && routeAutofilledPhoneValue(e.target.value)) {
+        return;
+      }
       setPhoneOverride(e.target.value);
       dismissServerField("email");
       dismissServerField("phone");
       dismissServerField("identifier");
       setFieldError("identifier", undefined);
     },
-    [dismissServerField, setFieldError],
+    [dismissServerField, routeAutofilledPhoneValue, setFieldError],
   );
 
   const handlePasswordChange = useCallback(
@@ -721,6 +953,7 @@ export function LoginForm({
           noValidate
           onFocusCapture={onFormActivity}
           onChangeCapture={onFormActivity}
+          onKeyDownCapture={handleFormKeyDownCapture}
           onReset={handleFormReset}
           onSubmit={(e) => {
             const form = e.currentTarget;
@@ -758,7 +991,7 @@ export function LoginForm({
             if (id.ok) {
               if (activeTab === "email") {
                 const emailEl = form.elements.namedItem(
-                  "identifier",
+                  "email",
                 ) as HTMLInputElement | null;
                 if (emailEl) emailEl.value = id.value;
               }
@@ -782,7 +1015,7 @@ export function LoginForm({
             <MemoizedInput
               key="email"
               id="email"
-              name="identifier"
+              name="email"
               variant="email"
               label={t("auth.common.emailLabel")}
               autoComplete="email"
@@ -791,23 +1024,27 @@ export function LoginForm({
               value={emailValue}
               error={identifierError}
               onChange={handleEmailChange}
+              onAnimationStart={handleEmailAnimationStart}
               placeholder={t("auth.common.emailPlaceholder")}
+              ref={emailInputRef}
             />
           ) : (
             <MemoizedInput
               key="phone"
               id="phone"
-              name="identifier"
+              name="phone"
               variant="phone_bd"
               label={t("auth.common.phoneLabel")}
-              autoComplete="username"
+              autoComplete="tel"
               required
               readOnly={isPending}
               value={phoneValue}
               error={identifierError}
               onChange={handlePhoneChange}
+              onAnimationStart={handlePhoneAnimationStart}
               hint={t("auth.common.phoneHint")}
               placeholder={t("auth.common.phonePlaceholder")}
+              ref={phoneInputRef}
             />
           )}
 
@@ -823,7 +1060,9 @@ export function LoginForm({
               value={password}
               error={passwordError}
               onChange={handlePasswordChange}
+              onAnimationStart={handlePasswordAnimationStart}
               placeholder={t("auth.common.passwordPlaceholder")}
+              ref={passwordInputRef}
             />
             <div className="flex items-center justify-between gap-4">
               <MemoizedCheckbox

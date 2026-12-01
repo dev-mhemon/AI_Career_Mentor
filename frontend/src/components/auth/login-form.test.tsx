@@ -155,6 +155,9 @@ describe("LoginForm", () => {
     const emailInput = screen.getByLabelText(/^email$/i);
     const passwordInput = screen.getByLabelText(/^password$/i);
     expect(emailInput).toBeRequired();
+    expect(emailInput).toHaveAttribute("name", "email");
+    expect(emailInput).toHaveAttribute("type", "email");
+    expect(emailInput).toHaveAttribute("autoComplete", "email");
     expect(passwordInput).toBeRequired();
     expect(passwordInput).toHaveAttribute("placeholder", "Password");
 
@@ -162,6 +165,8 @@ describe("LoginForm", () => {
 
     const phoneInput = screen.getByLabelText(/^phone number$/i) as HTMLInputElement;
     expect(phoneInput).toBeRequired();
+    expect(phoneInput).toHaveAttribute("type", "tel");
+    expect(phoneInput).toHaveAttribute("autoComplete", "tel");
     expect(screen.getByText("+88")).toBeInTheDocument();
     expect(screen.queryByText("+880")).not.toBeInTheDocument();
     expect(phoneInput).toHaveAttribute("placeholder", "01XXXXXXXXX");
@@ -171,7 +176,7 @@ describe("LoginForm", () => {
 
     const form = phoneInput.closest("form")!;
     const formDataBeforeSubmit = new FormData(form);
-    expect(formDataBeforeSubmit.get("identifier")).toBe("+8801712345678");
+    expect(formDataBeforeSubmit.get("phone")).toBe("+8801712345678");
     expect(phoneInput.value).toBe("01712345678");
 
     await act(async () => {
@@ -180,7 +185,7 @@ describe("LoginForm", () => {
 
     expect(loginAction).toHaveBeenCalledTimes(1);
     const submittedFormData = vi.mocked(loginAction).mock.calls[0]?.[1];
-    expect(submittedFormData?.get("identifier")).toBe("+8801712345678");
+    expect(submittedFormData?.get("phone")).toBe("+8801712345678");
     expect(phoneInput.value).toBe("01712345678");
   });
 
@@ -442,7 +447,7 @@ describe("LoginForm", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: /^phone$/i }));
     const phoneInput = screen.getByLabelText(/^phone number$/i) as HTMLInputElement;
-    expect(phoneInput).toHaveAttribute("autoComplete", "username");
+    expect(phoneInput).toHaveAttribute("autoComplete", "tel");
     const passwordInput = screen.getByLabelText(/^password$/i);
     const rememberCheckbox = screen.getByRole("checkbox", {
       name: /^Keep Signed In$/,
@@ -1116,5 +1121,274 @@ describe("LoginForm", () => {
     expect(screen.getByLabelText(/^phone number$/i)).toHaveValue("01822222222");
     fireEvent.click(screen.getByRole("tab", { name: /^email$/i }));
     expect(screen.getByLabelText(/^email$/i)).toHaveValue("");
+  });
+
+  it("routes browser-autofilled BD phone number from Email input to Phone tab, clears Email, and preserves mounted Password", () => {
+    render(<LoginForm />);
+
+    const emailInput = screen.getByLabelText(/^email$/i) as HTMLInputElement;
+    const passwordInput = screen.getByLabelText(/^password$/i) as HTMLInputElement;
+
+    // Simulate password manager autofilling Password and Phone number into the default Email field
+    fireEvent.change(passwordInput, { target: { value: "SavedPass123!" } });
+    const originalMatches = emailInput.matches.bind(emailInput);
+    vi.spyOn(emailInput, "matches").mockImplementation((selector: string) =>
+      selector === ":-webkit-autofill" ? true : originalMatches(selector),
+    );
+    fireEvent.change(emailInput, { target: { value: "+8801629795421" } });
+
+    expect(screen.getByRole("tab", { name: /^phone$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const phoneInput = screen.getByLabelText(/^phone number$/i) as HTMLInputElement;
+    expect(phoneInput.value).toBe("01629795421");
+    expect(screen.queryByLabelText(/^email$/i)).not.toBeInTheDocument();
+
+    // Password input stays mounted (same DOM node) with autofilled value untouched
+    const passwordInputAfterSwitch = screen.getByLabelText(
+      /^password$/i,
+    ) as HTMLInputElement;
+    expect(passwordInputAfterSwitch).toBe(passwordInput);
+    expect(passwordInputAfterSwitch.value).toBe("SavedPass123!");
+
+    // Switching back to Email tab confirms Email was cleared
+    fireEvent.click(screen.getByRole("tab", { name: /^email$/i }));
+    expect(screen.getByLabelText(/^email$/i)).toHaveValue("");
+    expect(screen.getByLabelText(/^password$/i)).toHaveValue("SavedPass123!");
+  });
+
+  it("routes browser-autofilled BD phone via CSS autofill-start animation and preserves DOM-autofilled Password", () => {
+    render(<LoginForm />);
+
+    const emailInput = screen.getByLabelText(/^email$/i) as HTMLInputElement;
+    const passwordInput = screen.getByLabelText(/^password$/i) as HTMLInputElement;
+
+    // Simulate browser writing DOM values directly before dispatching animationstart
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    valueSetter?.call(passwordInput, "AutofillSecret!9");
+    valueSetter?.call(emailInput, "01712345678");
+
+    // React binds `webkitAnimationStart` when `AnimationEvent` is absent in jsdom, and `animationstart` in real browsers
+    const eventName =
+      "AnimationEvent" in window ? "animationstart" : "webkitAnimationStart";
+    const autofillEvent = new Event(eventName, { bubbles: true });
+    Object.defineProperty(autofillEvent, "animationName", {
+      value: "autofill-start",
+    });
+    fireEvent(emailInput, autofillEvent);
+
+    expect(screen.getByRole("tab", { name: /^phone$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByLabelText(/^phone number$/i)).toHaveValue("01712345678");
+    expect(screen.getByLabelText(/^password$/i)).toBe(passwordInput);
+    expect(screen.getByLabelText(/^password$/i)).toHaveValue("AutofillSecret!9");
+
+    fireEvent.click(screen.getByRole("tab", { name: /^email$/i }));
+    expect(screen.getByLabelText(/^email$/i)).toHaveValue("");
+  });
+
+  it("routes browser-autofilled email address from Phone input to Email tab, clears Phone, and preserves mounted Password", () => {
+    render(<LoginForm />);
+
+    fireEvent.click(screen.getByRole("tab", { name: /^phone$/i }));
+    const phoneInput = screen.getByLabelText(/^phone number$/i) as HTMLInputElement;
+    const passwordInput = screen.getByLabelText(/^password$/i) as HTMLInputElement;
+
+    fireEvent.change(passwordInput, { target: { value: "EmailPass!99" } });
+    const originalMatches = phoneInput.matches.bind(phoneInput);
+    vi.spyOn(phoneInput, "matches").mockImplementation((selector: string) =>
+      selector === ":-webkit-autofill" ? true : originalMatches(selector),
+    );
+    fireEvent.change(phoneInput, {
+      target: { value: "Saved.User@Example.com" },
+    });
+
+    expect(screen.getByRole("tab", { name: /^email$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByLabelText(/^email$/i)).toHaveValue(
+      "saved.user@example.com",
+    );
+    expect(screen.queryByLabelText(/^phone number$/i)).not.toBeInTheDocument();
+
+    const passwordInputAfterSwitch = screen.getByLabelText(
+      /^password$/i,
+    ) as HTMLInputElement;
+    expect(passwordInputAfterSwitch).toBe(passwordInput);
+    expect(passwordInputAfterSwitch.value).toBe("EmailPass!99");
+
+    fireEvent.click(screen.getByRole("tab", { name: /^phone$/i }));
+    expect(screen.getByLabelText(/^phone number$/i)).toHaveValue("");
+  });
+
+  it("does not switch tabs prematurely when manually typing a phone-like prefix such as 01629795421@gmail.com into the Email input", () => {
+    render(<LoginForm />);
+
+    const emailInput = screen.getByLabelText(/^email$/i) as HTMLInputElement;
+
+    // Type digits character-by-character up to an 11-digit BD number, then continue with @gmail.com
+    const targetEmail = "01629795421@gmail.com";
+    let typed = "";
+    for (const ch of targetEmail) {
+      typed += ch;
+      fireEvent.keyDown(emailInput, { key: ch });
+      fireEvent.change(emailInput, { target: { value: typed } });
+      expect(screen.getByRole("tab", { name: /^email$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    }
+
+    expect(screen.getByLabelText(/^email$/i)).toHaveValue(targetEmail);
+    expect(screen.queryByLabelText(/^phone number$/i)).not.toBeInTheDocument();
+  });
+
+  it("syncs same-channel autofilled email on autofill-start without a change event and allows immediate submission", async () => {
+    vi.mocked(loginAction).mockResolvedValueOnce({});
+
+    render(<LoginForm />);
+
+    const emailInput = screen.getByLabelText(/^email$/i) as HTMLInputElement;
+    const passwordInput = screen.getByLabelText(/^password$/i) as HTMLInputElement;
+    const form = emailInput.closest("form")!;
+
+    // Trigger empty validation errors first to confirm autofill-start clears them too
+    fireEvent.submit(form);
+    expect(screen.getByText(/enter your email address/i)).toBeInTheDocument();
+    expect(screen.getByText(/enter your password/i)).toBeInTheDocument();
+
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    valueSetter?.call(emailInput, "saved.user@example.com");
+    valueSetter?.call(passwordInput, "SavedPass123!");
+
+    const eventName =
+      "AnimationEvent" in window ? "animationstart" : "webkitAnimationStart";
+    const autofillEvent = new Event(eventName, { bubbles: true });
+    Object.defineProperty(autofillEvent, "animationName", {
+      value: "autofill-start",
+    });
+    fireEvent(emailInput, autofillEvent);
+
+    expect(screen.getByRole("tab", { name: /^email$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(emailInput.value).toBe("saved.user@example.com");
+    expect(passwordInput.value).toBe("SavedPass123!");
+    expect(
+      screen.queryByText(/enter your email address/i),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/enter your password/i)).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+
+    expect(loginAction).toHaveBeenCalledTimes(1);
+    const submittedFormData = vi.mocked(loginAction).mock.calls[0]?.[1];
+    expect(submittedFormData?.get("email")).toBe("saved.user@example.com");
+    expect(submittedFormData?.get("password")).toBe("SavedPass123!");
+  });
+
+  it("syncs same-channel autofilled BD phone on autofill-start without a change event and allows immediate submission", async () => {
+    vi.mocked(loginAction).mockResolvedValueOnce({});
+
+    render(<LoginForm />);
+
+    fireEvent.click(screen.getByRole("tab", { name: /^phone$/i }));
+    const phoneInput = screen.getByLabelText(/^phone number$/i) as HTMLInputElement;
+    const passwordInput = screen.getByLabelText(/^password$/i) as HTMLInputElement;
+    const form = phoneInput.closest("form")!;
+
+    fireEvent.submit(form);
+    expect(screen.getByText(/enter your phone number/i)).toBeInTheDocument();
+
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    valueSetter?.call(phoneInput, "+8801712345678");
+    valueSetter?.call(passwordInput, "PhonePass!88");
+
+    const eventName =
+      "AnimationEvent" in window ? "animationstart" : "webkitAnimationStart";
+    const autofillEvent = new Event(eventName, { bubbles: true });
+    Object.defineProperty(autofillEvent, "animationName", {
+      value: "autofill-start",
+    });
+    fireEvent(phoneInput, autofillEvent);
+
+    expect(screen.getByRole("tab", { name: /^phone$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(phoneInput.value).toBe("01712345678");
+    expect(passwordInput.value).toBe("PhonePass!88");
+    expect(
+      screen.queryByText(/enter your phone number/i),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+
+    expect(loginAction).toHaveBeenCalledTimes(1);
+    const submittedFormData = vi.mocked(loginAction).mock.calls[0]?.[1];
+    expect(submittedFormData?.get("phone")).toBe("+8801712345678");
+    expect(submittedFormData?.get("password")).toBe("PhonePass!88");
+  });
+
+  it("preserves autofilled email in phone_bd when autofill-start precedes change even if :-webkit-autofill/:autofill no longer matches", () => {
+    render(<LoginForm />);
+
+    fireEvent.click(screen.getByRole("tab", { name: /^phone$/i }));
+    const phoneInput = screen.getByLabelText(/^phone number$/i) as HTMLInputElement;
+    const passwordInput = screen.getByLabelText(/^password$/i) as HTMLInputElement;
+
+    fireEvent.change(passwordInput, { target: { value: "CrossChannel!42" } });
+
+    // Ensure neither :autofill nor :-webkit-autofill matches during the subsequent change event
+    const originalMatches = phoneInput.matches.bind(phoneInput);
+    vi.spyOn(phoneInput, "matches").mockImplementation((selector: string) =>
+      selector === ":-webkit-autofill" || selector === ":autofill"
+        ? false
+        : originalMatches(selector),
+    );
+
+    const eventName =
+      "AnimationEvent" in window ? "animationstart" : "webkitAnimationStart";
+    const autofillEvent = new Event(eventName, { bubbles: true });
+    Object.defineProperty(autofillEvent, "animationName", {
+      value: "autofill-start",
+    });
+    fireEvent(phoneInput, autofillEvent);
+
+    // Follow with change event carrying the autofilled email
+    fireEvent.change(phoneInput, {
+      target: { value: "Saved.User@Example.com" },
+    });
+
+    expect(screen.getByRole("tab", { name: /^email$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByLabelText(/^email$/i)).toHaveValue(
+      "saved.user@example.com",
+    );
+    expect(screen.getByLabelText(/^password$/i)).toBe(passwordInput);
+    expect(screen.getByLabelText(/^password$/i)).toHaveValue("CrossChannel!42");
+
+    fireEvent.click(screen.getByRole("tab", { name: /^phone$/i }));
+    expect(screen.getByLabelText(/^phone number$/i)).toHaveValue("");
   });
 });

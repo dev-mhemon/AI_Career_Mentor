@@ -5,6 +5,7 @@ import {
   useId,
   useRef,
   useState,
+  type AnimationEvent,
   type ChangeEvent,
   type ClipboardEvent,
   type FocusEvent,
@@ -28,6 +29,7 @@ export interface InputProps {
   defaultValue?: string;
   onChange?: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => void;
   onBlur?: (e: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => void;
+  onAnimationStart?: (e: AnimationEvent<HTMLInputElement | HTMLTextAreaElement>) => void;
   /** Error text. Sets aria-invalid + danger icon + text. */
   error?: string;
   hint?: string;
@@ -56,6 +58,22 @@ const control =
 
 function borderFor(error?: string) {
   return error ? 'border-border-danger border-2' : 'border-border-default hover:border-border-strong focus:border-border-focus';
+}
+
+function isBrowserAutofilled(el: EventTarget | null): boolean {
+  if (!el || typeof (el as HTMLInputElement).matches !== 'function') return false;
+  const input = el as HTMLInputElement;
+  try {
+    if (input.matches(':-webkit-autofill')) return true;
+  } catch {
+    // Ignore unsupported selector errors
+  }
+  try {
+    if (input.matches(':autofill')) return true;
+  } catch {
+    // Ignore unsupported selector errors
+  }
+  return false;
 }
 
 /** Set value natively and notify React so controlled + uncontrolled inputs both update. */
@@ -473,6 +491,7 @@ function FieldInput({
   defaultValue,
   onChange,
   onBlur,
+  onAnimationStart,
   error,
   hint,
   labelBadge,
@@ -502,6 +521,7 @@ function FieldInput({
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
   const pwWrapperRef = useRef<HTMLDivElement | null>(null);
   const pwInputRef = useRef<HTMLInputElement | null>(null);
+  const isAutofillActiveRef = useRef(false);
 
   const grow = () => {
     const el = taRef.current;
@@ -528,8 +548,12 @@ function FieldInput({
 
   const handleChange = (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (variant === 'phone_bd') {
-      const sanitized = sanitizeBdPhoneDisplay(e.target.value);
-      if (sanitized !== e.target.value) {
+      const rawValue = e.target.value;
+      const preserveAutofilledEmail =
+        rawValue.includes('@') &&
+        (isAutofillActiveRef.current || isBrowserAutofilled(e.target));
+      const sanitized = sanitizeBdPhoneDisplay(rawValue);
+      if (!preserveAutofilledEmail && sanitized !== rawValue) {
         e.target.value = sanitized;
       }
       if (value === undefined) {
@@ -543,6 +567,23 @@ function FieldInput({
 
   const handleBlur = (e: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     onBlur?.(e);
+  };
+
+  const handleAnimationStart = (
+    e: AnimationEvent<HTMLInputElement | HTMLTextAreaElement>,
+  ) => {
+    if (e.animationName === 'autofill-start') {
+      isAutofillActiveRef.current = true;
+    }
+    onAnimationStart?.(e);
+  };
+
+  const handleKeyDown = () => {
+    isAutofillActiveRef.current = false;
+  };
+
+  const handlePaste = () => {
+    isAutofillActiveRef.current = false;
   };
 
   const handlePasswordCompositeBlur = (
@@ -582,6 +623,9 @@ function FieldInput({
     dir: 'auto' as const,
     onChange: handleChange,
     onBlur: handleBlur,
+    onAnimationStart: handleAnimationStart,
+    onKeyDown: handleKeyDown,
+    onPaste: handlePaste,
   };
 
   const common = {

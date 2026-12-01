@@ -586,6 +586,34 @@ describe('Auth Actions', () => {
         status: 401,
         code: 'AUTH_INVALID_CREDENTIALS',
       });
+
+      // Supports distinct phone FormData field name in addition to email/identifier
+      const phoneFieldForm = new FormData();
+      phoneFieldForm.set('phone', '+8801712345678');
+      phoneFieldForm.set('password', 'ValidPass123!');
+      vi.mocked(loginUser).mockResolvedValueOnce({
+        access_token: 'acc',
+        refresh_token: 'ref',
+        expires_in: 3600,
+        token_type: 'Bearer',
+        user: {
+          id: 'u-phone',
+          email: null,
+          phone: '+8801712345678',
+          status: 'active',
+          role: 'USER',
+          verified_contact: true,
+        },
+        profile_complete: true,
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      vi.mocked(redirect).mockImplementationOnce(() => {
+        throw new Error('NEXT_REDIRECT');
+      });
+
+      await expect(loginAction({}, phoneFieldForm)).rejects.toThrow('NEXT_REDIRECT');
+      expect(loginUser).toHaveBeenCalledWith('+8801712345678', 'ValidPass123!');
     });
 
     it('sets 30-day persistent mentor_remember_me=1 when rememberMe is checked and session-only mentor_remember_me=0 when unchecked', async () => {

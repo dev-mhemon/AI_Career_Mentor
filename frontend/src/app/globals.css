@@ -53,6 +53,25 @@ body {
   }
 }
 
+@keyframes autofill-start {
+  from {
+    /* marker keyframe for browser autofill detection */
+  }
+  to {
+    /* marker keyframe for browser autofill detection */
+  }
+}
+
+input:-webkit-autofill {
+  animation-name: autofill-start;
+  animation-duration: 0.01ms;
+}
+
+input:autofill {
+  animation-name: autofill-start;
+  animation-duration: 0.01ms;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
