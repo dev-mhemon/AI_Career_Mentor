@@ -1529,4 +1529,330 @@ describe('Screen 14 — CareerProfileView', () => {
       document.documentElement.lang = 'en';
     }
   });
+
+  it('retains an RSC-added goal when an older in-flight listCareerGoals refresh omits it', async () => {
+    const g1 = goal('g-1', 'confirmed', 'Backend developer');
+    const g2 = goal('g-2', 'confirmed', 'Data engineer');
+    const gAdded = goal('g-added', 'confirmed', 'Cloud architect');
+
+    let resolveRefresh!: (v: {
+      ok: true;
+      data: { items: CareerGoalResponse[]; meta: { limit: number; next_cursor: string | null } };
+    }) => void;
+
+    const invoke = makeInvoke((op) => {
+      if (op === 'deleteCareerGoal') {
+        return {
+          ok: true,
+          data: {
+            id: 'g-1',
+            status: 'discontinued',
+            archived_roadmap_id: null,
+            new_focus_roadmap_id: null,
+          },
+        };
+      }
+      if (op === 'listCareerGoals') {
+        return new Promise((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      return { ok: true, data: {} };
+    });
+
+    const { rerender } = render(
+      <CareerProfileView initialGoals={[g1, g2]} profile={PROFILE} invoke={invoke} />,
+    );
+
+    const g1Card = screen.getByText('Backend developer').closest('li')!;
+    fireEvent.click(within(g1Card).getByRole('button', { name: /discontinue goal/i }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discontinue goal' }));
+    await waitFor(() => expect(typeof resolveRefresh).toBe('function'));
+
+    // RSC refresh arrives with newly added gAdded while listCareerGoals is still in flight
+    rerender(
+      <CareerProfileView
+        initialGoals={[gAdded, { ...g1, status: 'discontinued' }, g2]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+    expect(screen.getByText('Cloud architect')).toBeInTheDocument();
+
+    // Older listCareerGoals response omits gAdded -> MUST retain gAdded
+    await act(async () => {
+      resolveRefresh({
+        ok: true,
+        data: {
+          items: [{ ...g1, status: 'discontinued' }, g2],
+          meta: { limit: 100, next_cursor: null },
+        },
+      });
+    });
+
+    expect(screen.getByText('Cloud architect')).toBeInTheDocument();
+    expect(screen.getByText('Data engineer')).toBeInTheDocument();
+  });
+
+  it('does not resurrect an RSC-removed goal when an older in-flight listCareerGoals refresh still includes it', async () => {
+    const g1 = goal('g-1', 'confirmed', 'Backend developer');
+    const gRemoved = goal('g-removed', 'confirmed', 'Legacy systems engineer');
+    const g2 = goal('g-2', 'confirmed', 'Data engineer');
+
+    let resolveRefresh!: (v: {
+      ok: true;
+      data: { items: CareerGoalResponse[]; meta: { limit: number; next_cursor: string | null } };
+    }) => void;
+
+    const invoke = makeInvoke((op) => {
+      if (op === 'deleteCareerGoal') {
+        return {
+          ok: true,
+          data: {
+            id: 'g-1',
+            status: 'discontinued',
+            archived_roadmap_id: null,
+            new_focus_roadmap_id: null,
+          },
+        };
+      }
+      if (op === 'listCareerGoals') {
+        return new Promise((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      return { ok: true, data: {} };
+    });
+
+    const { rerender } = render(
+      <CareerProfileView initialGoals={[g1, gRemoved, g2]} profile={PROFILE} invoke={invoke} />,
+    );
+
+    const g1Card = screen.getByText('Backend developer').closest('li')!;
+    fireEvent.click(within(g1Card).getByRole('button', { name: /discontinue goal/i }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discontinue goal' }));
+    await waitFor(() => expect(typeof resolveRefresh).toBe('function'));
+
+    // RSC refresh removes gRemoved while listCareerGoals is still in flight
+    rerender(
+      <CareerProfileView
+        initialGoals={[{ ...g1, status: 'discontinued' }, g2]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+    expect(screen.queryByText('Legacy systems engineer')).not.toBeInTheDocument();
+
+    // Older listCareerGoals response still contains gRemoved -> MUST NOT resurrect it
+    await act(async () => {
+      resolveRefresh({
+        ok: true,
+        data: {
+          items: [{ ...g1, status: 'discontinued' }, gRemoved, g2],
+          meta: { limit: 100, next_cursor: null },
+        },
+      });
+    });
+
+    expect(screen.queryByText('Legacy systems engineer')).not.toBeInTheDocument();
+    expect(screen.getByText('Data engineer')).toBeInTheDocument();
+  });
+
+  it('uses refreshed server target_level on confirmation when no explicit local override was chosen, and preserves explicit local selection across RSC refresh', async () => {
+    const inheritedGoal = goal('g-inherited', 'awaiting_confirmation', 'Backend developer', {
+      proposed_role: { canonical_role_id: 'r-be', name: 'Backend Development' },
+      target_level: 'junior',
+    });
+    const refreshedInheritedGoal = {
+      ...inheritedGoal,
+      target_level: 'senior' as const,
+    };
+
+    const createdGoal = goal('g-explicit', 'awaiting_confirmation', 'Frontend developer', {
+      proposed_role: { canonical_role_id: 'r-fe', name: 'Frontend Development' },
+      target_level: null,
+      suggested_level: 'junior',
+    });
+
+    const invoke = makeInvoke((op, input) => {
+      if (op === 'updateLearningSettings') {
+        return { ok: true, data: PROFILE };
+      }
+      if (op === 'createCareerGoal') {
+        return { ok: true, data: createdGoal };
+      }
+      if (op === 'confirmCareerGoal') {
+        const payload = input as { id: string; body: { target_level: 'junior' | 'mid' | 'senior' } };
+        const baseGoal = payload.id === 'g-inherited' ? refreshedInheritedGoal : createdGoal;
+        return {
+          ok: true,
+          data: {
+            ...baseGoal,
+            status: 'confirmed',
+            target_level: payload.body.target_level,
+          },
+        };
+      }
+      return { ok: true, data: {} };
+    });
+
+    const { rerender } = render(
+      <CareerProfileView
+        initialGoals={[inheritedGoal]}
+        profile={PROFILE}
+        userId="u-target-sync"
+        invoke={invoke}
+      />,
+    );
+
+    // 1. Open panel on existing goal with inherited server target_level='junior' (no local override)
+    const inheritedCard = screen.getByText('Backend developer').closest('li')!;
+    fireEvent.click(within(inheritedCard).getByRole('button', { name: 'Review & confirm' }));
+    expect(screen.getByRole('region', { name: /review and confirm/i })).toBeInTheDocument();
+
+    // RSC refresh updates server target_level -> 'senior'
+    rerender(
+      <CareerProfileView
+        initialGoals={[refreshedInheritedGoal]}
+        profile={PROFILE}
+        userId="u-target-sync"
+        invoke={invoke}
+      />,
+    );
+
+    // Confirming MUST send the latest server target_level ('senior'), not the stale opening 'junior'
+    fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('confirmCareerGoal', {
+        id: 'g-inherited',
+        body: { canonical_role_id: 'r-be', target_level: 'senior' },
+      }),
+    );
+
+    // 2. Create a new goal with an explicit local target_level='senior'
+    const confirmedInherited = {
+      ...refreshedInheritedGoal,
+      status: 'confirmed' as const,
+    };
+    fireEvent.click(screen.getByRole('button', { name: 'Add a career goal' }));
+    fireEvent.change(screen.getByRole('combobox', { name: /career goal/i }), {
+      target: { value: 'Frontend developer' },
+    });
+    fireEvent.change(screen.getByLabelText(/preferred daily hours/i), {
+      target: { value: '3' },
+    });
+    fireEvent.change(screen.getByLabelText(/target career level/i), {
+      target: { value: 'senior' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /analyze goal/i }));
+
+    expect(
+      await screen.findByRole('region', { name: /review and confirm/i }),
+    ).toBeInTheDocument();
+
+    // RSC refresh updates server goal snapshot with target_level='mid'
+    rerender(
+      <CareerProfileView
+        initialGoals={[
+          { ...createdGoal, target_level: 'mid' },
+          confirmedInherited,
+        ]}
+        profile={PROFILE}
+        userId="u-target-sync"
+        invoke={invoke}
+      />,
+    );
+
+    // Confirming MUST preserve the user's explicit local choice ('senior')
+    fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('confirmCareerGoal', {
+        id: 'g-explicit',
+        body: { canonical_role_id: 'r-fe', target_level: 'senior' },
+      }),
+    );
+  });
+
+  it('restores a persisted explicit target_level across reload even when the server goal reports a different target_level', async () => {
+    const createdGoal = goal('g-reload', 'awaiting_confirmation', 'Backend developer', {
+      proposed_role: { canonical_role_id: 'r-be', name: 'Backend Development' },
+      target_level: null,
+      suggested_level: 'junior',
+    });
+    const serverGoalAfterReload = {
+      ...createdGoal,
+      target_level: 'mid' as const,
+    };
+
+    const invoke = makeInvoke((op, input) => {
+      if (op === 'updateLearningSettings') {
+        return { ok: true, data: PROFILE };
+      }
+      if (op === 'createCareerGoal') {
+        return { ok: true, data: createdGoal };
+      }
+      if (op === 'confirmCareerGoal') {
+        const payload = input as {
+          id: string;
+          body: { target_level: 'junior' | 'mid' | 'senior' };
+        };
+        return {
+          ok: true,
+          data: {
+            ...serverGoalAfterReload,
+            status: 'confirmed',
+            target_level: payload.body.target_level,
+          },
+        };
+      }
+      return { ok: true, data: {} };
+    });
+
+    // 1. User explicitly chooses 'senior' when adding the goal
+    const firstRender = render(
+      <CareerProfileView
+        initialGoals={[]}
+        profile={PROFILE}
+        userId="u-reload-explicit"
+        invoke={invoke}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Add a career goal' }));
+    fireEvent.change(screen.getByRole('combobox', { name: /career goal/i }), {
+      target: { value: 'Backend developer' },
+    });
+    fireEvent.change(screen.getByLabelText(/preferred daily hours/i), {
+      target: { value: '3' },
+    });
+    fireEvent.change(screen.getByLabelText(/target career level/i), {
+      target: { value: 'senior' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /analyze goal/i }));
+    expect(
+      await screen.findByRole('region', { name: /review and confirm/i }),
+    ).toBeInTheDocument();
+
+    // 2. Simulate full page reload (in-memory selectedTargetLevels cleared) where server now supplies target_level='mid'
+    firstRender.unmount();
+    render(
+      <CareerProfileView
+        initialGoals={[serverGoalAfterReload]}
+        profile={PROFILE}
+        userId="u-reload-explicit"
+        invoke={invoke}
+      />,
+    );
+
+    const reloadedCard = screen.getByText('Backend developer').closest('li')!;
+    fireEvent.click(within(reloadedCard).getByRole('button', { name: 'Review & confirm' }));
+    fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
+
+    // Persisted explicit 'senior' MUST survive reload and override server 'mid'
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('confirmCareerGoal', {
+        id: 'g-reload',
+        body: { canonical_role_id: 'r-be', target_level: 'senior' },
+      }),
+    );
+  });
 });

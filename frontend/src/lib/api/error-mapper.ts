@@ -585,6 +585,11 @@ export interface ActionErrorLike {
 const BANGLA_SCRIPT_RE = /[\u0980-\u09ff]/;
 const CONSUMED_RESET_CODE_INSTRUCTION_RE =
   /do not resubmit the reset code|password was updated, but/i;
+const CANONICAL_ACTION_CATALOG_CODES = new Set([
+  'AUTH_INVALID_CREDENTIALS',
+  'INVALID_CREDENTIALS',
+  'CONTACT_ALREADY_REGISTERED',
+]);
 
 function isKnownCatalogErrorCode(code: string | undefined): boolean {
   if (!code) return false;
@@ -628,12 +633,8 @@ export function mapActionResult(
     r.accountReadyForSignin === false ||
     CONSUMED_RESET_CODE_INSTRUCTION_RE.test(r.error);
 
-  const isCanonicalCatalogError =
-    viaApi !== null &&
-    !isConsumedResetInstruction &&
-    viaApi.messageSource === 'catalog' &&
-    viaApi.catalogKey !== undefined &&
-    (hasMappedCode || !BANGLA_SCRIPT_RE.test(r.error));
+  const hasCanonicalCatalogCode =
+    r.code !== undefined && CANONICAL_ACTION_CATALOG_CODES.has(r.code);
 
   const shouldUseLocalizedViaApiMessage =
     viaApi !== null &&
@@ -641,10 +642,19 @@ export function mapActionResult(
     (hasMappedCode ||
       (effectiveLocale === 'bn' && !BANGLA_SCRIPT_RE.test(r.error)));
 
+  const isCatalogBacked =
+    viaApi !== null &&
+    !isConsumedResetInstruction &&
+    viaApi.messageSource === 'catalog' &&
+    viaApi.catalogKey !== undefined &&
+    (shouldUseLocalizedViaApiMessage ||
+      hasCanonicalCatalogCode ||
+      r.error.trim() === viaApi.message.trim());
+
   return {
     message: shouldUseLocalizedViaApiMessage ? viaApi.message : r.error,
-    messageSource: isCanonicalCatalogError ? 'catalog' : 'backend',
-    catalogKey: isCanonicalCatalogError ? viaApi.catalogKey : undefined,
+    messageSource: isCatalogBacked ? 'catalog' : 'backend',
+    catalogKey: isCatalogBacked ? viaApi.catalogKey : undefined,
     tone: viaApi?.tone ?? 'error',
     status,
     code: r.code,

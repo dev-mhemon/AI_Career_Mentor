@@ -1013,4 +1013,41 @@ describe("reactive ApiErrorSource resolution across locale switches", () => {
       localizeMappedError(consumedEn, { locale: "bn", messages: bn }).message,
     ).toBe(consumedResetCopy);
   });
+
+  it("preserves custom non-Bangla 403/423/429/5xx action errors as backend-sourced through mappedApiErrorSource and resolveApiError", () => {
+    const suspendedCopy = "Your account is suspended. Contact support.";
+    const mapped403 = mapActionResult(
+      { status: 403, error: suspendedCopy },
+      "en",
+    )!;
+    expect(mapped403.message).toBe(suspendedCopy);
+    expect(mapped403.messageSource).toBe("backend");
+    expect(mapped403.catalogKey).toBeUndefined();
+
+    const source403 = mappedApiErrorSource(mapped403);
+    expect(
+      resolveApiError(source403, { locale: "en", messages: en })?.message,
+    ).toBe(suspendedCopy);
+    expect(
+      resolveApiError(source403, { locale: "bn", messages: bn })?.message,
+    ).toBe(suspendedCopy);
+
+    const otherCases: Array<[number, string]> = [
+      [423, "Account temporarily locked by administrator for 30 minutes."],
+      [429, "Please wait 30 seconds before trying again."],
+      [503, "Scheduled maintenance window until 03:00 UTC."],
+    ];
+    for (const [status, customCopy] of otherCases) {
+      const mapped = mapActionResult({ status, error: customCopy }, "en")!;
+      expect(mapped.message).toBe(customCopy);
+      expect(mapped.messageSource).toBe("backend");
+      expect(mapped.catalogKey).toBeUndefined();
+      expect(
+        resolveApiError(mappedApiErrorSource(mapped), {
+          locale: "en",
+          messages: en,
+        })?.message,
+      ).toBe(customCopy);
+    }
+  });
 });

@@ -360,6 +360,7 @@ export function CareerProfileView({
     goalRevision: number;
     goal: CareerGoalResponse;
     targetLevel: CareerLevel | null;
+    hasExplicitTargetLevel: boolean;
   } | null>(null);
   const clarifyingGoalRef = useRef(clarifyingGoal);
   const goalsHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -385,12 +386,18 @@ export function CareerProfileView({
     });
 
     if (goalsPropChanged) {
+      const currentById = new Map(goals.map((g) => [g.id, g]));
       const incomingById = new Map(initialGoals.map((g) => [g.id, g]));
-      const changedOrRemovedIds = new Set<string>();
+      const changedGoalIds = new Set<string>();
       for (const currentGoal of goals) {
         const incomingMatch = incomingById.get(currentGoal.id);
         if (!incomingMatch || hasGoalSnapshotChanged(currentGoal, incomingMatch)) {
-          changedOrRemovedIds.add(currentGoal.id);
+          changedGoalIds.add(currentGoal.id);
+        }
+      }
+      for (const incomingGoal of initialGoals) {
+        if (!currentById.has(incomingGoal.id)) {
+          changedGoalIds.add(incomingGoal.id);
         }
       }
 
@@ -400,24 +407,27 @@ export function CareerProfileView({
           !refreshedClarifying ||
           !isEditableGoalStatus(refreshedClarifying.status)
         ) {
-          changedOrRemovedIds.add(clarifyingGoal.goal.id);
+          changedGoalIds.add(clarifyingGoal.goal.id);
           setClarifyingGoal(null);
         } else if (
           hasGoalSnapshotChanged(clarifyingGoal.goal, refreshedClarifying)
         ) {
-          changedOrRemovedIds.add(clarifyingGoal.goal.id);
+          changedGoalIds.add(clarifyingGoal.goal.id);
           setClarifyingGoal({
             ...clarifyingGoal,
             resetSeq: clarifyingGoal.resetSeq + 1,
             goalRevision: clarifyingGoal.goalRevision + 1,
             goal: refreshedClarifying,
+            targetLevel: clarifyingGoal.hasExplicitTargetLevel
+              ? clarifyingGoal.targetLevel
+              : (refreshedClarifying.target_level ?? null),
           });
         }
       }
 
-      if (changedOrRemovedIds.size > 0) {
+      if (changedGoalIds.size > 0) {
         const nextRscRevisions = { ...rscGoalRevisions };
-        for (const id of changedOrRemovedIds) {
+        for (const id of changedGoalIds) {
           nextRscRevisions[id] = (nextRscRevisions[id] ?? 0) + 1;
         }
         setRscGoalRevisions(nextRscRevisions);
@@ -468,6 +478,23 @@ export function CareerProfileView({
   useEffect(() => {
     clarifyingGoalRef.current = clarifyingGoal;
   }, [clarifyingGoal]);
+
+  const prevGoalsForPendingClearRef = useRef<CareerGoalResponse[]>(goals);
+  useEffect(() => {
+    const prevGoals = prevGoalsForPendingClearRef.current;
+    prevGoalsForPendingClearRef.current = goals;
+    const currentById = new Map(goals.map((g) => [g.id, g]));
+    for (const g of goals) {
+      if (!isEditableGoalStatus(g.status)) {
+        clearPendingGoalTargetLevel(g.id, userId);
+      }
+    }
+    for (const prevGoal of prevGoals) {
+      if (!currentById.has(prevGoal.id)) {
+        clearPendingGoalTargetLevel(prevGoal.id, userId);
+      }
+    }
+  }, [goals, userId]);
   const [isEditingSkills, setIsEditingSkills] = useState(false);
   const [isEditingPreferences, setIsEditingPreferences] = useState(false);
   const [pending, setPending] = useState(false);
@@ -544,6 +571,7 @@ export function CareerProfileView({
   function openClarifyingGoal(
     goal: CareerGoalResponse,
     targetLevel: CareerLevel | null,
+    hasExplicitTargetLevel: boolean,
   ) {
     activeAddSessionIdRef.current = null;
     clarifyingInstanceRef.current += 1;
@@ -553,6 +581,7 @@ export function CareerProfileView({
       goalRevision: getGoalRevision(goal.id),
       goal,
       targetLevel,
+      hasExplicitTargetLevel,
     });
   }
 
@@ -571,7 +600,14 @@ export function CareerProfileView({
       prev &&
       prev.goal.id === updatedGoal.id &&
       prev.goalRevision === capturedGoalRevision
-        ? { ...prev, goal: updatedGoal, goalRevision: nextRevision }
+        ? {
+            ...prev,
+            goal: updatedGoal,
+            goalRevision: nextRevision,
+            targetLevel: prev.hasExplicitTargetLevel
+              ? prev.targetLevel
+              : (updatedGoal.target_level ?? null),
+          }
         : prev,
     );
   }
@@ -709,18 +745,22 @@ export function CareerProfileView({
         const refreshedById = new Map(refreshedItems.map((g) => [g.id, g]));
         const reconciled: CareerGoalResponse[] = [];
         for (const item of refreshedItems) {
-          if (hasAdvanced(item.id) && prevById.has(item.id)) {
-            reconciled.push(prevById.get(item.id)!);
+          if (hasAdvanced(item.id)) {
+            const currentItem = prevById.get(item.id);
+            if (currentItem) {
+              reconciled.push(currentItem);
+            }
           } else {
             reconciled.push(item);
           }
         }
-        for (const localGoal of prev) {
-          if (!refreshedById.has(localGoal.id) && hasAdvanced(localGoal.id)) {
-            reconciled.unshift(localGoal);
-          }
-        }
-        return reconciled;
+        const preservedLocal = prev.filter(
+          (localGoal) =>
+            !refreshedById.has(localGoal.id) && hasAdvanced(localGoal.id),
+        );
+        return preservedLocal.length > 0
+          ? [...preservedLocal, ...reconciled]
+          : reconciled;
       });
       setNextCursor(refreshed.data.meta.next_cursor);
       if (editingId && !hasAdvanced(editingId)) {
@@ -750,6 +790,9 @@ export function CareerProfileView({
                   instanceId: nextInstanceId,
                   goalRevision: nextRevision,
                   goal: refreshedMatch,
+                  targetLevel: prev.hasExplicitTargetLevel
+                    ? prev.targetLevel
+                    : (refreshedMatch.target_level ?? null),
                 }
               : prev,
           );
@@ -1006,23 +1049,33 @@ export function CareerProfileView({
                 onLearningSettingsSaved={(updatedProfile) =>
                   mergeLearningSettingsProfile(updatedProfile, inlineAddSessionId)
                 }
-                onSuccess={({ goal: createdGoal, targetLevel }) => {
+                onSuccess={({ goal: createdGoal, targetLevel, targetLevelExplicit }) => {
                   const stillOwnsInteraction =
                     inlineAddSessionId !== null &&
                     activeAddSessionIdRef.current === inlineAddSessionId;
                   bumpGoalRevision(createdGoal.id);
-                  writePendingGoalTargetLevel(createdGoal.id, targetLevel, userId);
+                  if (targetLevelExplicit) {
+                    writePendingGoalTargetLevel(createdGoal.id, targetLevel, userId);
+                  }
                   setGoals((prev) => [
                     createdGoal,
                     ...prev.filter((g) => g.id !== createdGoal.id),
                   ]);
-                  setSelectedTargetLevels((prev) => ({
-                    ...prev,
-                    [createdGoal.id]: targetLevel,
-                  }));
+                  if (targetLevelExplicit) {
+                    setSelectedTargetLevels((prev) => ({
+                      ...prev,
+                      [createdGoal.id]: targetLevel,
+                    }));
+                  }
                   if (stillOwnsInteraction) {
                     closeAddGoalModal();
-                    openClarifyingGoal(createdGoal, targetLevel);
+                    openClarifyingGoal(
+                      createdGoal,
+                      targetLevelExplicit
+                        ? targetLevel
+                        : (createdGoal.target_level ?? null),
+                      targetLevelExplicit,
+                    );
                   }
                 }}
               />
@@ -1040,7 +1093,12 @@ export function CareerProfileView({
                 embedded
                 draftScope="inline"
                 goal={clarifyingGoal.goal}
-                initialTargetLevel={clarifyingGoal.targetLevel}
+                initialTargetLevel={
+                  clarifyingGoal.hasExplicitTargetLevel
+                    ? clarifyingGoal.targetLevel
+                    : null
+                }
+                initialTargetLevelExplicit={clarifyingGoal.hasExplicitTargetLevel}
                 userId={userId}
                 invoke={invoke}
                 onBack={() => setClarifyingGoal(null)}
@@ -1193,12 +1251,14 @@ export function CareerProfileView({
                         onSaveEdit={(e) => saveEdit(e, goal)}
                         onReviewOrClarify={() => {
                           closeAddGoalModal();
+                          const explicitLocalLevel =
+                            selectedTargetLevels[goal.id] ??
+                            readPendingGoalTargetLevels(userId)[goal.id] ??
+                            null;
                           openClarifyingGoal(
                             goal,
-                            selectedTargetLevels[goal.id] ??
-                              readPendingGoalTargetLevels(userId)[goal.id] ??
-                              goal.target_level ??
-                              null,
+                            explicitLocalLevel ?? goal.target_level ?? null,
+                            explicitLocalLevel !== null,
                           );
                         }}
                         onDiscontinue={() => setDiscontinueTarget(goal)}

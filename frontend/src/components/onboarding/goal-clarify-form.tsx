@@ -120,8 +120,10 @@ export function doesGoalMatchRole(
 export interface GoalClarifyFormProps {
   /** Goal loaded server-side from EP-C03 or passed from wizard state; `null` when unavailable. */
   goal: CareerGoalResponse | null;
-  /** Target career level selected in Step 4; falls back to `goal.suggested_level`. */
+  /** Target career level carried into Step 5; explicit local selections override `goal.target_level`, while inherited values yield to the latest server `goal.target_level`. */
   initialTargetLevel?: CareerLevel | null;
+  /** Whether `initialTargetLevel` reflects an explicit local selection rather than an inherited server snapshot. Defaults to `true` when `initialTargetLevel` is provided. */
+  initialTargetLevelExplicit?: boolean;
   /** Authenticated user ID for clearing account-scoped Step 4 drafts on confirmation. */
   userId?: string;
   /** Draft storage scope isolating onboarding Step 4 drafts from inline Career Profile add drafts. */
@@ -156,6 +158,7 @@ export interface GoalClarifyFormProps {
 export function GoalClarifyForm({
   goal: initialGoal,
   initialTargetLevel = null,
+  initialTargetLevelExplicit = true,
   userId,
   draftScope = 'onboarding',
   loadError,
@@ -219,10 +222,12 @@ export function GoalClarifyForm({
     () => null,
   );
   const draft = parseGoalDraft(rawDraft);
-  const persistedGoalLevel: CareerLevel | null =
-    goal && !goal.target_level
-      ? (readPendingGoalTargetLevels(userId)[goal.id] ?? null)
-      : null;
+  const isEditableGoal =
+    goal !== null &&
+    (goal.status === 'clarifying' || goal.status === 'awaiting_confirmation');
+  const persistedGoalLevel: CareerLevel | null = isEditableGoal
+    ? (readPendingGoalTargetLevels(userId)[goal.id] ?? null)
+    : null;
   const draftTargetLevel: CareerLevel | null =
     goal &&
     !goal.target_level &&
@@ -232,11 +237,17 @@ export function GoalClarifyForm({
       ? draft.targetLevel
       : null;
 
+  const explicitInitialTargetLevel: CareerLevel | null =
+    initialTargetLevelExplicit && initialTargetLevel ? initialTargetLevel : null;
+  const fallbackInitialTargetLevel: CareerLevel | null =
+    !initialTargetLevelExplicit && initialTargetLevel ? initialTargetLevel : null;
+
   const resolvedLevel: CareerLevel =
     draftTargetLevel ??
-    initialTargetLevel ??
+    explicitInitialTargetLevel ??
     persistedGoalLevel ??
     goal?.target_level ??
+    fallbackInitialTargetLevel ??
     goal?.suggested_level ??
     'junior';
   const answerError = validateBoundedText(
