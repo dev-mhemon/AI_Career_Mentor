@@ -9,7 +9,12 @@ import {
   type TechnologyUpdateDTO,
   type TechnologyUpdateListDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  mapApiError,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { AIExplanationCard } from '@/components/learning/ai-explanation-card';
 import { AIFeedbackComponent } from '@/components/feedback/ai-feedback-component';
@@ -73,7 +78,7 @@ type ScopedListState = {
   status: 'loading' | 'ready' | 'feature_disabled' | 'error';
   listData: TechnologyUpdateListDTO | null;
   nextCursor: string | null;
-  error: MappedError | null;
+  error: ApiErrorSource | null;
 };
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
@@ -85,7 +90,7 @@ export function TechUpdatesView({
   accessToken,
   technologyUpdateEnabled,
 }: TechUpdatesViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const [reloadTick, setReloadTick] = useState(0);
   const [activeFilter, setActiveFilter] = useState<TechUpdatesFilter>('all');
   const [subscribeNoticeOpen, setSubscribeNoticeOpen] = useState(false);
@@ -101,7 +106,7 @@ export function TechUpdatesView({
     token: string;
     fetchGen: number;
     loading: boolean;
-    error: MappedError | null;
+    error: ApiErrorSource | null;
   }>(() => ({
     token: accessToken,
     fetchGen: 0,
@@ -117,7 +122,7 @@ export function TechUpdatesView({
   }));
   const [actionErrorState, setActionErrorState] = useState<{
     token: string;
-    error: MappedError | null;
+    error: ApiErrorSource | null;
   }>(() => ({
     token: accessToken,
     error: null,
@@ -136,8 +141,8 @@ export function TechUpdatesView({
     seedUpdate: TechnologyUpdateDTO;
     detailUpdate: TechnologyUpdateDTO | null;
     loading: boolean;
-    detailError: MappedError | null;
-    readActionError: MappedError | null;
+    detailError: ApiErrorSource | null;
+    readActionError: ApiErrorSource | null;
   } | null>(null);
 
   const accessTokenRef = useRef(accessToken);
@@ -179,6 +184,9 @@ export function TechUpdatesView({
           return;
         }
         const mapped = mapApiError(err, { feature: 'technology_update' });
+        const errorSource = rawApiError(err, {
+          feature: 'technology_update',
+        });
         if (mapped.code === 'FEATURE_DISABLED') {
           setDetailModal(null);
           setScopedState({
@@ -186,7 +194,7 @@ export function TechUpdatesView({
             status: 'feature_disabled',
             listData: null,
             nextCursor: null,
-            error: mapped,
+            error: errorSource,
           });
           return;
         }
@@ -195,7 +203,7 @@ export function TechUpdatesView({
           status: 'error',
           listData: null,
           nextCursor: null,
-          error: mapped,
+          error: errorSource,
         });
       }
     })();
@@ -295,7 +303,9 @@ export function TechUpdatesView({
   const nextCursor =
     scopedState.token === accessToken ? scopedState.nextCursor : null;
   const initialError =
-    scopedState.token === accessToken ? scopedState.error : null;
+    scopedState.token === accessToken
+      ? resolveApiError(scopedState.error, { locale, messages })
+      : null;
 
   const loadingMore =
     loadMoreState.token === accessToken &&
@@ -304,14 +314,24 @@ export function TechUpdatesView({
   const loadMoreError =
     loadMoreState.token === accessToken &&
     loadMoreState.fetchGen === fetchGenRef.current
-      ? loadMoreState.error
+      ? resolveApiError(loadMoreState.error, { locale, messages })
       : null;
   const markingViewedIds =
     markingViewedByToken.token === accessToken
       ? markingViewedByToken.ids
       : EMPTY_STRING_SET;
   const actionError =
-    actionErrorState.token === accessToken ? actionErrorState.error : null;
+    actionErrorState.token === accessToken
+      ? resolveApiError(actionErrorState.error, { locale, messages })
+      : null;
+  const detailError = resolveApiError(detailModal?.detailError ?? null, {
+    locale,
+    messages,
+  });
+  const detailReadActionError = resolveApiError(
+    detailModal?.readActionError ?? null,
+    { locale, messages },
+  );
   const ratingsByUpdateId =
     ratingsState.token === accessToken ? ratingsState.byUpdateId : {};
 
@@ -433,7 +453,7 @@ export function TechUpdatesView({
         token: requestToken,
         fetchGen: requestFetchGen,
         loading: false,
-        error: mapApiError(err, { feature: 'technology_update' }),
+        error: rawApiError(err, { feature: 'technology_update' }),
       });
     }
   };
@@ -499,11 +519,11 @@ export function TechUpdatesView({
       if (requestToken !== accessTokenRef.current) {
         return;
       }
-      const mapped = mapApiError(err, { feature: 'technology_update' });
-      setActionErrorState({ token: requestToken, error: mapped });
+      const errorSource = rawApiError(err, { feature: 'technology_update' });
+      setActionErrorState({ token: requestToken, error: errorSource });
       setDetailModal((prev) =>
         prev && prev.token === requestToken && prev.updateId === update.id
-          ? { ...prev, readActionError: mapped }
+          ? { ...prev, readActionError: errorSource }
           : prev,
       );
     } finally {
@@ -603,7 +623,7 @@ export function TechUpdatesView({
           return {
             ...prev,
             loading: false,
-            detailError: mapApiError(err, { feature: 'technology_update' }),
+            detailError: rawApiError(err, { feature: 'technology_update' }),
           };
         });
       }
@@ -1074,15 +1094,15 @@ export function TechUpdatesView({
               </div>
             )}
 
-            {detailModal.detailError && (
+            {detailError && (
               <Alert variant="warning" role="alert">
-                {detailModal.detailError.message}
+                {detailError.message}
               </Alert>
             )}
 
-            {detailModal.readActionError && (
+            {detailReadActionError && (
               <Alert variant="warning" role="alert">
-                {detailModal.readActionError.message}
+                {detailReadActionError.message}
               </Alert>
             )}
 

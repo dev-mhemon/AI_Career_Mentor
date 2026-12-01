@@ -6,7 +6,11 @@ import {
   type CareerLevel,
   type SkillProgressDetailDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatDate, formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -63,7 +67,7 @@ export function SkillDetailDrawer({
   roadmapNamesById,
   onClose,
 }: SkillDetailDrawerProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const [reloadTick, setReloadTick] = useState(0);
   const [detailState, setDetailState] = useState<{
     key: string;
@@ -71,7 +75,7 @@ export function SkillDetailDrawer({
   } | null>(null);
   const [errorState, setErrorState] = useState<{
     key: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
 
   const requestGenRef = useRef(0);
@@ -101,7 +105,7 @@ export function SkillDetailDrawer({
         if (gen !== requestGenRef.current || controller.signal.aborted) {
           return;
         }
-        setErrorState({ key: requestKey, error: mapApiError(err) });
+        setErrorState({ key: requestKey, error: rawApiError(err) });
       });
 
     return () => {
@@ -112,7 +116,9 @@ export function SkillDetailDrawer({
   const activeDetail =
     detailState && detailState.key === requestKey ? detailState.detail : null;
   const activeError =
-    errorState && errorState.key === requestKey ? errorState.error : null;
+    errorState && errorState.key === requestKey
+      ? resolveApiError(errorState.error, { locale, messages })
+      : null;
   const isLoading = open && Boolean(skillId) && !activeDetail && !activeError;
 
   const formatEvidenceDate = (iso: string | null): string => {

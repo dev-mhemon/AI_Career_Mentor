@@ -10,7 +10,11 @@ import {
   type RoadmapSummaryDTO,
   type TodayResponseDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -62,7 +66,7 @@ export function DashboardLearningSection({
   dailyPlanEnabled,
   preferredDailyHours,
 }: DashboardLearningSectionProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const [roadmapsOverride, setRoadmapsOverride] = useState<{
     base: RoadmapSummaryDTO[];
@@ -78,8 +82,10 @@ export function DashboardLearningSection({
   } | null>(null);
   const [refreshingToday, setRefreshingToday] = useState(false);
   const [focusingId, setFocusingId] = useState<string | null>(null);
-  const [focusError, setFocusError] = useState<MappedError | null>(null);
+  const [focusErrorSource, setFocusErrorSource] =
+    useState<ApiErrorSource | null>(null);
   const [focusNotice, setFocusNotice] = useState<string | null>(null);
+  const focusError = resolveApiError(focusErrorSource, { locale, messages });
   const [hoursModalTarget, setHoursModalTarget] = useState<{
     roadmapId: string;
     roadmapTitle?: string;
@@ -143,7 +149,7 @@ export function DashboardLearningSection({
       return;
     }
     setFocusingId(roadmap.id);
-    setFocusError(null);
+    setFocusErrorSource(null);
     setFocusNotice(null);
     try {
       const res = await focusRoadmap(accessToken, roadmap.id);
@@ -196,7 +202,7 @@ export function DashboardLearningSection({
         router.refresh();
       }
     } catch (err) {
-      setFocusError(mapApiError(err));
+      setFocusErrorSource(rawApiError(err));
     } finally {
       setFocusingId(null);
     }

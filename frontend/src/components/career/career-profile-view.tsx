@@ -1,6 +1,13 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent, type SVGProps } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type SVGProps,
+} from 'react';
 import type {
   CareerGoalResponse,
   CareerLevel,
@@ -10,11 +17,13 @@ import type {
   JobStatusDTO,
   ProfileResponse,
 } from '@/lib/api/client';
-import { ApiError } from '@/lib/api/client';
+import { ApiError, NetworkError } from '@/lib/api/client';
 import {
-  mapApiError,
+  mappedApiErrorSource,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
   type M05Invoke,
-  type MappedError,
 } from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
@@ -42,12 +51,152 @@ import { CareerSkillsSection } from './career-skills-section';
 
 export const MAX_ACTIVE_GOALS = 3;
 
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 const STATUS_ORDER: readonly GoalStatus[] = [
   'confirmed',
   'awaiting_confirmation',
   'clarifying',
   'discontinued',
 ];
+
+function isEditableGoalStatus(status: GoalStatus): boolean {
+  return status === 'clarifying' || status === 'awaiting_confirmation';
+}
+
+function hasGoalSnapshotChanged(
+  current: CareerGoalResponse,
+  refreshed: CareerGoalResponse,
+): boolean {
+  if (
+    current.id !== refreshed.id ||
+    current.status !== refreshed.status ||
+    current.goal_text !== refreshed.goal_text ||
+    current.clarification_round !== refreshed.clarification_round ||
+    current.clarification_question !== refreshed.clarification_question ||
+    current.proposed_role?.canonical_role_id !==
+      refreshed.proposed_role?.canonical_role_id ||
+    current.proposed_role?.name !== refreshed.proposed_role?.name ||
+    current.suggested_level !== refreshed.suggested_level ||
+    current.target_level !== refreshed.target_level ||
+    current.roadmap_id !== refreshed.roadmap_id ||
+    current.created_at !== refreshed.created_at ||
+    current.alternative_roles.length !== refreshed.alternative_roles.length
+  ) {
+    return true;
+  }
+  for (let i = 0; i < current.alternative_roles.length; i += 1) {
+    const prevRole = current.alternative_roles[i];
+    const nextRole = refreshed.alternative_roles[i];
+    if (
+      prevRole.canonical_role_id !== nextRole?.canonical_role_id ||
+      prevRole.name !== nextRole?.name ||
+      prevRole.rationale !== nextRole?.rationale
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function haveGoalListsChanged(
+  prev: readonly CareerGoalResponse[],
+  next: readonly CareerGoalResponse[],
+): boolean {
+  if (prev.length !== next.length) {
+    return true;
+  }
+  for (let i = 0; i < prev.length; i += 1) {
+    if (hasGoalSnapshotChanged(prev[i], next[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function haveStringListsChanged(
+  prev: readonly string[],
+  next: readonly string[],
+): boolean {
+  if (prev.length !== next.length) {
+    return true;
+  }
+  for (let i = 0; i < prev.length; i += 1) {
+    if (prev[i] !== next[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasProfileSnapshotChanged(
+  prev: ProfileResponse | null,
+  next: ProfileResponse | null,
+): boolean {
+  if (prev === next) {
+    return false;
+  }
+  if (!prev || !next) {
+    return true;
+  }
+  if (
+    prev.updated_at !== next.updated_at ||
+    prev.current_role !== next.current_role ||
+    prev.education !== next.education ||
+    prev.education_level !== next.education_level ||
+    prev.experience_level !== next.experience_level ||
+    prev.existing_skills_none !== next.existing_skills_none ||
+    prev.learning_preference !== next.learning_preference ||
+    prev.preferred_daily_hours !== next.preferred_daily_hours ||
+    prev.timezone !== next.timezone ||
+    prev.timezone_detected !== next.timezone_detected ||
+    prev.profile_complete !== next.profile_complete ||
+    prev.progress_initialization !== next.progress_initialization ||
+    prev.existing_skills.length !== next.existing_skills.length ||
+    haveStringListsChanged(
+      prev.active_career_goal_ids,
+      next.active_career_goal_ids,
+    ) ||
+    haveStringListsChanged(prev.missing_fields, next.missing_fields)
+  ) {
+    return true;
+  }
+  for (let i = 0; i < prev.existing_skills.length; i += 1) {
+    const prevSkill = prev.existing_skills[i];
+    const nextSkill = next.existing_skills[i];
+    if (
+      prevSkill.skill_id !== nextSkill?.skill_id ||
+      prevSkill.name !== nextSkill?.name
+    ) {
+      return true;
+    }
+  }
+  const prevUnresolved = prev.unresolved_skills ?? [];
+  const nextUnresolved = next.unresolved_skills ?? [];
+  if (prevUnresolved.length !== nextUnresolved.length) {
+    return true;
+  }
+  for (let i = 0; i < prevUnresolved.length; i += 1) {
+    const prevItem = prevUnresolved[i];
+    const nextItem = nextUnresolved[i];
+    if (
+      prevItem.input !== nextItem?.input ||
+      prevItem.candidates.length !== nextItem.candidates.length
+    ) {
+      return true;
+    }
+    for (let j = 0; j < prevItem.candidates.length; j += 1) {
+      if (
+        prevItem.candidates[j].skill_id !== nextItem.candidates[j]?.skill_id ||
+        prevItem.candidates[j].name !== nextItem.candidates[j]?.name
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 function PlusIcon({ className, ...props }: SVGProps<SVGSVGElement>) {
   return (
@@ -171,10 +320,23 @@ export function CareerProfileView({
   userId,
   invoke,
 }: CareerProfileViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
+  const [syncedInitialProps, setSyncedInitialProps] = useState<{
+    goals: CareerGoalResponse[];
+    profile: ProfileResponse | null;
+    nextCursor: string | null;
+  }>(() => ({
+    goals: initialGoals,
+    profile: initialProfile,
+    nextCursor: initialNextCursor,
+  }));
   const [goals, setGoals] = useState<CareerGoalResponse[]>(initialGoals);
   const [profile, setProfile] = useState<ProfileResponse | null>(initialProfile);
   const [nextCursor, setNextCursor] = useState<string | null>(initialNextCursor);
+  const [snapshotGeneration, setSnapshotGeneration] = useState(0);
+  const [rscGoalRevisions, setRscGoalRevisions] = useState<
+    Record<string, number>
+  >({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [editTouched, setEditTouched] = useState(false);
@@ -187,24 +349,130 @@ export function CareerProfileView({
   const learningSettingsAppliedSessionRef = useRef(0);
   const clarifyingInstanceRef = useRef(0);
   const goalMutationRevisionsRef = useRef(new Map<string, number>());
+  const snapshotGenerationRef = useRef(0);
+  const rscGoalRevisionsRef = useRef<Record<string, number>>({});
   const [selectedTargetLevels, setSelectedTargetLevels] = useState<
     Record<string, CareerLevel>
   >({});
   const [clarifyingGoal, setClarifyingGoal] = useState<{
     instanceId: number;
+    resetSeq: number;
     goalRevision: number;
     goal: CareerGoalResponse;
     targetLevel: CareerLevel | null;
   } | null>(null);
   const clarifyingGoalRef = useRef(clarifyingGoal);
   const goalsHeadingRef = useRef<HTMLHeadingElement | null>(null);
+
+  if (
+    syncedInitialProps.goals !== initialGoals ||
+    syncedInitialProps.profile !== initialProfile ||
+    syncedInitialProps.nextCursor !== initialNextCursor
+  ) {
+    const goalsPropChanged =
+      syncedInitialProps.goals !== initialGoals &&
+      haveGoalListsChanged(syncedInitialProps.goals, initialGoals);
+    const cursorPropChanged =
+      syncedInitialProps.nextCursor !== initialNextCursor;
+    const profilePropChanged =
+      syncedInitialProps.profile !== initialProfile &&
+      hasProfileSnapshotChanged(syncedInitialProps.profile, initialProfile);
+
+    setSyncedInitialProps({
+      goals: initialGoals,
+      profile: initialProfile,
+      nextCursor: initialNextCursor,
+    });
+
+    if (goalsPropChanged) {
+      const incomingById = new Map(initialGoals.map((g) => [g.id, g]));
+      const changedOrRemovedIds = new Set<string>();
+      for (const currentGoal of goals) {
+        const incomingMatch = incomingById.get(currentGoal.id);
+        if (!incomingMatch || hasGoalSnapshotChanged(currentGoal, incomingMatch)) {
+          changedOrRemovedIds.add(currentGoal.id);
+        }
+      }
+
+      if (clarifyingGoal !== null) {
+        const refreshedClarifying = incomingById.get(clarifyingGoal.goal.id);
+        if (
+          !refreshedClarifying ||
+          !isEditableGoalStatus(refreshedClarifying.status)
+        ) {
+          changedOrRemovedIds.add(clarifyingGoal.goal.id);
+          setClarifyingGoal(null);
+        } else if (
+          hasGoalSnapshotChanged(clarifyingGoal.goal, refreshedClarifying)
+        ) {
+          changedOrRemovedIds.add(clarifyingGoal.goal.id);
+          setClarifyingGoal({
+            ...clarifyingGoal,
+            resetSeq: clarifyingGoal.resetSeq + 1,
+            goalRevision: clarifyingGoal.goalRevision + 1,
+            goal: refreshedClarifying,
+          });
+        }
+      }
+
+      if (changedOrRemovedIds.size > 0) {
+        const nextRscRevisions = { ...rscGoalRevisions };
+        for (const id of changedOrRemovedIds) {
+          nextRscRevisions[id] = (nextRscRevisions[id] ?? 0) + 1;
+        }
+        setRscGoalRevisions(nextRscRevisions);
+      }
+
+      setGoals(initialGoals);
+      if (
+        editingId !== null &&
+        !initialGoals.some(
+          (g) => g.id === editingId && isEditableGoalStatus(g.status),
+        )
+      ) {
+        setEditingId(null);
+      }
+
+      const staleTargetLevelIds = Object.keys(selectedTargetLevels).filter(
+        (id) => {
+          const match = incomingById.get(id);
+          return !match || !isEditableGoalStatus(match.status);
+        },
+      );
+      if (staleTargetLevelIds.length > 0) {
+        const nextSelected = { ...selectedTargetLevels };
+        for (const id of staleTargetLevelIds) {
+          delete nextSelected[id];
+        }
+        setSelectedTargetLevels(nextSelected);
+      }
+    }
+
+    if (goalsPropChanged || cursorPropChanged) {
+      setNextCursor(initialNextCursor);
+      setSnapshotGeneration(snapshotGeneration + 1);
+    }
+    if (profilePropChanged) {
+      setProfile(initialProfile);
+    }
+  }
+
+  useIsomorphicLayoutEffect(() => {
+    snapshotGenerationRef.current = snapshotGeneration;
+  }, [snapshotGeneration]);
+
+  useIsomorphicLayoutEffect(() => {
+    rscGoalRevisionsRef.current = rscGoalRevisions;
+  }, [rscGoalRevisions]);
+
   useEffect(() => {
     clarifyingGoalRef.current = clarifyingGoal;
   }, [clarifyingGoal]);
   const [isEditingSkills, setIsEditingSkills] = useState(false);
   const [isEditingPreferences, setIsEditingPreferences] = useState(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<MappedError | null>(null);
+  const [errorSource, setErrorSource] = useState<ApiErrorSource | null>(null);
+  const error = resolveApiError(errorSource, { locale, messages });
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
 
   function showSuccessToast(message: string) {
@@ -261,13 +529,16 @@ export function CareerProfileView({
   }
 
   function getGoalRevision(goalId: string): number {
-    return goalMutationRevisionsRef.current.get(goalId) ?? 0;
+    return (
+      (goalMutationRevisionsRef.current.get(goalId) ?? 0) +
+      (rscGoalRevisionsRef.current[goalId] ?? 0)
+    );
   }
 
   function bumpGoalRevision(goalId: string): number {
-    const next = getGoalRevision(goalId) + 1;
-    goalMutationRevisionsRef.current.set(goalId, next);
-    return next;
+    const nextLocal = (goalMutationRevisionsRef.current.get(goalId) ?? 0) + 1;
+    goalMutationRevisionsRef.current.set(goalId, nextLocal);
+    return nextLocal + (rscGoalRevisionsRef.current[goalId] ?? 0);
   }
 
   function openClarifyingGoal(
@@ -278,6 +549,7 @@ export function CareerProfileView({
     clarifyingInstanceRef.current += 1;
     setClarifyingGoal({
       instanceId: clarifyingInstanceRef.current,
+      resetSeq: 0,
       goalRevision: getGoalRevision(goal.id),
       goal,
       targetLevel,
@@ -339,47 +611,12 @@ export function CareerProfileView({
     locale,
   );
 
-  function isEditableGoalStatus(status: GoalStatus): boolean {
-    return status === 'clarifying' || status === 'awaiting_confirmation';
-  }
-
-  function hasGoalSnapshotChanged(
-    current: CareerGoalResponse,
-    refreshed: CareerGoalResponse,
-  ): boolean {
-    if (
-      current.status !== refreshed.status ||
-      current.goal_text !== refreshed.goal_text ||
-      current.clarification_round !== refreshed.clarification_round ||
-      current.clarification_question !== refreshed.clarification_question ||
-      current.proposed_role?.canonical_role_id !==
-        refreshed.proposed_role?.canonical_role_id ||
-      current.proposed_role?.name !== refreshed.proposed_role?.name ||
-      current.suggested_level !== refreshed.suggested_level ||
-      current.target_level !== refreshed.target_level ||
-      current.alternative_roles.length !== refreshed.alternative_roles.length
-    ) {
-      return true;
-    }
-    for (let i = 0; i < current.alternative_roles.length; i += 1) {
-      const prevRole = current.alternative_roles[i];
-      const nextRole = refreshed.alternative_roles[i];
-      if (
-        prevRole.canonical_role_id !== nextRole?.canonical_role_id ||
-        prevRole.name !== nextRole?.name
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   function startEdit(goal: CareerGoalResponse) {
     if (!isEditableGoalStatus(goal.status)) return;
     setEditingId(goal.id);
     setEditText(goal.goal_text);
     setEditTouched(false);
-    setError(null);
+    setErrorSource(null);
   }
 
   async function saveEdit(event: FormEvent<HTMLFormElement>, goal: CareerGoalResponse) {
@@ -388,7 +625,7 @@ export function CareerProfileView({
     if (!isEditableGoalStatus(goal.status) || editError !== null || pending) return;
     const capturedRevision = getGoalRevision(goal.id);
     setPending(true);
-    setError(null);
+    setErrorSource(null);
     let result: Awaited<ReturnType<typeof invoke<'updateCareerGoal'>>>;
     try {
       result = await invoke('updateCareerGoal', {
@@ -397,7 +634,10 @@ export function CareerProfileView({
       });
     } catch (err) {
       setPending(false);
-      setError(mapApiError(err, { locale }));
+      if (getGoalRevision(goal.id) !== capturedRevision) {
+        return;
+      }
+      setErrorSource(rawApiError(err));
       return;
     }
     setPending(false);
@@ -405,7 +645,7 @@ export function CareerProfileView({
       return;
     }
     if (!result.ok) {
-      setError(result.error);
+      setErrorSource(mappedApiErrorSource(result.error));
       return;
     }
     bumpGoalRevision(goal.id);
@@ -419,25 +659,26 @@ export function CareerProfileView({
     const target = discontinueTarget;
     if (!target || pending) return;
     setPending(true);
-    setError(null);
+    setErrorSource(null);
     let result: Awaited<ReturnType<typeof invoke<'deleteCareerGoal'>>>;
     try {
       result = await invoke('deleteCareerGoal', { id: target.id });
     } catch (err) {
       setPending(false);
       setDiscontinueTarget(null);
-      setError(mapApiError(err, { locale }));
+      setErrorSource(rawApiError(err));
       return;
     }
     if (!result.ok) {
       setPending(false);
       setDiscontinueTarget(null);
-      setError(result.error);
+      setErrorSource(mappedApiErrorSource(result.error));
       return;
     }
     bumpGoalRevision(target.id);
     clearPendingGoalTargetLevel(target.id, userId);
-    const snapshotRevisions = new Map(goalMutationRevisionsRef.current);
+    const snapshotLocalRevisions = new Map(goalMutationRevisionsRef.current);
+    const snapshotRscRevisions = { ...rscGoalRevisionsRef.current };
     let refreshed: Awaited<ReturnType<typeof invoke<'listCareerGoals'>>> | null = null;
     try {
       refreshed = await invoke('listCareerGoals', { limit: 100 });
@@ -448,11 +689,16 @@ export function CareerProfileView({
     setDiscontinueTarget(null);
     if (refreshed?.ok) {
       const refreshedItems = refreshed.data.items;
-      // Pre-compute every goal whose local revision advanced while refresh was in flight
+      // Pre-compute every goal whose local or RSC revision advanced while refresh was in flight
       // BEFORE applying any refresh-driven revision bumps, and reuse this single snapshot everywhere.
       const advancedGoalIds = new Set<string>();
       for (const [goalId, rev] of goalMutationRevisionsRef.current.entries()) {
-        if (rev > (snapshotRevisions.get(goalId) ?? 0)) {
+        if (rev > (snapshotLocalRevisions.get(goalId) ?? 0)) {
+          advancedGoalIds.add(goalId);
+        }
+      }
+      for (const [goalId, rev] of Object.entries(rscGoalRevisionsRef.current)) {
+        if (rev > (snapshotRscRevisions[goalId] ?? 0)) {
           advancedGoalIds.add(goalId);
         }
       }
@@ -551,23 +797,54 @@ export function CareerProfileView({
 
   async function loadMore() {
     if (!nextCursor || pending) return;
+    const capturedGeneration = snapshotGenerationRef.current;
     setPending(true);
-    setError(null);
+    setErrorSource(null);
     let result: Awaited<ReturnType<typeof invoke<'listCareerGoals'>>>;
     try {
       result = await invoke('listCareerGoals', { limit: 100, cursor: nextCursor });
     } catch (err) {
       setPending(false);
-      setError(mapApiError(err, { locale }));
+      if (snapshotGenerationRef.current !== capturedGeneration) {
+        return;
+      }
+      setErrorSource(rawApiError(err));
       return;
     }
     setPending(false);
+    if (snapshotGenerationRef.current !== capturedGeneration) {
+      return;
+    }
     if (!result.ok) {
-      setError(result.error);
+      setErrorSource(mappedApiErrorSource(result.error));
       return;
     }
     setGoals((prev) => [...prev, ...result.data.items]);
     setNextCursor(result.data.meta.next_cursor);
+  }
+
+  function toClientError(mapped: {
+    status: number | null;
+    message: string;
+    messageSource?: 'catalog' | 'backend';
+    catalogKey?: string;
+    code?: string;
+    requestId?: string;
+    retryable: boolean;
+    retryAfterSeconds: number | null;
+  }): Error {
+    if (mapped.status === null && mapped.catalogKey === 'errors.network') {
+      return new NetworkError();
+    }
+    return new ApiError(
+      mapped.status ?? 500,
+      mapped.messageSource === 'catalog' ? '' : mapped.message,
+      mapped.code,
+      mapped.requestId,
+      [],
+      mapped.retryable,
+      mapped.retryAfterSeconds,
+    );
   }
 
   async function invokeGenerateRoadmap(
@@ -576,15 +853,7 @@ export function CareerProfileView({
   ): Promise<JobAcceptedDTO> {
     const res = await invoke('generateRoadmap', { body, idempotencyKey });
     if (!res.ok) {
-      throw new ApiError(
-        res.error.status ?? 500,
-        res.error.message,
-        res.error.code,
-        res.error.requestId,
-        [],
-        res.error.retryable,
-        res.error.retryAfterSeconds,
-      );
+      throw toClientError(res.error);
     }
     return res.data;
   }
@@ -592,15 +861,7 @@ export function CareerProfileView({
   async function invokePollJobStatus(jobId: string): Promise<JobStatusDTO> {
     const res = await invoke('getJobStatus', { jobId });
     if (!res.ok) {
-      throw new ApiError(
-        res.error.status ?? 500,
-        res.error.message,
-        res.error.code,
-        res.error.requestId,
-        [],
-        res.error.retryable,
-        res.error.retryAfterSeconds,
-      );
+      throw toClientError(res.error);
     }
     return res.data;
   }
@@ -775,7 +1036,7 @@ export function CareerProfileView({
             >
               <InlineGoalStepHeader currentStep={2} />
               <GoalClarifyForm
-                key={`${clarifyingGoal.goal.id}:${clarifyingGoal.instanceId}`}
+                key={`${clarifyingGoal.goal.id}:${clarifyingGoal.instanceId}:${clarifyingGoal.resetSeq}`}
                 embedded
                 draftScope="inline"
                 goal={clarifyingGoal.goal}

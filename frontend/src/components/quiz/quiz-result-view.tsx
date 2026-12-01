@@ -22,7 +22,12 @@ import {
   type QuizResultMcqQuestionDTO,
   type SavedQuizAnswerDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  mapApiError,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { SkillProgressBadge } from '@/components/progress/skill-progress-badge';
 import { AILoadingState } from '@/components/ui/ai-loading-state';
@@ -95,12 +100,12 @@ export function QuizResultView({
   aiPracticeReviewEnabled = true,
   onNavigateAttempt,
 }: QuizResultViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const [reloadTick, setReloadTick] = useState(0);
   const [fetchState, setFetchState] = useState<
     | { key: string; status: 'loaded'; result: QuizResultDTO }
-    | { key: string; status: 'error'; error: MappedError }
+    | { key: string; status: 'error'; error: ApiErrorSource }
     | null
   >(null);
   const [liveResultOverride, setLiveResultOverride] = useState<{
@@ -111,7 +116,7 @@ export function QuizResultView({
     Record<string, PracticeFeedbackDTO>
   >({});
   const [feedbackLoadErrorById, setFeedbackLoadErrorById] = useState<
-    Record<string, string>
+    Record<string, ApiErrorSource>
   >({});
   const [feedbackRetryTick, setFeedbackRetryTick] = useState(0);
   const [polledReadyReviewIds, setPolledReadyReviewIds] = useState<string[]>(
@@ -119,7 +124,7 @@ export function QuizResultView({
   );
   const [retryingReviewId, setRetryingReviewId] = useState<string | null>(null);
   const [reviewErrorById, setReviewErrorById] = useState<
-    Record<string, string>
+    Record<string, ApiErrorSource>
   >({});
   const [expiredReviewIds, setExpiredReviewIds] = useState<
     Record<string, boolean>
@@ -132,9 +137,12 @@ export function QuizResultView({
   );
   const retryingQuiz = retryingQuizScope === scope;
   const [retryQuizJob, setRetryQuizJob] = useState<JobAcceptedDTO | null>(null);
-  const [retryQuizError, setRetryQuizError] = useState<MappedError | null>(
-    null,
-  );
+  const [retryQuizErrorSource, setRetryQuizErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const retryQuizError = resolveApiError(retryQuizErrorSource, {
+    locale,
+    messages,
+  });
   const [retryCooldownUntilMs, setRetryCooldownUntilMs] = useState<number>(0);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -181,7 +189,9 @@ export function QuizResultView({
         ? activeFetchState.result
         : null;
   const loadError =
-    activeFetchState?.status === 'error' ? activeFetchState.error : null;
+    activeFetchState?.status === 'error'
+      ? resolveApiError(activeFetchState.error, { locale, messages })
+      : null;
 
   // Cooldown ticker for 429 rate-limit enforcement
   useEffect(() => {
@@ -225,7 +235,7 @@ export function QuizResultView({
         setFetchState({
           key: requestKey,
           status: 'error',
-          error: mapApiError(err),
+          error: rawApiError(err),
         });
       });
 
@@ -299,7 +309,7 @@ export function QuizResultView({
           failedFeedbackIdsRef.current.add(revId);
           setFeedbackLoadErrorById((prev) => ({
             ...prev,
-            [revId]: mapApiError(err).message,
+            [revId]: rawApiError(err),
           }));
         })
         .finally(() => {
@@ -492,7 +502,7 @@ export function QuizResultView({
         }
         setReviewErrorById((prev) => ({
           ...prev,
-          [reviewId]: mapped.message,
+          [reviewId]: rawApiError(err),
         }));
       } finally {
         if (mountedRef.current) {
@@ -531,7 +541,7 @@ export function QuizResultView({
     }
     const capturedScope = currentScopeRef.current;
     setRetryingQuizScope(capturedScope);
-    setRetryQuizError(null);
+    setRetryQuizErrorSource(null);
 
     if (!retryIdemKeyRef.current) {
       retryIdemKeyRef.current = createIdempotencyKey();
@@ -569,7 +579,7 @@ export function QuizResultView({
         setNowMs(now);
         setRetryCooldownUntilMs(now + mapped.retryAfterSeconds * 1_000);
       }
-      setRetryQuizError(mapped);
+      setRetryQuizErrorSource(rawApiError(err));
     } finally {
       if (mountedRef.current) {
         setRetryingQuizScope((prev) => (prev === capturedScope ? null : prev));
@@ -865,10 +875,20 @@ export function QuizResultView({
                   aiPracticeReviewEnabled={aiPracticeReviewEnabled}
                   retrying={retryingReviewId === revId}
                   retryErrorMessage={
-                    revId ? (reviewErrorById[revId] ?? null) : null
+                    revId
+                      ? (resolveApiError(reviewErrorById[revId] ?? null, {
+                          locale,
+                          messages,
+                        })?.message ?? null)
+                      : null
                   }
                   feedbackLoadError={
-                    revId ? (feedbackLoadErrorById[revId] ?? null) : null
+                    revId
+                      ? (resolveApiError(
+                          feedbackLoadErrorById[revId] ?? null,
+                          { locale, messages },
+                        )?.message ?? null)
+                      : null
                   }
                   isRawTextExpired={
                     revId ? Boolean(expiredReviewIds[revId]) : false

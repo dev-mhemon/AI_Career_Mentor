@@ -22,7 +22,12 @@ import {
   type RoadmapPhaseDTO,
   type SkillGapType,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+  type MappedError,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { AILoadingState } from '@/components/ui/ai-loading-state';
 import { Alert } from '@/components/ui/alert';
@@ -76,7 +81,11 @@ export interface RoadmapDraftViewProps {
 
 type DraftFetchState =
   | { key: string; status: 'loaded'; draft: RoadmapDetailDTO }
-  | { key: string; status: 'error'; error: MappedError };
+  | { key: string; status: 'error'; error: ApiErrorSource };
+
+type TerminalJobErrorSource =
+  | ApiErrorSource
+  | { kind: 'terminal_fallback'; message: string | null };
 
 type ActiveDraftJob =
   | { kind: 'refresh'; job: JobAcceptedDTO; payload: RevisionRequestDTO }
@@ -208,7 +217,7 @@ export function RoadmapDraftView({
   pollJobStatus,
   onLockedNavigate,
 }: RoadmapDraftViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const instructionId = useId();
   const instructionHelpId = useId();
@@ -232,11 +241,28 @@ export function RoadmapDraftView({
   const [forcedLargeVersion, setForcedLargeVersion] = useState<string | null>(
     null,
   );
-  const [actionError, setActionError] = useState<MappedError | null>(null);
-  const [terminalJobError, setTerminalJobError] = useState<MappedError | null>(
-    null,
-  );
+  const [actionErrorSource, setActionErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const [terminalJobErrorSource, setTerminalJobErrorSource] =
+    useState<TerminalJobErrorSource | null>(null);
   const [actionErrorResetKey, setActionErrorResetKey] = useState(0);
+  const actionError = resolveApiError(actionErrorSource, { locale, messages });
+  const terminalJobError: MappedError | null =
+    terminalJobErrorSource === null
+      ? null
+      : terminalJobErrorSource.kind === 'terminal_fallback'
+        ? {
+            message:
+              terminalJobErrorSource.message ||
+              t('roadmap.draft.terminalJobFallback'),
+            tone: 'error',
+            status: null,
+            fieldErrors: {},
+            retryAfterSeconds: null,
+            retryable: false,
+            requiresSignIn: false,
+          }
+        : resolveApiError(terminalJobErrorSource, { locale, messages });
 
   const pendingRevisionKeyRef = useRef<{ signature: string; key: string } | null>(
     null,
@@ -277,7 +303,7 @@ export function RoadmapDraftView({
         setFetchState({
           key: requestKey,
           status: 'error',
-          error: mapApiError(err),
+          error: rawApiError(err),
         });
       });
 
@@ -296,7 +322,10 @@ export function RoadmapDraftView({
 
   const isLoading = activeState === null;
   const draft = activeState?.status === 'loaded' ? activeState.draft : null;
-  const loadError = activeState?.status === 'error' ? activeState.error : null;
+  const loadError =
+    activeState?.status === 'error'
+      ? resolveApiError(activeState.error, { locale, messages })
+      : null;
 
   const { phases, titleById } = useMemo(
     () =>
@@ -342,8 +371,8 @@ export function RoadmapDraftView({
 
     pendingRevisionKeyRef.current = { signature, key: idempotencyKey };
     setSubmittingRevision(true);
-    setActionError(null);
-    setTerminalJobError(null);
+    setActionErrorSource(null);
+    setTerminalJobErrorSource(null);
 
     try {
       const job = await reviseRoadmap(
@@ -361,7 +390,7 @@ export function RoadmapDraftView({
       ) {
         pendingRevisionKeyRef.current = null;
       }
-      setActionError(mapApiError(err));
+      setActionErrorSource(rawApiError(err));
       setActionErrorResetKey((prev) => prev + 1);
     } finally {
       setSubmittingRevision(false);
@@ -426,8 +455,8 @@ export function RoadmapDraftView({
     setActiveJob(null);
     setInstruction('');
     setInstructionError(null);
-    setActionError(null);
-    setTerminalJobError(null);
+    setActionErrorSource(null);
+    setTerminalJobErrorSource(null);
     setConfirmedLargeVersion(null);
     setForcedLargeVersion(null);
     setReloadTick((prev) => prev + 1);
@@ -470,8 +499,8 @@ export function RoadmapDraftView({
       !status.error?.retryable
     ) {
       const code = status.error?.code;
-      const mapped: MappedError = code
-        ? mapApiError(
+      const errorSource: TerminalJobErrorSource = code
+        ? rawApiError(
             new ApiError(
               409,
               status.error?.message ?? '',
@@ -482,17 +511,11 @@ export function RoadmapDraftView({
             ),
           )
         : {
-            message:
-              status.error?.message || t('roadmap.draft.terminalJobFallback'),
-            tone: 'error',
-            status: null,
-            fieldErrors: {},
-            retryAfterSeconds: null,
-            retryable: false,
-            requiresSignIn: false,
+            kind: 'terminal_fallback',
+            message: status.error?.message || null,
           };
       setActiveJob(null);
-      setTerminalJobError(mapped);
+      setTerminalJobErrorSource(errorSource);
     }
     return status;
   };
@@ -528,7 +551,7 @@ export function RoadmapDraftView({
 
     pendingLockKeyRef.current = { signature, key: idempotencyKey };
     setLockState('locking');
-    setActionError(null);
+    setActionErrorSource(null);
 
     try {
       const locked = await lockRoadmap(
@@ -563,7 +586,7 @@ export function RoadmapDraftView({
           setForcedLargeVersion(`${draft.id}:${draft.version_no}`);
         }
       }
-      setActionError(mapApiError(err));
+      setActionErrorSource(rawApiError(err));
       setActionErrorResetKey((prev) => prev + 1);
       setLockState('idle');
     }
@@ -929,7 +952,7 @@ export function RoadmapDraftView({
                     ? {
                         label: t('roadmap.draft.reloadDraft'),
                         onClick: () => {
-                          setActionError(null);
+                          setActionErrorSource(null);
                           setReloadTick((prev) => prev + 1);
                         },
                       }
@@ -956,13 +979,13 @@ export function RoadmapDraftView({
                     ? {
                         label: t('roadmap.draft.reloadDraft'),
                         onClick: () => {
-                          setTerminalJobError(null);
+                          setTerminalJobErrorSource(null);
                           setReloadTick((prev) => prev + 1);
                         },
                       }
                     : {
                         label: t('roadmap.common.dismiss'),
-                        onClick: () => setTerminalJobError(null),
+                        onClick: () => setTerminalJobErrorSource(null),
                       }
                 }
               >
@@ -973,7 +996,7 @@ export function RoadmapDraftView({
                     terminalJobError.code === 'DRAFT_STALE') && (
                     <button
                       type="button"
-                      onClick={() => setTerminalJobError(null)}
+                      onClick={() => setTerminalJobErrorSource(null)}
                       className="text-caption font-medium underline underline-offset-2"
                     >
                       {t('roadmap.common.dismiss')}

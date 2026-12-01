@@ -1,10 +1,12 @@
 /** Central mapper: ApiError / UnauthorizedError / NetworkError -> UI-ready error model. Pure; no I/O. */
 import {
-  createTranslator,
-  en,
   getMessages,
+  interpolateMessage,
+  lookupMessage,
   readClientLocale,
+  type InterpolationParams,
   type Locale,
+  type MessageKey,
   type Messages,
 } from '@/lib/i18n';
 import { ApiError, NetworkError } from './client';
@@ -15,10 +17,15 @@ import type {
 } from './client';
 
 export type ErrorTone = 'error' | 'warning' | 'info';
+export type MappedErrorMessageSource = 'catalog' | 'backend';
 
 export interface MappedError {
   /** Clear user-facing copy. */
   message: string;
+  /** Provenance of `message`: `'catalog'` when sourced from i18n messages, `'backend'` when echoed from server payload. */
+  messageSource?: MappedErrorMessageSource;
+  /** Exact i18n catalog key when `messageSource === 'catalog'`, enabling accurate re-localization across Server Action boundaries. */
+  catalogKey?: MessageKey;
   tone: ErrorTone;
   status: number | null;
   code?: string;
@@ -41,7 +48,7 @@ function fieldErrorsOf(err: ApiError): Record<string, string> {
 }
 
 export const INVALID_CREDENTIALS_MESSAGE =
-  en.errors.invalidCredentials;
+  'Please verify your credentials. The password entered is incorrect.';
 
 type SafeCodeKey = keyof Messages['errors']['safeCodes'];
 type M05CodeKey = keyof Messages['errors']['m05Codes'];
@@ -135,18 +142,38 @@ export interface MapApiErrorOptions {
     | 'quiz'
     | 'technology_update';
   locale?: Locale;
+  messages?: Messages;
 }
+
+export type MapApiErrorBaseOptions = Omit<
+  MapApiErrorOptions,
+  'locale' | 'messages'
+>;
 
 export function mapApiError(
   error: unknown,
   options?: MapApiErrorOptions,
 ): MappedError {
   const locale = options?.locale ?? readClientLocale();
-  const errCatalog = getMessages(locale).errors;
-  const t = createTranslator(locale);
+  const resolvedMessages = options?.messages ?? getMessages(locale);
+  const catalogMsg = (
+    key: MessageKey,
+    params?: InterpolationParams,
+  ): Pick<MappedError, 'message' | 'messageSource' | 'catalogKey'> => ({
+    message: interpolateMessage(lookupMessage(resolvedMessages, key), params),
+    messageSource: 'catalog',
+    catalogKey: key,
+  });
+  const backendMsg = (
+    message: string,
+  ): Pick<MappedError, 'message' | 'messageSource' | 'catalogKey'> => ({
+    message,
+    messageSource: 'backend',
+    catalogKey: undefined,
+  });
 
   const base: MappedError = {
-    message: errCatalog.generic,
+    ...catalogMsg('errors.generic'),
     tone: 'error',
     status: null,
     fieldErrors: {},
@@ -158,13 +185,15 @@ export function mapApiError(
   if (error instanceof NetworkError) {
     return {
       ...base,
-      message: errCatalog.network,
+      ...catalogMsg('errors.network'),
       tone: 'warning',
     };
   }
   if (!(error instanceof ApiError)) return base;
 
   const s = error.statusCode;
+  const rawMessage = error.message ?? '';
+  const hasBackendMessage = rawMessage.trim().length > 0;
   const m: MappedError = {
     ...base,
     status: s,
@@ -178,7 +207,7 @@ export function mapApiError(
   if (error.code === 'FEATURE_DISABLED' && options?.feature === 'mentor') {
     return {
       ...m,
-      message: errCatalog.featureOverrides.mentorDisabled,
+      ...catalogMsg('errors.featureOverrides.mentorDisabled'),
       tone: 'info',
       retryable: false,
     };
@@ -190,7 +219,7 @@ export function mapApiError(
   ) {
     return {
       ...m,
-      message: errCatalog.featureOverrides.techUpdateDisabled,
+      ...catalogMsg('errors.featureOverrides.techUpdateDisabled'),
       tone: 'info',
       retryable: false,
     };
@@ -202,7 +231,7 @@ export function mapApiError(
   ) {
     return {
       ...m,
-      message: errCatalog.featureOverrides.techUpdateNotFound,
+      ...catalogMsg('errors.featureOverrides.techUpdateNotFound'),
       tone: 'warning',
       retryable: false,
     };
@@ -213,7 +242,7 @@ export function mapApiError(
     const safe = M05_SAFE_META[codeKey];
     return {
       ...m,
-      message: errCatalog.m05Codes[codeKey],
+      ...catalogMsg(`errors.m05Codes.${codeKey}` as MessageKey),
       tone: safe.tone,
       retryable: safe.retryable,
     };
@@ -224,7 +253,7 @@ export function mapApiError(
     const safe = SAFE_CODE_META[codeKey];
     return {
       ...m,
-      message: errCatalog.safeCodes[codeKey],
+      ...catalogMsg(`errors.safeCodes.${codeKey}` as MessageKey),
       tone: safe.tone,
       retryable: safe.retryable,
     };
@@ -233,9 +262,11 @@ export function mapApiError(
   if (s === 400 || s === 422) {
     return {
       ...m,
-      message: Object.keys(m.fieldErrors).length
-        ? errCatalog.fixHighlightedFields
-        : error.message || errCatalog.checkInput,
+      ...(Object.keys(m.fieldErrors).length
+        ? catalogMsg('errors.fixHighlightedFields')
+        : hasBackendMessage
+          ? backendMsg(rawMessage)
+          : catalogMsg('errors.checkInput')),
       retryable: false,
     };
   }
@@ -247,12 +278,14 @@ export function mapApiError(
       error.code === 'ACCOUNT_DELETED' ||
       (error.code === 'AUTH_REQUIRED' &&
         /no account found|account.*not found|user.*not found|deleted/i.test(
-          error.message ?? '',
+          rawMessage,
         ))
     ) {
       return {
         ...m,
-        message: error.message || errCatalog.noAccountEmail,
+        ...(hasBackendMessage
+          ? backendMsg(rawMessage)
+          : catalogMsg('errors.noAccountEmail')),
         requiresSignIn: false,
         retryable: false,
       };
@@ -261,20 +294,20 @@ export function mapApiError(
       error.code === 'AUTH_INVALID_CREDENTIALS' ||
       error.code === 'INVALID_CREDENTIALS'
     ) {
-      const message =
-        !error.message || /^invalid credentials/i.test(error.message.trim())
-          ? errCatalog.invalidCredentials
-          : error.message;
+      const useCatalog =
+        !hasBackendMessage || /^invalid credentials/i.test(rawMessage.trim());
       return {
         ...m,
-        message,
+        ...(useCatalog
+          ? catalogMsg('errors.invalidCredentials')
+          : backendMsg(rawMessage)),
         requiresSignIn: false,
         retryable: false,
       };
     }
     return {
       ...m,
-      message: errCatalog.sessionExpired,
+      ...catalogMsg('errors.sessionExpired'),
       requiresSignIn: true,
       retryable: false,
     };
@@ -282,25 +315,30 @@ export function mapApiError(
   if (s === 403) {
     return {
       ...m,
-      message: errCatalog.forbidden,
+      ...catalogMsg('errors.forbidden'),
       retryable: false,
     };
   }
   if (s === 404) {
+    const isAccountNotFound =
+      error.code === 'AUTH_USER_NOT_FOUND' ||
+      error.code === 'ACCOUNT_NOT_FOUND' ||
+      error.code === 'USER_NOT_FOUND' ||
+      error.code === 'ACCOUNT_DELETED';
     return {
       ...m,
-      message:
-        error.code === 'AUTH_USER_NOT_FOUND' ||
-        error.code === 'ACCOUNT_NOT_FOUND' ||
-        error.code === 'USER_NOT_FOUND' ||
-        error.code === 'ACCOUNT_DELETED'
-          ? error.message || errCatalog.noAccountEmail
-          : error.message || errCatalog.notFound,
+      ...(hasBackendMessage
+        ? backendMsg(rawMessage)
+        : catalogMsg(
+            isAccountNotFound ? 'errors.noAccountEmail' : 'errors.notFound',
+          )),
       retryable: false,
     };
   }
   if (s === 409) {
-    let message = error.message || errCatalog.conflict;
+    let resolvedCopy = hasBackendMessage
+      ? backendMsg(rawMessage)
+      : catalogMsg('errors.conflict');
     if (error.code === 'CONTACT_ALREADY_REGISTERED') {
       const inferredChannel =
         options?.channel ??
@@ -310,19 +348,19 @@ export function mapApiError(
             ? 'email'
             : undefined);
       if (inferredChannel === 'phone') {
-        message = errCatalog.phoneAlreadyRegistered;
+        resolvedCopy = catalogMsg('errors.phoneAlreadyRegistered');
       } else if (inferredChannel === 'email') {
-        message = errCatalog.emailAlreadyRegistered;
+        resolvedCopy = catalogMsg('errors.emailAlreadyRegistered');
       } else if (
-        !error.message ||
-        /^contact already registered\.?$/i.test(error.message.trim())
+        !hasBackendMessage ||
+        /^contact already registered\.?$/i.test(rawMessage.trim())
       ) {
-        message = errCatalog.contactAlreadyRegistered;
+        resolvedCopy = catalogMsg('errors.contactAlreadyRegistered');
       }
     }
     return {
       ...m,
-      message,
+      ...resolvedCopy,
       tone: 'warning',
       retryable: false,
     };
@@ -331,10 +369,9 @@ export function mapApiError(
     const wait = m.retryAfterSeconds;
     return {
       ...m,
-      message:
-        s === 423
-          ? errCatalog.tooManyAttemptsLocked
-          : errCatalog.tooManyRequests,
+      ...catalogMsg(
+        s === 423 ? 'errors.tooManyAttemptsLocked' : 'errors.tooManyRequests',
+      ),
       tone: 'warning',
       retryable: wait !== null || error.retryable,
     };
@@ -342,13 +379,161 @@ export function mapApiError(
   if (s >= 500) {
     return {
       ...m,
-      message: m.requestId
-        ? t('errors.serverErrorWithRef', { requestId: m.requestId })
-        : errCatalog.serverError,
+      ...(m.requestId
+        ? catalogMsg('errors.serverErrorWithRef', { requestId: m.requestId })
+        : catalogMsg('errors.serverError')),
       retryable: true,
     };
   }
-  return { ...m, message: error.message || base.message };
+  return {
+    ...m,
+    ...(hasBackendMessage
+      ? backendMsg(rawMessage)
+      : catalogMsg('errors.generic')),
+  };
+}
+
+/**
+ * Locale-independent error source stored in React state instead of a frozen
+ * pre-translated `MappedError` string, then resolved during render via `resolveApiError()`.
+ */
+export type ApiErrorSource =
+  | { kind: 'raw'; error: unknown; options?: MapApiErrorBaseOptions }
+  | { kind: 'mapped'; error: MappedError; options?: MapApiErrorBaseOptions };
+
+export function rawApiError(
+  error: unknown,
+  options?: MapApiErrorBaseOptions,
+): ApiErrorSource {
+  return options ? { kind: 'raw', error, options } : { kind: 'raw', error };
+}
+
+export function mappedApiErrorSource(
+  error: MappedError,
+  options?: MapApiErrorBaseOptions,
+): ApiErrorSource {
+  return options ? { kind: 'mapped', error, options } : { kind: 'mapped', error };
+}
+
+/**
+ * Re-localizes a `MappedError` (e.g. returned across a Server Action boundary)
+ * into the active `locale` / `messages` while preserving non-catalog backend messages
+ * and structured metadata (`fieldErrors`, `retryAfterSeconds`, `requestId`).
+ */
+export function localizeMappedError(
+  mapped: MappedError,
+  options?: MapApiErrorOptions,
+): MappedError {
+  const locale = options?.locale ?? readClientLocale();
+  const resolvedMessages = options?.messages ?? getMessages(locale);
+  const errCatalog = resolvedMessages.errors;
+
+  if (
+    mapped.status === 409 &&
+    mapped.code === 'CONTACT_ALREADY_REGISTERED' &&
+    options?.channel
+  ) {
+    const channelKey: MessageKey =
+      options.channel === 'phone'
+        ? 'errors.phoneAlreadyRegistered'
+        : 'errors.emailAlreadyRegistered';
+    return {
+      ...mapped,
+      message: lookupMessage(resolvedMessages, channelKey),
+      messageSource: 'catalog',
+      catalogKey: channelKey,
+      tone: 'warning',
+    };
+  }
+
+  if (mapped.messageSource === 'backend') {
+    return { ...mapped };
+  }
+
+  if (mapped.messageSource === 'catalog' && mapped.catalogKey) {
+    let effectiveKey: MessageKey = mapped.catalogKey;
+    let tone = mapped.tone;
+    if (mapped.code === 'FEATURE_DISABLED' && options?.feature === 'mentor') {
+      effectiveKey = 'errors.featureOverrides.mentorDisabled';
+      tone = 'info';
+    } else if (
+      mapped.code === 'FEATURE_DISABLED' &&
+      options?.feature === 'technology_update'
+    ) {
+      effectiveKey = 'errors.featureOverrides.techUpdateDisabled';
+      tone = 'info';
+    } else if (
+      mapped.code === 'RESOURCE_NOT_FOUND' &&
+      options?.feature === 'technology_update'
+    ) {
+      effectiveKey = 'errors.featureOverrides.techUpdateNotFound';
+      tone = 'warning';
+    }
+
+    const template = lookupMessage(resolvedMessages, effectiveKey);
+    const localizedMessage =
+      effectiveKey === 'errors.serverErrorWithRef' && mapped.requestId
+        ? interpolateMessage(template, { requestId: mapped.requestId })
+        : template;
+
+    return {
+      ...mapped,
+      message: localizedMessage,
+      messageSource: 'catalog',
+      catalogKey: effectiveKey,
+      tone,
+    };
+  }
+
+  if (mapped.status === null && !mapped.code) {
+    const fallbackKey: MessageKey =
+      mapped.tone === 'warning' ? 'errors.network' : 'errors.generic';
+    return {
+      ...mapped,
+      message:
+        mapped.tone === 'warning' ? errCatalog.network : errCatalog.generic,
+      messageSource: 'catalog',
+      catalogKey: fallbackKey,
+    };
+  }
+
+  const fieldDetails = Object.entries(mapped.fieldErrors).map(
+    ([field, message]) => ({
+      field,
+      code: 'VALIDATION_FAILED',
+      message,
+    }),
+  );
+  const synthetic = new ApiError(
+    mapped.status ?? 400,
+    mapped.messageSource === 'catalog' ? '' : mapped.message,
+    mapped.code,
+    mapped.requestId,
+    fieldDetails,
+    mapped.retryable,
+    mapped.retryAfterSeconds,
+  );
+  const remapped = mapApiError(synthetic, options);
+  return {
+    ...remapped,
+    fieldErrors: mapped.fieldErrors,
+    retryAfterSeconds: mapped.retryAfterSeconds,
+    requestId: mapped.requestId,
+  };
+}
+
+/**
+ * Resolves a stored `ApiErrorSource` into a fresh `MappedError` for the current `locale` / `messages`.
+ */
+export function resolveApiError(
+  source: ApiErrorSource | null | undefined,
+  options?: MapApiErrorOptions,
+): MappedError | null {
+  if (!source) return null;
+  if (source.kind === 'raw') {
+    return mapApiError(source.error, { ...source.options, ...options });
+  }
+  return localizeMappedError(source.error, { ...source.options, ...options });
 }
 
 /** Serializable result envelope returned by server-action glue to client components. */
@@ -360,8 +545,9 @@ export type ActionResult<T> =
 export function toActionFailure(
   error: unknown,
   locale?: Locale,
+  messages?: Messages,
 ): { ok: false; error: MappedError } {
-  return { ok: false, error: mapApiError(error, { locale }) };
+  return { ok: false, error: mapApiError(error, { locale, messages }) };
 }
 
 /**
@@ -442,6 +628,13 @@ export function mapActionResult(
     r.accountReadyForSignin === false ||
     CONSUMED_RESET_CODE_INSTRUCTION_RE.test(r.error);
 
+  const isCanonicalCatalogError =
+    viaApi !== null &&
+    !isConsumedResetInstruction &&
+    viaApi.messageSource === 'catalog' &&
+    viaApi.catalogKey !== undefined &&
+    (hasMappedCode || !BANGLA_SCRIPT_RE.test(r.error));
+
   const shouldUseLocalizedViaApiMessage =
     viaApi !== null &&
     !isConsumedResetInstruction &&
@@ -450,6 +643,8 @@ export function mapActionResult(
 
   return {
     message: shouldUseLocalizedViaApiMessage ? viaApi.message : r.error,
+    messageSource: isCanonicalCatalogError ? 'catalog' : 'backend',
+    catalogKey: isCanonicalCatalogError ? viaApi.catalogKey : undefined,
     tone: viaApi?.tone ?? 'error',
     status,
     code: r.code,

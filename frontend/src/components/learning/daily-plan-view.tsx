@@ -18,7 +18,11 @@ import {
   type PlanDayDTO,
   type RoadmapSummaryDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -63,7 +67,7 @@ type PlanFetchState =
   | {
       key: string;
       status: 'error';
-      error: MappedError;
+      error: ApiErrorSource;
     };
 
 const BANNER_AUTO_DISMISS_MS = 5_000;
@@ -95,7 +99,7 @@ export function DailyPlanView({
   initialNextCursor = null,
   initialLockedRoadmaps,
 }: DailyPlanViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const tabListId = useId();
   const [selectedRoadmapId, setSelectedRoadmapId] = useState<string | undefined>(
     initialRoadmapId,
@@ -113,10 +117,11 @@ export function DailyPlanView({
   const [metadataReloadTick, setMetadataReloadTick] = useState(0);
   const [metadataErrorState, setMetadataErrorState] = useState<{
     key: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
   const [loadingMoreKey, setLoadingMoreKey] = useState<string | null>(null);
-  const [loadMoreError, setLoadMoreError] = useState<MappedError | null>(null);
+  const [loadMoreErrorSource, setLoadMoreErrorSource] =
+    useState<ApiErrorSource | null>(null);
   const [modalMode, setModalMode] = useState<'create' | 'rebuild' | null>(null);
   const [focusOverride, setFocusOverride] = useState<{
     token: string;
@@ -124,7 +129,13 @@ export function DailyPlanView({
     seq: number;
   } | null>(null);
   const [switchingFocus, setSwitchingFocus] = useState(false);
-  const [focusError, setFocusError] = useState<MappedError | null>(null);
+  const [focusErrorSource, setFocusErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const loadMoreError = resolveApiError(loadMoreErrorSource, {
+    locale,
+    messages,
+  });
+  const focusError = resolveApiError(focusErrorSource, { locale, messages });
   const [banner, setBanner] = useState<{ id: number; message: string } | null>(
     null,
   );
@@ -188,7 +199,7 @@ export function DailyPlanView({
     !initialLockedRoadmaps &&
     metadataErrorState &&
     metadataErrorState.key === metadataKey
-      ? metadataErrorState.error
+      ? resolveApiError(metadataErrorState.error, { locale, messages })
       : null;
   const seededState: PlanFetchState | null = useMemo(
     () =>
@@ -244,7 +255,7 @@ export function DailyPlanView({
         if (!active || controller.signal.aborted) {
           return;
         }
-        setMetadataErrorState({ key: metadataKey, error: mapApiError(err) });
+        setMetadataErrorState({ key: metadataKey, error: rawApiError(err) });
       });
 
     return () => {
@@ -345,7 +356,7 @@ export function DailyPlanView({
         setFetchState({
           key: requestKey,
           status: 'error',
-          error: mapApiError(err),
+          error: rawApiError(err),
         });
       });
 
@@ -369,10 +380,11 @@ export function DailyPlanView({
       : (confirmedPlan?.days ?? []);
   const nextCursor =
     activeState?.status === 'loaded' ? activeState.nextCursor : null;
-  const refreshError =
-    confirmedPlan !== null && activeState?.status === 'error'
-      ? activeState.error
+  const loadError =
+    activeState?.status === 'error'
+      ? resolveApiError(activeState.error, { locale, messages })
       : null;
+  const refreshError = confirmedPlan !== null ? loadError : null;
 
   const activeRoadmapMeta = lockedRoadmaps.find(
     (rm) =>
@@ -387,8 +399,8 @@ export function DailyPlanView({
       return;
     }
     loadMoreAbortRef.current?.abort();
-    setLoadMoreError(null);
-    setFocusError(null);
+    setLoadMoreErrorSource(null);
+    setFocusErrorSource(null);
     setBanner(null);
     setSelectedRoadmapId(roadmapId);
   };
@@ -398,7 +410,7 @@ export function DailyPlanView({
       return;
     }
     setSwitchingFocus(true);
-    setFocusError(null);
+    setFocusErrorSource(null);
     setBanner(null);
     try {
       const res = await focusRoadmap(accessToken, roadmapId);
@@ -454,7 +466,7 @@ export function DailyPlanView({
       if (!mountedRef.current) {
         return;
       }
-      setFocusError(mapApiError(err));
+      setFocusErrorSource(rawApiError(err));
     } finally {
       if (mountedRef.current) {
         setSwitchingFocus(false);
@@ -479,7 +491,7 @@ export function DailyPlanView({
     const controller = new AbortController();
     loadMoreAbortRef.current = controller;
     setLoadingMoreKey(captureKey);
-    setLoadMoreError(null);
+    setLoadMoreErrorSource(null);
 
     try {
       const page = await getDailyPlan(
@@ -556,7 +568,7 @@ export function DailyPlanView({
       if (gen !== requestGenRef.current || controller.signal.aborted) {
         return;
       }
-      setLoadMoreError(mapApiError(err));
+      setLoadMoreErrorSource(rawApiError(err));
     } finally {
       if (loadMoreAbortRef.current === controller) {
         loadMoreAbortRef.current = null;
@@ -570,7 +582,7 @@ export function DailyPlanView({
     loadMoreAbortRef.current?.abort();
     setLoadingMoreKey(null);
     setModalMode(null);
-    setLoadMoreError(null);
+    setLoadMoreErrorSource(null);
     bannerSeqRef.current += 1;
     setBanner({
       id: bannerSeqRef.current,
@@ -744,17 +756,17 @@ export function DailyPlanView({
           </section>
         )}
 
-        {!isLoading && !loadedPlan && activeState?.status === 'error' && (
+        {!isLoading && !loadedPlan && loadError && (
           <section className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <Alert
               variant={
-                activeState.error.tone === 'warning'
+                loadError.tone === 'warning'
                   ? 'warning'
                   : 'error_retryable'
               }
               role="alert"
             >
-              {activeState.error.message}
+              {loadError.message}
             </Alert>
             <div>
               <Button

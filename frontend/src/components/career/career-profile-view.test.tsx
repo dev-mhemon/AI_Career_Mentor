@@ -7,7 +7,13 @@ import {
   type GoalStatus,
   type ProfileResponse,
 } from '@/lib/api/client';
-import { mapApiError, type M05Invoke } from '@/lib/api/error-mapper';
+import {
+  mapApiError,
+  toActionFailure,
+  type M05Invoke,
+} from '@/lib/api/error-mapper';
+import { I18nProvider, bn, en } from '@/lib/i18n';
+import { LanguageSwitcher } from '@/components/ui/language-switcher';
 import { CareerProfileView } from './career-profile-view';
 
 vi.mock('next/navigation', () => ({
@@ -1030,5 +1036,495 @@ describe('Screen 14 — CareerProfileView', () => {
           Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true);
+  });
+
+  it('reconciles updated RSC props on rerender without clobbering unsaved inline edit inputs', () => {
+    const clarifyingGoal = goal('g-clarifying', 'clarifying', 'Something with AI');
+    const confirmedGoal = goal('g-confirmed', 'confirmed', 'Backend developer');
+    const invoke = makeInvoke(() => ({ ok: true, data: {} }));
+
+    const { rerender } = render(
+      <CareerProfileView
+        initialGoals={[clarifyingGoal, confirmedGoal]}
+        initialNextCursor={null}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+
+    const clarifyingCard = screen.getByText('Something with AI').closest('li')!;
+    fireEvent.click(within(clarifyingCard).getByRole('button', { name: 'Edit goal text' }));
+    const editInput = within(clarifyingCard).getByRole('textbox');
+    fireEvent.change(editInput, { target: { value: 'Unsaved draft ML goal' } });
+    expect(editInput).toHaveValue('Unsaved draft ML goal');
+
+    const addedGoal = goal('g-new', 'confirmed', 'Platform engineer', {
+      proposed_role: { canonical_role_id: 'r2', name: 'DevOps Engineering' },
+    });
+    const updatedProfile: ProfileResponse = {
+      ...PROFILE,
+      learning_preference: 'reading',
+      existing_skills: [
+        ...PROFILE.existing_skills,
+        {
+          skill_id: 's3',
+          name: 'PostgreSQL',
+          alias_resolved: false,
+          learning_state: 'learning',
+          source: 'self_reported',
+        },
+      ],
+      updated_at: '2026-11-02T00:00:00.000Z',
+    };
+
+    rerender(
+      <CareerProfileView
+        initialGoals={[clarifyingGoal, confirmedGoal, addedGoal]}
+        initialNextCursor="cursor-page-2"
+        profile={updatedProfile}
+        invoke={invoke}
+      />,
+    );
+
+    expect(screen.getByText('Platform engineer')).toBeInTheDocument();
+    expect(screen.getByText('PostgreSQL')).toBeInTheDocument();
+    expect(screen.getByText('Reading')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Show more goals' }),
+    ).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Unsaved draft ML goal')).toBeInTheDocument();
+  });
+
+  it('preserves client-paginated goals across unchanged RSC refresh snapshots and re-localizes API errors on locale switch', async () => {
+    const page1Goal = goal('g-1', 'confirmed', 'Backend developer');
+    const page2Goal = goal('g-2', 'confirmed', 'Data engineer');
+    let failNextLoadMore = true;
+    const invoke = makeInvoke(() => {
+      if (failNextLoadMore) {
+        failNextLoadMore = false;
+        return toActionFailure(
+          new ApiError(504, 'Upstream AI timeout', 'AI_TIMEOUT'),
+          'bn',
+          bn,
+        );
+      }
+      return {
+        ok: true,
+        data: {
+          items: [page2Goal],
+          meta: { limit: 100, next_cursor: null },
+        },
+      };
+    });
+
+    try {
+      const { rerender } = render(
+        <I18nProvider initialLocale="bn">
+          <LanguageSwitcher />
+          <CareerProfileView
+            initialGoals={[page1Goal]}
+            initialNextCursor="cursor-2"
+            profile={PROFILE}
+            invoke={invoke}
+          />
+        </I18nProvider>,
+      );
+
+      fireEvent.click(
+        screen.getByRole('button', { name: bn.careerGoals.showMoreGoals }),
+      );
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        bn.errors.safeCodes.AI_TIMEOUT,
+      );
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      // Switching locale re-localizes the visible error immediately without re-invoking the server action
+      fireEvent.click(screen.getByRole('button', { name: 'EN' }));
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        en.errors.safeCodes.AI_TIMEOUT,
+      );
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      // Load page 2 cleanly
+      fireEvent.click(screen.getByRole('button', { name: 'Show more goals' }));
+      expect(await screen.findByText('Data engineer')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Show more goals' }),
+      ).not.toBeInTheDocument();
+
+      // Re-render with fresh array/object references holding identical page-1 RSC snapshot
+      rerender(
+        <I18nProvider initialLocale="en">
+          <LanguageSwitcher />
+          <CareerProfileView
+            initialGoals={[{ ...page1Goal }]}
+            initialNextCursor="cursor-2"
+            profile={{ ...PROFILE }}
+            invoke={invoke}
+          />
+        </I18nProvider>,
+      );
+      expect(screen.getByText('Data engineer')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Show more goals' }),
+      ).not.toBeInTheDocument();
+    } finally {
+      document.cookie = 'acm_locale=; Path=/; Max-Age=0';
+      document.documentElement.lang = 'en';
+    }
+  });
+
+  it('rejects a delayed saveEdit after RSC updates or removes that goal, while allowing a pending edit on an unchanged goal to succeed', async () => {
+    let resolveEdit!: (value: unknown) => void;
+    const invoke = makeInvoke(() => new Promise((resolve) => {
+      resolveEdit = resolve;
+    }));
+
+    const g1 = goal('g-1', 'clarifying', 'Initial AI goal');
+    const g2 = goal('g-2', 'awaiting_confirmation', 'Initial data goal');
+
+    const { rerender } = render(
+      <CareerProfileView
+        initialGoals={[g1, g2]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+
+    // 1. Start editing g1 and submit (in flight)
+    const g1Card = screen.getByText('Initial AI goal').closest('li')!;
+    fireEvent.click(within(g1Card).getByRole('button', { name: 'Edit goal text' }));
+    fireEvent.change(within(g1Card).getByRole('textbox'), {
+      target: { value: 'Delayed edited AI goal' },
+    });
+    fireEvent.click(within(g1Card).getByRole('button', { name: 'Save goal' }));
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // RSC snapshot changes g1 before delayed saveEdit settles
+    const g1ServerUpdated = goal('g-1', 'clarifying', 'Server refreshed AI goal');
+    rerender(
+      <CareerProfileView
+        initialGoals={[g1ServerUpdated, g2]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+
+    await act(async () => {
+      resolveEdit({
+        ok: true,
+        data: { ...g1, goal_text: 'Delayed edited AI goal' },
+      });
+    });
+
+    // Stale saveEdit response must be ignored; exit edit mode manually to inspect card text
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByText('Server refreshed AI goal')).toBeInTheDocument();
+    expect(screen.queryByText('Delayed edited AI goal')).not.toBeInTheDocument();
+    expect(screen.queryByText('Goal updated.')).not.toBeInTheDocument();
+
+    // 2. Start editing g2, then RSC removes g2 while edit is in flight
+    const g2Card = screen.getByText('Initial data goal').closest('li')!;
+    fireEvent.click(within(g2Card).getByRole('button', { name: 'Edit goal text' }));
+    fireEvent.change(within(g2Card).getByRole('textbox'), {
+      target: { value: 'Delayed edited data goal' },
+    });
+    fireEvent.click(within(g2Card).getByRole('button', { name: 'Save goal' }));
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    rerender(
+      <CareerProfileView
+        initialGoals={[g1ServerUpdated]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+
+    await act(async () => {
+      resolveEdit({
+        ok: true,
+        data: { ...g2, goal_text: 'Delayed edited data goal' },
+      });
+    });
+
+    expect(screen.queryByText('Delayed edited data goal')).not.toBeInTheDocument();
+    expect(screen.queryByText('Initial data goal')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByText('Goal updated.')).not.toBeInTheDocument();
+
+    // 3. Start editing g1, while RSC only modifies a DIFFERENT goal (g3 added) -> g1 edit MUST still succeed
+    const g1CardAgain = screen.getByText('Server refreshed AI goal').closest('li')!;
+    fireEvent.click(within(g1CardAgain).getByRole('button', { name: 'Edit goal text' }));
+    fireEvent.change(within(g1CardAgain).getByRole('textbox'), {
+      target: { value: 'Valid completed AI goal' },
+    });
+    fireEvent.click(within(g1CardAgain).getByRole('button', { name: 'Save goal' }));
+    expect(invoke).toHaveBeenCalledTimes(3);
+
+    const g3Added = goal('g-3', 'confirmed', 'Platform engineer');
+    rerender(
+      <CareerProfileView
+        initialGoals={[{ ...g1ServerUpdated }, g3Added]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+
+    await act(async () => {
+      resolveEdit({
+        ok: true,
+        data: { ...g1ServerUpdated, goal_text: 'Valid completed AI goal' },
+      });
+    });
+
+    expect(screen.getByText('Valid completed AI goal')).toBeInTheDocument();
+    expect(screen.getByText('Platform engineer')).toBeInTheDocument();
+    expect(screen.getByText('Goal updated.')).toBeInTheDocument();
+  });
+
+  it('discards a delayed loadMore response after an RSC refresh replaces page 1 and cursor', async () => {
+    let resolveLoadMore!: (value: unknown) => void;
+    const invoke = makeInvoke(() => new Promise((resolve) => {
+      resolveLoadMore = resolve;
+    }));
+
+    const gOld1 = goal('g-old-1', 'confirmed', 'Old page 1 goal');
+    const gFresh1 = goal('g-fresh-1', 'confirmed', 'Fresh page 1 goal');
+    const gStalePage2 = goal('g-stale-2', 'confirmed', 'Stale page 2 goal');
+
+    const { rerender } = render(
+      <CareerProfileView
+        initialGoals={[gOld1]}
+        initialNextCursor="cursor-old"
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show more goals' }));
+    expect(invoke).toHaveBeenCalledWith('listCareerGoals', {
+      limit: 100,
+      cursor: 'cursor-old',
+    });
+
+    // RSC refresh replaces page 1 and cursor while loadMore is still in flight
+    rerender(
+      <CareerProfileView
+        initialGoals={[gFresh1]}
+        initialNextCursor="cursor-fresh"
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+
+    await act(async () => {
+      resolveLoadMore({
+        ok: true,
+        data: {
+          items: [gStalePage2],
+          meta: { limit: 100, next_cursor: 'cursor-stale-next' },
+        },
+      });
+    });
+
+    expect(screen.getByText('Fresh page 1 goal')).toBeInTheDocument();
+    expect(screen.queryByText('Stale page 2 goal')).not.toBeInTheDocument();
+
+    // Loading state is cleanly reset and the refreshed cursor is preserved for subsequent pagination
+    const showMoreBtn = screen.getByRole('button', { name: 'Show more goals' });
+    expect(showMoreBtn).not.toBeDisabled();
+    fireEvent.click(showMoreBtn);
+    expect(invoke).toHaveBeenLastCalledWith('listCareerGoals', {
+      limit: 100,
+      cursor: 'cursor-fresh',
+    });
+  });
+
+  it('reconciles the open clarifyingGoal panel on RSC refresh: preserves unchanged inputs, resets on editable change, and closes on confirm/discontinue/remove', () => {
+    const invoke = makeInvoke(() => ({ ok: true, data: {} }));
+    const gClarify = goal('g-clarify', 'clarifying', 'Something with AI', {
+      clarification_round: 1,
+      clarification_question: 'Which area of AI interests you?',
+    });
+    const gClarify2 = goal('g-clarify-2', 'clarifying', 'Something with cloud', {
+      clarification_round: 1,
+      clarification_question: 'AWS or Kubernetes?',
+    });
+    const gOther = goal('g-other', 'confirmed', 'Backend developer');
+
+    const { rerender } = render(
+      <CareerProfileView
+        initialGoals={[gClarify, gClarify2, gOther]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+
+    // Open clarification panel on gClarify and type unsaved input
+    const gCard = screen.getByText('Something with AI').closest('li')!;
+    fireEvent.click(within(gCard).getByRole('button', { name: 'Resume clarification' }));
+    const panel = screen.getByRole('region', { name: /review and confirm/i });
+    expect(within(panel).getByText('Which area of AI interests you?')).toBeInTheDocument();
+    const answerBox = within(panel).getByRole('textbox');
+    fireEvent.change(answerBox, { target: { value: 'Unsaved clarification answer' } });
+    expect(answerBox).toHaveValue('Unsaved clarification answer');
+
+    // 1. Unrelated goal changes in RSC while gClarify is unchanged -> preserve unsaved inputs
+    rerender(
+      <CareerProfileView
+        initialGoals={[
+          { ...gClarify },
+          gClarify2,
+          goal('g-other', 'confirmed', 'Senior backend developer'),
+        ]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+    expect(
+      within(screen.getByRole('region', { name: /review and confirm/i })).getByRole('textbox'),
+    ).toHaveValue('Unsaved clarification answer');
+
+    // 2. Editable snapshot of gClarify changes in RSC -> refresh panel and reset form cleanly
+    const gClarifyRound2 = goal('g-clarify', 'clarifying', 'Something with AI', {
+      clarification_round: 2,
+      clarification_question: 'Do you prefer ML engineering or LLM apps?',
+    });
+    rerender(
+      <CareerProfileView
+        initialGoals={[
+          gClarifyRound2,
+          gClarify2,
+          goal('g-other', 'confirmed', 'Senior backend developer'),
+        ]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+    const refreshedPanel = screen.getByRole('region', { name: /review and confirm/i });
+    expect(
+      within(refreshedPanel).getByText('Do you prefer ML engineering or LLM apps?'),
+    ).toBeInTheDocument();
+    expect(within(refreshedPanel).getByRole('textbox')).toHaveValue('');
+
+    // 3a. Goal becomes confirmed in RSC -> panel closes
+    rerender(
+      <CareerProfileView
+        initialGoals={[
+          goal('g-clarify', 'confirmed', 'Something with AI'),
+          gClarify2,
+          goal('g-other', 'confirmed', 'Senior backend developer'),
+        ]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+    expect(
+      screen.queryByRole('region', { name: /review and confirm/i }),
+    ).not.toBeInTheDocument();
+
+    // 3b. Reopen on gClarify2, then discontinue it in RSC -> panel closes
+    const g2Card = screen.getByText('Something with cloud').closest('li')!;
+    fireEvent.click(within(g2Card).getByRole('button', { name: 'Resume clarification' }));
+    expect(
+      screen.getByRole('region', { name: /review and confirm/i }),
+    ).toBeInTheDocument();
+    rerender(
+      <CareerProfileView
+        initialGoals={[
+          goal('g-clarify', 'confirmed', 'Something with AI'),
+          goal('g-clarify-2', 'discontinued', 'Something with cloud'),
+          goal('g-other', 'confirmed', 'Senior backend developer'),
+        ]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+    expect(
+      screen.queryByRole('region', { name: /review and confirm/i }),
+    ).not.toBeInTheDocument();
+
+    // 3c. Reopen on a clarifying goal, then remove it from RSC -> panel closes
+    const gClarify3 = goal('g-clarify-3', 'clarifying', 'Something with security', {
+      clarification_round: 1,
+      clarification_question: 'AppSec or CloudSec?',
+    });
+    rerender(
+      <CareerProfileView
+        initialGoals={[gClarify3]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+    const g3Card = screen.getByText('Something with security').closest('li')!;
+    fireEvent.click(within(g3Card).getByRole('button', { name: 'Resume clarification' }));
+    expect(
+      screen.getByRole('region', { name: /review and confirm/i }),
+    ).toBeInTheDocument();
+    rerender(
+      <CareerProfileView
+        initialGoals={[]}
+        profile={PROFILE}
+        invoke={invoke}
+      />,
+    );
+    expect(
+      screen.queryByRole('region', { name: /review and confirm/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('re-localizes empty-message 409 action failures on locale toggle while preserving custom backend messages', async () => {
+    let returnCustomMessage = false;
+    const invoke = makeInvoke(() => {
+      if (returnCustomMessage) {
+        return toActionFailure(
+          new ApiError(409, 'Custom backend conflict detail'),
+          'en',
+          en,
+        );
+      }
+      return toActionFailure(new ApiError(409, ''), 'en', en);
+    });
+
+    try {
+      render(
+        <I18nProvider initialLocale="en">
+          <LanguageSwitcher />
+          <CareerProfileView
+            initialGoals={[goal('g-1', 'confirmed', 'Backend developer')]}
+            initialNextCursor="cursor-2"
+            profile={PROFILE}
+            invoke={invoke}
+          />
+        </I18nProvider>,
+      );
+
+      // 1. Empty-message 409 catalog fallback re-localizes en -> bn -> en
+      fireEvent.click(screen.getByRole('button', { name: 'Show more goals' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        en.errors.conflict,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'বাংলা' }));
+      expect(screen.getByRole('alert')).toHaveTextContent(bn.errors.conflict);
+
+      fireEvent.click(screen.getByRole('button', { name: 'EN' }));
+      expect(screen.getByRole('alert')).toHaveTextContent(en.errors.conflict);
+
+      // 2. Genuine custom backend message stays intact across locale toggle
+      returnCustomMessage = true;
+      fireEvent.click(screen.getByRole('button', { name: 'Show more goals' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Custom backend conflict detail',
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'বাংলা' }));
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Custom backend conflict detail',
+      );
+    } finally {
+      document.cookie = 'acm_locale=; Path=/; Max-Age=0';
+      document.documentElement.lang = 'en';
+    }
   });
 });

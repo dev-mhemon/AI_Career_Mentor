@@ -14,7 +14,11 @@ import {
   type AdminUserStatus,
   type AdminUserSummaryDTO,
 } from '@/lib/api/client';
-import { mapApiError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -64,7 +68,7 @@ const inputBaseClass =
  * and mandatory-reason suspend/reactivate workflows.
  */
 export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, t, messages } = useI18n();
   const [filtersDraft, setFiltersDraft] =
     useState<UserFilterState>(DEFAULT_FILTERS);
   const [activeFilters, setActiveFilters] =
@@ -78,7 +82,9 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
   );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errorSource, setErrorSource] = useState<ApiErrorSource | null>(null);
+  const error =
+    resolveApiError(errorSource, { locale, messages })?.message ?? null;
 
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [updatedDetail, setUpdatedDetail] = useState<AdminUserDetailDTO | null>(
@@ -113,7 +119,7 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
       } else {
         setLoading(true);
       }
-      setError(null);
+      setErrorSource(null);
 
       try {
         const res = await listAdminUsers(
@@ -132,7 +138,7 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
         }
       } catch (err) {
         if (controller.signal.aborted) return;
-        setError(mapApiError(err).message);
+        setErrorSource(rawApiError(err));
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -171,7 +177,7 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
       })
       .catch((err: unknown) => {
         if (active && !controller.signal.aborted) {
-          setError(mapApiError(err).message);
+          setErrorSource(rawApiError(err));
           setLoading(false);
           setRefreshing(false);
         }

@@ -3,7 +3,11 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { getAdminUser, type AdminUserDetailDTO } from '@/lib/api/client';
-import { mapApiError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -76,12 +80,14 @@ function AdminUserDetailDrawerInner({
   onClose,
   onRequestStatusChange,
 }: DrawerInnerProps) {
-  const { locale, t } = useI18n();
+  const { locale, t, messages } = useI18n();
   const [fetchedDetail, setFetchedDetail] = useState<AdminUserDetailDTO | null>(
     null,
   );
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [errorSource, setErrorSource] = useState<ApiErrorSource | null>(null);
+  const error =
+    resolveApiError(errorSource, { locale, messages })?.message ?? null;
   const [retryNonce, setRetryNonce] = useState(0);
 
   const panelRef = useRef<HTMLDivElement>(null);
@@ -136,13 +142,13 @@ function AdminUserDetailDrawerInner({
       .then((res) => {
         if (active && !controller.signal.aborted) {
           setFetchedDetail(res);
-          setError(null);
+          setErrorSource(null);
           setLoading(false);
         }
       })
       .catch((err: unknown) => {
         if (active && !controller.signal.aborted) {
-          setError(mapApiError(err).message);
+          setErrorSource(rawApiError(err));
           setLoading(false);
         }
       });
@@ -222,7 +228,7 @@ function AdminUserDetailDrawerInner({
                   size="md"
                   onClick={() => {
                     setLoading(true);
-                    setError(null);
+                    setErrorSource(null);
                     setRetryNonce((n) => n + 1);
                   }}
                 >

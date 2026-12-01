@@ -14,7 +14,11 @@ import {
   type UsageSeriesBucketDTO,
   type UsageSummaryDTO,
 } from '@/lib/api/client';
-import { mapApiError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import {
   createTranslator,
   formatNumber as formatI18nNumber,
@@ -160,7 +164,7 @@ export function AdminUsageView({
   accessToken,
   initialTodayUtc,
 }: AdminUsageViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, t, messages } = useI18n();
 
   const formatCount = useCallback(
     (value: number) => formatI18nNumber(value, locale),
@@ -219,7 +223,10 @@ export function AdminUsageView({
   const [usage, setUsage] = useState<UsageSummaryDTO | null>(null);
   const [usageLoading, setUsageLoading] = useState(true);
   const [usageRefreshing, setUsageRefreshing] = useState(false);
-  const [usageError, setUsageError] = useState<string | null>(null);
+  const [usageErrorSource, setUsageErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const usageError =
+    resolveApiError(usageErrorSource, { locale, messages })?.message ?? null;
 
   const usageAbortRef = useRef<AbortController | null>(null);
   const activeQueryRef = useRef<{
@@ -247,7 +254,7 @@ export function AdminUsageView({
       } else {
         setUsageLoading(true);
       }
-      setUsageError(null);
+      setUsageErrorSource(null);
 
       try {
         const result = await getAdminUsage(accessToken, params, {
@@ -258,7 +265,7 @@ export function AdminUsageView({
         }
       } catch (err) {
         if (controller.signal.aborted) return;
-        setUsageError(mapApiError(err).message);
+        setUsageErrorSource(rawApiError(err));
       } finally {
         if (!controller.signal.aborted) {
           setUsageLoading(false);
@@ -288,7 +295,7 @@ export function AdminUsageView({
       })
       .catch((err: unknown) => {
         if (active && !controller.signal.aborted) {
-          setUsageError(mapApiError(err).message);
+          setUsageErrorSource(rawApiError(err));
           setUsageLoading(false);
           setUsageRefreshing(false);
         }

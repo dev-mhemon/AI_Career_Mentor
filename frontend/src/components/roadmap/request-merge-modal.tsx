@@ -20,8 +20,19 @@ import {
   type MergeProposalDTO,
   type UserMergeOrigin,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
-import { formatNumber, useI18n, type TranslateFn } from '@/lib/i18n';
+import {
+  mapApiError,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
+import {
+  formatNumber,
+  useI18n,
+  type Locale,
+  type Messages,
+  type TranslateFn,
+} from '@/lib/i18n';
 import { AILoadingState } from '@/components/ui/ai-loading-state';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -44,7 +55,7 @@ export type MergeModalJobState =
       kind: 'preview_failed';
       mergeId: string;
       mode: UserMergeOrigin;
-      error: MappedError;
+      error: ApiErrorSource;
     };
 
 export type RequestMergeModalProps = {
@@ -196,6 +207,8 @@ function generateIdempotencyKey(): string {
 function resolveFailedJobMessage(
   jobStatus: JobStatusDTO,
   t: TranslateFn,
+  locale: Locale,
+  messages: Messages,
 ): string {
   const rawMessage = jobStatus.error?.message?.trim();
   if (rawMessage) {
@@ -211,6 +224,7 @@ function resolveFailedJobMessage(
         [],
         Boolean(jobStatus.error.retryable),
       ),
+      { locale, messages },
     ).message;
   }
   return t('roadmap.mergeModal.failedJobFallback');
@@ -322,7 +336,7 @@ function RequestMergeModalContent({
   onClose,
   onMergeCreated,
 }: RequestMergeModalContentProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const instructionId = useId();
   const modeTabListId = useId();
   const modePanelId = `${modeTabListId}-panel`;
@@ -349,7 +363,8 @@ function RequestMergeModalContent({
   const [instruction, setInstruction] = useState('');
   const [instructionTouched, setInstructionTouched] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [submitError, setSubmitError] = useState<MappedError | null>(null);
+  const [submitErrorSource, setSubmitErrorSource] =
+    useState<ApiErrorSource | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [loadingResult, setLoadingResult] = useState(false);
   const [pendingResultState, setPendingResultState] = useState<{
@@ -406,8 +421,10 @@ function RequestMergeModalContent({
           }
         : null;
 
-  const displayedSubmitError =
-    submitError ?? persistedPreviewFailure?.error ?? null;
+  const displayedSubmitError = resolveApiError(
+    submitErrorSource ?? persistedPreviewFailure?.error ?? null,
+    { locale, messages },
+  );
 
   const jobMode: UserMergeOrigin =
     jobState?.mode ?? storedEntry?.mode ?? pendingResult?.mode ?? mode;
@@ -519,7 +536,7 @@ function RequestMergeModalContent({
     fetchAbortRef.current?.abort();
     fetchAbortRef.current = null;
     setValidationError(null);
-    setSubmitError(null);
+    setSubmitErrorSource(null);
     onClose();
   };
 
@@ -565,7 +582,7 @@ function RequestMergeModalContent({
     }
 
     setValidationError(null);
-    setSubmitError(null);
+    setSubmitErrorSource(null);
     setSubmitting(true);
 
     try {
@@ -595,7 +612,7 @@ function RequestMergeModalContent({
         return;
       }
       setSubmitting(false);
-      setSubmitError(mapApiError(error));
+      setSubmitErrorSource(rawApiError(error));
     }
   };
 
@@ -625,7 +642,7 @@ function RequestMergeModalContent({
       fetchAbortRef.current = controller;
       setPendingResultState({ roadmapId, mergeId, mode: previewMode });
       setLoadingResult(true);
-      setSubmitError(null);
+      setSubmitErrorSource(null);
 
       try {
         const proposal = await getRoadmapMerge(
@@ -646,7 +663,7 @@ function RequestMergeModalContent({
         if (!mountedRef.current || controller.signal.aborted) {
           return;
         }
-        const mapped = mapApiError(error);
+        const errorSource = rawApiError(error);
         setLoadingResult(false);
         writeStoredMergeJob(roadmapId, null);
         setStoredActiveJobState({ roadmapId, entry: null });
@@ -654,9 +671,9 @@ function RequestMergeModalContent({
           kind: 'preview_failed',
           mergeId,
           mode: previewMode,
-          error: mapped,
+          error: errorSource,
         });
-        setSubmitError(mapped);
+        setSubmitErrorSource(errorSource);
       } finally {
         if (fetchAbortRef.current === controller) {
           fetchAbortRef.current = null;
@@ -682,7 +699,7 @@ function RequestMergeModalContent({
     setLoadingResult(false);
     setPendingResultState(null);
     clearJobState();
-    setSubmitError(null);
+    setSubmitErrorSource(null);
     setValidationError(null);
   };
 
@@ -690,7 +707,7 @@ function RequestMergeModalContent({
     setModeState({ scope: modalScope, mode: nextMode });
     setInstructionTouched(false);
     setValidationError(null);
-    setSubmitError(null);
+    setSubmitErrorSource(null);
   };
 
   const handleModeTabKeyDown = (
@@ -864,7 +881,7 @@ function RequestMergeModalContent({
                       </span>
                     </div>
                     <p className="text-body-sm text-text-secondary" dir="auto">
-                      {resolveFailedJobMessage(failedJob, t)}
+                      {resolveFailedJobMessage(failedJob, t, locale, messages)}
                     </p>
                     <p className="text-body-sm font-medium">
                       {t('roadmap.mergeModal.failedReassurance')}

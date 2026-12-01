@@ -9,7 +9,12 @@ import {
   rebuildDailyPlan,
   type DailyPlanResponseDTO,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  mapApiError,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -75,7 +80,7 @@ function HoursPromptForm({
   onClose,
   onSuccess,
 }: HoursPromptFormProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const defaultValue =
     typeof initialHours === 'number' &&
     Number.isFinite(initialHours) &&
@@ -86,9 +91,11 @@ function HoursPromptForm({
 
   const [hoursInput, setHoursInput] = useState<string>(defaultValue);
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [submitError, setSubmitError] = useState<MappedError | null>(null);
+  const [submitErrorSource, setSubmitErrorSource] =
+    useState<ApiErrorSource | null>(null);
   const [cooldownUntilMs, setCooldownUntilMs] = useState<number | null>(null);
   const [cooldownSecondsLeft, setCooldownSecondsLeft] = useState(0);
+  const submitError = resolveApiError(submitErrorSource, { locale, messages });
 
   const pendingCreateKeyRef = useRef<{ signature: string; key: string } | null>(
     null,
@@ -127,13 +134,13 @@ function HoursPromptForm({
     );
     setHoursInput(String(next));
     setValidationError(null);
-    setSubmitError(null);
+    setSubmitErrorSource(null);
   };
 
   const selectPreset = (hours: number) => {
     setHoursInput(String(hours));
     setValidationError(null);
-    setSubmitError(null);
+    setSubmitErrorSource(null);
   };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -153,7 +160,7 @@ function HoursPromptForm({
     }
 
     setValidationError(null);
-    setSubmitError(null);
+    setSubmitErrorSource(null);
     onSubmittingChange(true);
 
     try {
@@ -216,7 +223,7 @@ function HoursPromptForm({
         setCooldownUntilMs(Date.now() + secs * 1_000);
         setCooldownSecondsLeft(secs);
       }
-      setSubmitError(mapped);
+      setSubmitErrorSource(rawApiError(err));
     } finally {
       onSubmittingChange(false);
     }
@@ -335,7 +342,7 @@ function HoursPromptForm({
               onChange={(e) => {
                 setHoursInput(e.target.value);
                 setValidationError(null);
-                setSubmitError(null);
+                setSubmitErrorSource(null);
               }}
               className={cn(
                 'h-11 min-w-0 flex-1 rounded-lg border bg-surface-default px-3.5 text-center font-mono text-body-md font-semibold tabular-nums text-text-primary outline-none transition-colors focus:border-border-focus focus:ring-2 focus:ring-focus-ring/25',

@@ -16,7 +16,11 @@ import {
   type ReportReason,
   type ReportTarget,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import {
   beginRatingWrite,
@@ -56,7 +60,7 @@ type LocalRatingState = {
   commentPanelOpen: boolean | null;
   submitting: boolean;
   pendingRequestId: number | null;
-  error: MappedError | null;
+  error: ApiErrorSource | null;
 };
 
 type LocalReportState = {
@@ -69,7 +73,7 @@ type LocalReportState = {
   submittedReason: ReportReason | null;
   submittedComment: string | null;
   reconciledDuplicate: boolean;
-  error: MappedError | null;
+  error: ApiErrorSource | null;
 };
 
 type FeedbackToastState = {
@@ -188,7 +192,7 @@ function AIFeedbackInner({
   onReported,
   className,
 }: AIFeedbackComponentProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const uid = useId();
   const ratingCommentId = `${uid}-rating-comment`;
   const reportCommentId = `${uid}-report-comment`;
@@ -560,7 +564,6 @@ function AIFeedbackInner({
       if (!mountedRef.current || ratingRequestIdRef.current !== requestId) {
         return;
       }
-      const mapped = mapApiError(err);
       setRatingState((prev) => {
         if (prev.pendingRequestId !== requestId) {
           return prev;
@@ -570,7 +573,7 @@ function AIFeedbackInner({
           submitting: false,
           pendingRequestId: null,
           commentPanelOpen: true,
-          error: mapped,
+          error: rawApiError(err),
         };
       });
     }
@@ -692,7 +695,6 @@ function AIFeedbackInner({
         return;
       }
 
-      const mapped = mapApiError(err);
       setReportState((prev) => {
         if (prev.pendingRequestId !== requestId) {
           return prev;
@@ -701,11 +703,14 @@ function AIFeedbackInner({
           ...prev,
           submitting: false,
           pendingRequestId: null,
-          error: mapped,
+          error: rawApiError(err),
         };
       });
     }
   };
+
+  const ratingError = resolveApiError(ratingState.error, { locale, messages });
+  const reportError = resolveApiError(reportState.error, { locale, messages });
 
   const reviewComment = (resolvedSavedComment ?? '').trim();
   const showReviewPreview =
@@ -931,9 +936,9 @@ function AIFeedbackInner({
             )}
           </div>
 
-          {ratingState.error && (
+          {ratingError && (
             <Alert variant="warning" role="alert">
-              {ratingState.error.message}
+              {ratingError.message}
             </Alert>
           )}
 
@@ -1112,9 +1117,9 @@ function AIFeedbackInner({
                 )}
               </div>
 
-              {reportState.error && (
+              {reportError && (
                 <Alert variant="warning" role="alert">
-                  {reportState.error.message}
+                  {reportError.message}
                 </Alert>
               )}
             </Modal.Body>

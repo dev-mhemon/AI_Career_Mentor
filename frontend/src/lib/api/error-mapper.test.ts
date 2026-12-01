@@ -1,7 +1,16 @@
 import { describe, it, expect } from "vitest";
 import { ApiError, NetworkError, UnauthorizedError } from "@/lib/api/client";
-import { mapActionResult, mapApiError, preserveInput, toActionFailure } from "@/lib/api/error-mapper";
-import { bn } from "@/lib/i18n";
+import {
+  localizeMappedError,
+  mapActionResult,
+  mapApiError,
+  mappedApiErrorSource,
+  preserveInput,
+  rawApiError,
+  resolveApiError,
+  toActionFailure,
+} from "@/lib/api/error-mapper";
+import { bn, en } from "@/lib/i18n";
 
 describe("M05 curated error codes", () => {
   const cases: Array<[string, number, RegExp, string]> = [
@@ -787,5 +796,220 @@ describe("preserveInput", () => {
   it("returns values untouched", () => {
     const v = { email: "a@b.com", password: "secret" };
     expect(preserveInput(v, mapApiError(new ApiError(500, "x")))).toBe(v);
+  });
+});
+
+describe("reactive ApiErrorSource resolution across locale switches", () => {
+  it("re-localizes raw ApiError and NetworkError sources between bn and en using active messages", () => {
+    const timeoutSource = rawApiError(
+      new ApiError(504, "Upstream timeout", "AI_TIMEOUT"),
+    );
+    expect(
+      resolveApiError(timeoutSource, { locale: "bn", messages: bn })?.message,
+    ).toBe(bn.errors.safeCodes.AI_TIMEOUT);
+    expect(
+      resolveApiError(timeoutSource, { locale: "en", messages: en })?.message,
+    ).toBe(en.errors.safeCodes.AI_TIMEOUT);
+
+    const networkSource = rawApiError(new NetworkError());
+    expect(
+      resolveApiError(networkSource, { locale: "bn", messages: bn })?.message,
+    ).toBe(bn.errors.network);
+    expect(
+      resolveApiError(networkSource, { locale: "en", messages: en })?.message,
+    ).toBe(en.errors.network);
+  });
+
+  it("preserves feature options when resolving FEATURE_DISABLED across locales", () => {
+    const source = rawApiError(
+      new ApiError(403, "Disabled", "FEATURE_DISABLED"),
+      { feature: "technology_update" },
+    );
+    expect(
+      resolveApiError(source, { locale: "bn", messages: bn })?.message,
+    ).toBe(bn.errors.featureOverrides.techUpdateDisabled);
+    expect(
+      resolveApiError(source, { locale: "en", messages: en })?.message,
+    ).toBe(en.errors.featureOverrides.techUpdateDisabled);
+  });
+
+  it("re-localizes serialized Server Action MappedError failures between locales", () => {
+    const failure = toActionFailure(
+      new ApiError(422, "raw", "OUT_OF_SCOPE_GOAL"),
+      "bn",
+      bn,
+    );
+    expect(failure.error.message).toBe(bn.errors.m05Codes.OUT_OF_SCOPE_GOAL);
+
+    const source = mappedApiErrorSource(failure.error);
+    expect(
+      resolveApiError(source, { locale: "en", messages: en })?.message,
+    ).toBe(en.errors.m05Codes.OUT_OF_SCOPE_GOAL);
+    expect(
+      localizeMappedError(failure.error, { locale: "bn", messages: bn })
+        .message,
+    ).toBe(bn.errors.m05Codes.OUT_OF_SCOPE_GOAL);
+  });
+
+  it("re-localizes empty-message 409, 404, 400, and 422 catalog fallbacks from toActionFailure across locale switches", () => {
+    const cases: Array<[number, string, string]> = [
+      [409, en.errors.conflict, bn.errors.conflict],
+      [404, en.errors.notFound, bn.errors.notFound],
+      [400, en.errors.checkInput, bn.errors.checkInput],
+      [422, en.errors.checkInput, bn.errors.checkInput],
+    ];
+
+    for (const [status, expectedEn, expectedBn] of cases) {
+      const failure = toActionFailure(new ApiError(status, ""), "en", en);
+      expect(failure.error.message).toBe(expectedEn);
+      expect(failure.error.messageSource).toBe("catalog");
+      expect(failure.error.catalogKey).toBeTruthy();
+
+      // Simulate serialization across the Next.js Server Action boundary.
+      const serialized = JSON.parse(JSON.stringify(failure.error));
+      const source = mappedApiErrorSource(serialized);
+
+      expect(
+        resolveApiError(source, { locale: "bn", messages: bn })?.message,
+      ).toBe(expectedBn);
+      expect(
+        resolveApiError(source, { locale: "en", messages: en })?.message,
+      ).toBe(expectedEn);
+    }
+  });
+
+  it("preserves custom backend messages on 409, 404, and 400 action failures when toggling locales", () => {
+    const cases: Array<[number, string]> = [
+      [409, "Workspace already has an active goal lock"],
+      [404, "Goal record #42 was already archived"],
+      [400, "Target level must match an approved track"],
+    ];
+
+    for (const [status, backendCopy] of cases) {
+      const failure = toActionFailure(
+        new ApiError(status, backendCopy),
+        "en",
+        en,
+      );
+      expect(failure.error.message).toBe(backendCopy);
+      expect(failure.error.messageSource).toBe("backend");
+      expect(failure.error.catalogKey).toBeUndefined();
+
+      const serialized = JSON.parse(JSON.stringify(failure.error));
+      const source = mappedApiErrorSource(serialized);
+
+      expect(
+        resolveApiError(source, { locale: "bn", messages: bn })?.message,
+      ).toBe(backendCopy);
+      expect(
+        resolveApiError(source, { locale: "en", messages: en })?.message,
+      ).toBe(backendCopy);
+    }
+  });
+
+  it("applies channel override for stored CONTACT_ALREADY_REGISTERED catalog errors and keeps stored key without override", () => {
+    const emailMapped = mapApiError(
+      new ApiError(
+        409,
+        "Contact already registered",
+        "CONTACT_ALREADY_REGISTERED",
+      ),
+      { channel: "email", locale: "en", messages: en },
+    );
+    expect(emailMapped.message).toBe(en.errors.emailAlreadyRegistered);
+    expect(emailMapped.messageSource).toBe("catalog");
+    expect(emailMapped.catalogKey).toBe("errors.emailAlreadyRegistered");
+
+    const source = mappedApiErrorSource(
+      JSON.parse(JSON.stringify(emailMapped)),
+    );
+
+    // Re-resolving with a phone channel override selects errors.phoneAlreadyRegistered
+    const phoneEn = resolveApiError(source, {
+      channel: "phone",
+      locale: "en",
+      messages: en,
+    });
+    expect(phoneEn?.message).toBe(en.errors.phoneAlreadyRegistered);
+    expect(phoneEn?.catalogKey).toBe("errors.phoneAlreadyRegistered");
+
+    const phoneBn = resolveApiError(source, {
+      channel: "phone",
+      locale: "bn",
+      messages: bn,
+    });
+    expect(phoneBn?.message).toBe(bn.errors.phoneAlreadyRegistered);
+    expect(phoneBn?.catalogKey).toBe("errors.phoneAlreadyRegistered");
+
+    // Without a channel override, preserves the originally stored email catalog key
+    const preservedBn = resolveApiError(source, {
+      locale: "bn",
+      messages: bn,
+    });
+    expect(preservedBn?.message).toBe(bn.errors.emailAlreadyRegistered);
+    expect(preservedBn?.catalogKey).toBe("errors.emailAlreadyRegistered");
+  });
+
+  it("classifies canonical mapActionResult errors as catalog-sourced so switching en -> bn re-localizes while preserving custom text and consumed-reset instructions", () => {
+    const invalidCredsEn = mapActionResult(
+      {
+        status: 401,
+        code: "AUTH_INVALID_CREDENTIALS",
+        error: "Invalid credentials",
+      },
+      "en",
+    )!;
+    expect(invalidCredsEn.messageSource).toBe("catalog");
+    expect(invalidCredsEn.catalogKey).toBe("errors.invalidCredentials");
+
+    const invalidCredsBn = localizeMappedError(invalidCredsEn, {
+      locale: "bn",
+      messages: bn,
+    });
+    expect(invalidCredsBn.message).toBe(bn.errors.invalidCredentials);
+
+    const directInvalidCredsBn = mapActionResult(
+      {
+        status: 401,
+        code: "AUTH_INVALID_CREDENTIALS",
+        error: "Invalid credentials",
+      },
+      "bn",
+    )!;
+    expect(directInvalidCredsBn.message).toBe(bn.errors.invalidCredentials);
+    expect(directInvalidCredsBn.messageSource).toBe("catalog");
+    expect(directInvalidCredsBn.catalogKey).toBe("errors.invalidCredentials");
+
+    // Genuine custom backend text on 401/400 stays backend-sourced and untouched
+    const customAuthEn = mapActionResult(
+      {
+        status: 401,
+        code: "AUTH_INVALID_CREDENTIALS",
+        error: "Password expired by workspace policy.",
+      },
+      "en",
+    )!;
+    expect(customAuthEn.messageSource).toBe("backend");
+    expect(customAuthEn.catalogKey).toBeUndefined();
+    expect(
+      localizeMappedError(customAuthEn, { locale: "bn", messages: bn }).message,
+    ).toBe("Password expired by workspace policy.");
+
+    // Consumed reset instructions remain backend-sourced and untouched
+    const consumedResetCopy =
+      "Password was updated, but account setup is still finishing. Do not resubmit the reset code; wait a moment or contact support.";
+    const consumedEn = mapActionResult(
+      {
+        status: 503,
+        error: consumedResetCopy,
+        otpConsumed: true,
+      },
+      "en",
+    )!;
+    expect(consumedEn.messageSource).toBe("backend");
+    expect(consumedEn.catalogKey).toBeUndefined();
+    expect(
+      localizeMappedError(consumedEn, { locale: "bn", messages: bn }).message,
+    ).toBe(consumedResetCopy);
   });
 });

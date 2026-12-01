@@ -7,7 +7,11 @@ import {
   type AdminFeatureKey,
   type FeatureControlDTO,
 } from '@/lib/api/client';
-import { mapApiError } from '@/lib/api/error-mapper';
+import {
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { useI18n } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -35,11 +39,17 @@ export function AdminFeaturesView({
   accessToken,
   initialUserId = null,
 }: AdminFeaturesViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, t, messages } = useI18n();
   const [features, setFeatures] = useState<FeatureControlDTO[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [loadErrorSource, setLoadErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const [mutationErrorSource, setMutationErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const loadError =
+    resolveApiError(loadErrorSource, { locale, messages })?.message ?? null;
+  const mutationError =
+    resolveApiError(mutationErrorSource, { locale, messages })?.message ?? null;
   const [savingFeatureKey, setSavingFeatureKey] =
     useState<AdminFeatureKey | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -69,13 +79,13 @@ export function AdminFeaturesView({
       .then((rows) => {
         if (active && !controller.signal.aborted) {
           setFeatures(rows);
-          setLoadError(null);
+          setLoadErrorSource(null);
           setLoading(false);
         }
       })
       .catch((err: unknown) => {
         if (active && !controller.signal.aborted) {
-          setLoadError(mapApiError(err).message);
+          setLoadErrorSource(rawApiError(err));
           setLoading(false);
         }
       });
@@ -90,7 +100,7 @@ export function AdminFeaturesView({
     async (featureKey: AdminFeatureKey, nextEnabled: boolean) => {
       if (savingFeatureKey !== null) return;
       setSavingFeatureKey(featureKey);
-      setMutationError(null);
+      setMutationErrorSource(null);
 
       const requestToken = activeTokenRef.current;
       try {
@@ -124,7 +134,7 @@ export function AdminFeaturesView({
           return;
         }
         // Pessimistic: keep exact server state and surface curated inline error.
-        setMutationError(mapApiError(err).message);
+        setMutationErrorSource(rawApiError(err));
       } finally {
         if (mountedRef.current) {
           setSavingFeatureKey(null);
@@ -223,7 +233,7 @@ export function AdminFeaturesView({
                 size="md"
                 onClick={() => {
                   setLoading(true);
-                  setLoadError(null);
+                  setLoadErrorSource(null);
                   setRetryNonce((n) => n + 1);
                 }}
               >

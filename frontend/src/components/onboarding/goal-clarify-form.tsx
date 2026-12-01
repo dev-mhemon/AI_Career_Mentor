@@ -18,9 +18,11 @@ import type {
 } from '@/lib/api/client';
 import { ApiError } from '@/lib/api/client';
 import {
-  mapApiError,
+  mappedApiErrorSource,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
   type M05Invoke,
-  type MappedError,
 } from '@/lib/api/error-mapper';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -168,7 +170,7 @@ export function GoalClarifyForm({
   onBack,
   embedded = false,
 }: GoalClarifyFormProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const [syncedPropGoal, setSyncedPropGoal] =
     useState<CareerGoalResponse | null>(initialGoal);
@@ -182,7 +184,10 @@ export function GoalClarifyForm({
       null,
   );
   const [pending, setPending] = useState(false);
-  const [apiError, setApiError] = useState<MappedError | null>(null);
+  const [apiErrorSource, setApiErrorSource] = useState<ApiErrorSource | null>(
+    null,
+  );
+  const apiError = resolveApiError(apiErrorSource, { locale, messages });
 
   useEffect(() => {
     onPendingChange?.(pending);
@@ -265,7 +270,7 @@ export function GoalClarifyForm({
     setAnswerTouched(true);
     if (!goal || answerError !== null || pending) return;
     setPending(true);
-    setApiError(null);
+    setApiErrorSource(null);
     let result: Awaited<ReturnType<typeof invoke<'submitGoalClarification'>>>;
     try {
       result = await invoke('submitGoalClarification', {
@@ -274,11 +279,11 @@ export function GoalClarifyForm({
       });
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err, { locale }));
+      setApiErrorSource(rawApiError(err));
       return;
     }
     if (!result.ok) {
-      setApiError(result.error);
+      setApiErrorSource(mappedApiErrorSource(result.error));
       if (
         result.error.code === 'CLARIFICATION_LIMIT_REACHED' ||
         result.error.code === 'INVALID_STATE_TRANSITION'
@@ -304,7 +309,7 @@ export function GoalClarifyForm({
     event.preventDefault();
     if (!goal || !roleId || !resolvedLevel || pending) return;
     setPending(true);
-    setApiError(null);
+    setApiErrorSource(null);
     let result: Awaited<ReturnType<typeof invoke<'confirmCareerGoal'>>>;
     try {
       result = await invoke('confirmCareerGoal', {
@@ -313,11 +318,11 @@ export function GoalClarifyForm({
       });
     } catch (err) {
       setPending(false);
-      setApiError(mapApiError(err, { locale }));
+      setApiErrorSource(rawApiError(err));
       return;
     }
     if (!result.ok) {
-      setApiError(result.error);
+      setApiErrorSource(mappedApiErrorSource(result.error));
       if (
         result.error.code === 'ROLE_MISMATCH' ||
         result.error.code === 'INVALID_STATE_TRANSITION' ||

@@ -20,7 +20,12 @@ import {
   type MessageDTO,
   type ServerTimeAnchor,
 } from '@/lib/api/client';
-import { mapApiError, type MappedError } from '@/lib/api/error-mapper';
+import {
+  mapApiError,
+  rawApiError,
+  resolveApiError,
+  type ApiErrorSource,
+} from '@/lib/api/error-mapper';
 import { formatNumber, useI18n } from '@/lib/i18n';
 import { trackEvent } from '@/lib/telemetry/telemetry';
 import { Alert } from '@/components/ui/alert';
@@ -54,7 +59,7 @@ type ConversationsLoadState = {
   status: 'loading' | 'loaded' | 'error';
   items: ConversationDTO[];
   nextCursor: string | null;
-  error: MappedError | null;
+  error: ApiErrorSource | null;
 };
 
 type HistoryLoadState =
@@ -65,8 +70,13 @@ type HistoryLoadState =
     }
   | {
       status: 'error';
-      error: MappedError;
+      error: ApiErrorSource;
     };
+
+type ComposerError =
+  | { kind: 'empty' }
+  | { kind: 'over_limit' }
+  | { kind: 'api'; source: ApiErrorSource };
 
 const MAX_MESSAGE_CHARS = 4_000;
 const WARN_MESSAGE_CHARS = 3_600;
@@ -415,7 +425,7 @@ export function MentorChatView({
   initialContext,
   initialTopicId,
 }: MentorChatViewProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const contextLabels = useMemo<Record<MentorContextType, string>>(
     () => ({
       focus_roadmap: t('mentor.chat.context.focusRoadmap'),
@@ -435,7 +445,7 @@ export function MentorChatView({
   const [loadingMoreConvs, setLoadingMoreConvs] = useState(false);
   const [loadMoreConvsError, setLoadMoreConvsError] = useState<{
     key: string;
-    error: MappedError;
+    error: ApiErrorSource;
   } | null>(null);
 
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
@@ -446,7 +456,9 @@ export function MentorChatView({
 
   const [creatingContext, setCreatingContext] =
     useState<MentorContextType | null>(null);
-  const [createError, setCreateError] = useState<MappedError | null>(null);
+  const [createErrorSource, setCreateErrorSource] =
+    useState<ApiErrorSource | null>(null);
+  const createError = resolveApiError(createErrorSource, { locale, messages });
 
   const [historyByKey, setHistoryByKey] = useState<
     Record<string, HistoryLoadState>
@@ -458,11 +470,14 @@ export function MentorChatView({
     Record<string, boolean>
   >({});
   const [olderErrorByKey, setOlderErrorByKey] = useState<
-    Record<string, string | null>
+    Record<string, ApiErrorSource | null>
   >({});
 
   const [localTurnsByScope, setLocalTurnsByScope] = useState<
     Record<string, ChatMessageItem[]>
+  >({});
+  const [turnErrorByClientId, setTurnErrorByClientId] = useState<
+    Record<string, ApiErrorSource>
   >({});
   const [sendingTurn, setSendingTurn] = useState<{
     convId: string;
@@ -472,7 +487,7 @@ export function MentorChatView({
     {},
   );
   const [composerErrorByScope, setComposerErrorByScope] = useState<
-    Record<string, string | null>
+    Record<string, ComposerError | null>
   >({});
 
   const [cooldownUntilByClientId, setCooldownUntilByClientId] = useState<
@@ -773,7 +788,7 @@ export function MentorChatView({
         }
         const createdLocally =
           createdDuringLoadRef.current.get(convRequestKey) ?? [];
-        const mapped = mapApiError(err, { feature: 'mentor' });
+        const errorSource = rawApiError(err, { feature: 'mentor' });
         setConversationsState((prev) => {
           const prevItems = prev && prev.key === convRequestKey ? prev.items : [];
           const preserved: ConversationDTO[] = [];
@@ -789,7 +804,7 @@ export function MentorChatView({
             status: 'error',
             items: preserved,
             nextCursor: null,
-            error: mapped,
+            error: errorSource,
           };
         });
       });
@@ -815,10 +830,12 @@ export function MentorChatView({
       ? activeConvListState.nextCursor
       : null;
   const conversationsError =
-    activeConvListState?.status === 'error' ? activeConvListState.error : null;
+    activeConvListState?.status === 'error'
+      ? resolveApiError(activeConvListState.error, { locale, messages })
+      : null;
   const activeLoadMoreConvsError =
     loadMoreConvsError && loadMoreConvsError.key === convRequestKey
-      ? loadMoreConvsError.error
+      ? resolveApiError(loadMoreConvsError.error, { locale, messages })
       : null;
 
   const requestedContext: MentorContextType | undefined =
@@ -930,7 +947,7 @@ export function MentorChatView({
           ...prev,
           [targetKey]: {
             status: 'error',
-            error: mapApiError(err, { feature: 'mentor' }),
+            error: rawApiError(err, { feature: 'mentor' }),
           },
         }));
       });
@@ -987,6 +1004,13 @@ export function MentorChatView({
       retentionCutoffMs,
     );
     return merged.map((item) => {
+      const resolvedErrorMessage =
+        item.clientMessageId && turnErrorByClientId[item.clientMessageId]
+          ? resolveApiError(turnErrorByClientId[item.clientMessageId], {
+              locale,
+              messages,
+            })?.message
+          : item.errorMessage;
       if (
         item.deliveryState === 'failed_retryable' &&
         item.clientMessageId &&
@@ -1000,7 +1024,14 @@ export function MentorChatView({
         );
         return {
           ...item,
+          errorMessage: resolvedErrorMessage,
           retryCooldownSeconds: remaining,
+        };
+      }
+      if (resolvedErrorMessage !== item.errorMessage) {
+        return {
+          ...item,
+          errorMessage: resolvedErrorMessage,
         };
       }
       return item;
@@ -1011,7 +1042,10 @@ export function MentorChatView({
     activeScopeConvKey,
     activeHistoryEntry,
     localTurnsByScope,
+    turnErrorByClientId,
     cooldownUntilByClientId,
+    locale,
+    messages,
     nowMs,
     monotonicNowMs,
     serverTimeAnchor,
@@ -1091,7 +1125,7 @@ export function MentorChatView({
       ) {
         setLoadMoreConvsError({
           key: requestKey,
-          error: mapApiError(err, { feature: 'mentor' }),
+          error: rawApiError(err, { feature: 'mentor' }),
         });
       }
     } finally {
@@ -1211,10 +1245,9 @@ export function MentorChatView({
         return;
       }
       // Preserve loaded messages & nextCursor and show thread-scoped inline error.
-      const mapped = mapApiError(err, { feature: 'mentor' });
       setOlderErrorByKey((prev) => ({
         ...prev,
-        [targetKey]: mapped.message,
+        [targetKey]: rawApiError(err, { feature: 'mentor' }),
       }));
     } finally {
       const activeEntry = olderInFlightRef.current.get(targetKey);
@@ -1240,7 +1273,7 @@ export function MentorChatView({
       const requestToken = accessToken;
       const requestSessionScope = sessionScopeKey;
       setCreatingContext(contextType);
-      setCreateError(null);
+      setCreateErrorSource(null);
 
       try {
         const created = await createMentorConversation(requestToken, {
@@ -1298,7 +1331,7 @@ export function MentorChatView({
           mountedRef.current &&
           sessionScopeKeyRef.current === requestSessionScope
         ) {
-          setCreateError(mapApiError(err, { feature: 'mentor' }));
+          setCreateErrorSource(rawApiError(err, { feature: 'mentor' }));
         }
       } finally {
         if (mountedRef.current) {
@@ -1399,6 +1432,14 @@ export function MentorChatView({
           delete next[clientMessageId];
           return next;
         });
+        setTurnErrorByClientId((prev) => {
+          if (!(clientMessageId in prev)) {
+            return prev;
+          }
+          const next = { ...prev };
+          delete next[clientMessageId];
+          return next;
+        });
 
         // Bubble active conversation to top of current list generation.
         const currentKey = convRequestKeyRef.current;
@@ -1427,11 +1468,16 @@ export function MentorChatView({
           return;
         }
         const mapped = mapApiError(err, { feature: 'mentor' });
+        const errorSource = rawApiError(err, { feature: 'mentor' });
 
         if (!mapped.retryable) {
           const existingDraft = draftsByScopeRef.current[scopeConvKey] ?? '';
           if (existingDraft.trim().length > 0) {
             // Preserve existing draft B and keep rejected message A visible as non-retryable permanent-error bubble.
+            setTurnErrorByClientId((prev) => ({
+              ...prev,
+              [clientMessageId]: errorSource,
+            }));
             setLocalTurnsByScope((prev) => ({
               ...prev,
               [scopeConvKey]: (prev[scopeConvKey] ?? []).map((item) =>
@@ -1440,7 +1486,7 @@ export function MentorChatView({
                       ...item,
                       sentWithToken: undefined,
                       deliveryState: 'failed_permanent' as const,
-                      errorMessage: mapped.message,
+                      errorMessage: undefined,
                       retryCooldownSeconds: undefined,
                     }
                   : item,
@@ -1448,6 +1494,14 @@ export function MentorChatView({
             }));
           } else {
             // Composer is empty: restore rejected message into editable draft for a fresh turn.
+            setTurnErrorByClientId((prev) => {
+              if (!(clientMessageId in prev)) {
+                return prev;
+              }
+              const next = { ...prev };
+              delete next[clientMessageId];
+              return next;
+            });
             setLocalTurnsByScope((prev) => ({
               ...prev,
               [scopeConvKey]: (prev[scopeConvKey] ?? []).filter(
@@ -1457,7 +1511,7 @@ export function MentorChatView({
             setScopedDraft(scopeConvKey, content);
             setComposerErrorByScope((prev) => ({
               ...prev,
-              [scopeConvKey]: mapped.message,
+              [scopeConvKey]: { kind: 'api', source: errorSource },
             }));
           }
           return;
@@ -1478,6 +1532,10 @@ export function MentorChatView({
           }));
         }
 
+        setTurnErrorByClientId((prev) => ({
+          ...prev,
+          [clientMessageId]: errorSource,
+        }));
         setLocalTurnsByScope((prev) => {
           const existing = prev[scopeConvKey] ?? [];
           return {
@@ -1488,7 +1546,7 @@ export function MentorChatView({
                     ...item,
                     sentWithToken: undefined,
                     deliveryState: 'failed_retryable' as const,
-                    errorMessage: mapped.message,
+                    errorMessage: undefined,
                     retryCooldownSeconds: retryWait > 0 ? retryWait : undefined,
                   }
                 : item,
@@ -1513,9 +1571,20 @@ export function MentorChatView({
   const composerText = activeScopeConvKey
     ? (draftsByScope[activeScopeConvKey] ?? '')
     : '';
-  const composerError = activeScopeConvKey
+  const composerErrorEntry = activeScopeConvKey
     ? (composerErrorByScope[activeScopeConvKey] ?? null)
     : null;
+  const composerError =
+    composerErrorEntry === null
+      ? null
+      : composerErrorEntry.kind === 'empty'
+        ? t('mentor.chat.composerEmptyError')
+        : composerErrorEntry.kind === 'over_limit'
+          ? t('mentor.chat.composerOverLimitError', {
+              max: formatNumber(MAX_MESSAGE_CHARS, locale),
+            })
+          : (resolveApiError(composerErrorEntry.source, { locale, messages })
+              ?.message ?? null);
   const isSending = sendingTurn !== null && sendingTurn.token === accessToken;
 
   const handleSendNewMessage = useCallback(async () => {
@@ -1533,16 +1602,14 @@ export function MentorChatView({
     if (trimmed.length === 0) {
       setComposerErrorByScope((prev) => ({
         ...prev,
-        [scopeConvKey]: t('mentor.chat.composerEmptyError'),
+        [scopeConvKey]: { kind: 'empty' },
       }));
       return;
     }
     if (Array.from(trimmed).length > MAX_MESSAGE_CHARS) {
       setComposerErrorByScope((prev) => ({
         ...prev,
-        [scopeConvKey]: t('mentor.chat.composerOverLimitError', {
-          max: formatNumber(MAX_MESSAGE_CHARS, locale),
-        }),
+        [scopeConvKey]: { kind: 'over_limit' },
       }));
       return;
     }
@@ -1574,9 +1641,7 @@ export function MentorChatView({
     aiMentorEnabled,
     dispatchMessageTurn,
     isSending,
-    locale,
     setScopedDraft,
-    t,
   ]);
 
   const handleRetryFailedMessage = useCallback(
@@ -1598,6 +1663,14 @@ export function MentorChatView({
         return;
       }
 
+      setTurnErrorByClientId((prev) => {
+        if (!(clientMessageId in prev)) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next[clientMessageId];
+        return next;
+      });
       setLocalTurnsByScope((prev) => ({
         ...prev,
         [scopeConvKey]: (prev[scopeConvKey] ?? []).map((item) =>
@@ -1958,8 +2031,15 @@ export function MentorChatView({
     ? Boolean(loadingOlderByKey[activeHistoryKey])
     : false;
   const activeOlderError = activeHistoryKey
-    ? (olderErrorByKey[activeHistoryKey] ?? null)
+    ? (resolveApiError(olderErrorByKey[activeHistoryKey] ?? null, {
+        locale,
+        messages,
+      })?.message ?? null)
     : null;
+  const activeHistoryError =
+    activeHistoryEntry?.status === 'error'
+      ? resolveApiError(activeHistoryEntry.error, { locale, messages })
+      : null;
 
   const mobileConversationsToggle = (
     <button
@@ -2129,10 +2209,10 @@ export function MentorChatView({
                     </div>
                   )}
 
-                  {!loadingHistory && activeHistoryEntry?.status === 'error' && (
+                  {!loadingHistory && activeHistoryError && (
                     <div className="flex flex-col items-start gap-2.5">
                       <Alert variant="error_retryable" role="alert">
-                        {activeHistoryEntry.error.message}
+                        {activeHistoryError.message}
                       </Alert>
                       <Button
                         type="button"

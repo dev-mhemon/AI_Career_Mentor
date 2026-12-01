@@ -19,6 +19,8 @@ import {
   submitReport,
   type TodayResponseDTO,
 } from '@/lib/api/client';
+import { I18nProvider, bn, en } from '@/lib/i18n';
+import { LanguageSwitcher } from '@/components/ui/language-switcher';
 import { TodayView } from './today-view';
 
 const mockPush = vi.fn();
@@ -815,5 +817,39 @@ describe('TodayView', () => {
     expect(
       await screen.findByText('Fresh Refetched Topic'),
     ).toBeInTheDocument();
+  });
+
+  it('re-localizes a visible API error banner immediately on setLocale() without re-fetching', async () => {
+    vi.mocked(getToday).mockRejectedValue(
+      new ApiError(504, 'Upstream AI timeout', 'AI_TIMEOUT'),
+    );
+
+    try {
+      render(
+        <I18nProvider initialLocale="bn">
+          <LanguageSwitcher />
+          <TodayView accessToken="token-i18n-sync" />
+        </I18nProvider>,
+      );
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(bn.errors.safeCodes.AI_TIMEOUT);
+      expect(getToday).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole('button', { name: 'EN' }));
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        en.errors.safeCodes.AI_TIMEOUT,
+      );
+      expect(getToday).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole('button', { name: 'বাংলা' }));
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        bn.errors.safeCodes.AI_TIMEOUT,
+      );
+      expect(getToday).toHaveBeenCalledTimes(1);
+    } finally {
+      document.cookie = 'acm_locale=; Path=/; Max-Age=0';
+      document.documentElement.lang = 'en';
+    }
   });
 });
