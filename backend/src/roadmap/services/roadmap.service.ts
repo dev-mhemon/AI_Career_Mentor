@@ -3,6 +3,7 @@ import type { JobLanguage } from '../../jobs/services/job-producer.service.js';
 import { JobProducerService } from '../../jobs/services/job-producer.service.js';
 import type { EnqueuedJobAcceptedDto } from '../../jobs/services/job-producer.service.js';
 import { DatabaseService } from '../../auth/services/database.service.js';
+import { resolveContentLanguage } from '../../common/accept-language.js';
 import { fail } from '../../common/http.js';
 import { missingFields } from '../../common/profile-completeness.js';
 import type { CareerLevel } from '../../profile/profile.dto.js';
@@ -231,20 +232,10 @@ function extractReturningRows<T>(raw: unknown): T[] {
   return raw as T[];
 }
 
-export function resolvePreferredLanguage(acceptLanguage?: string): JobLanguage {
-  if (typeof acceptLanguage !== 'string' || !acceptLanguage.trim()) {
-    return 'en';
-  }
-  const normalized = acceptLanguage.toLowerCase();
-  const hasBn = /\bbn\b/.test(normalized);
-  const hasEn = /\ben\b/.test(normalized);
-  if (normalized.includes('mixed') || (hasBn && hasEn)) {
-    return 'mixed';
-  }
-  if (hasBn) {
-    return 'bn';
-  }
-  return 'en';
+export function resolvePreferredLanguage(
+  acceptLanguage?: string | readonly string[],
+): JobLanguage {
+  return resolveContentLanguage(acceptLanguage);
 }
 
 export function computeSizeGuardrail(

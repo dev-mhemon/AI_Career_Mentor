@@ -379,7 +379,7 @@ describe('TodayService (EP-L04 — all 5 today_status states, feature gate & R24
         kind: 'topic_content',
         subjectType: 'topic',
         subjectId: TOPIC_ID,
-        language: 'mixed',
+        language: 'bn',
         envelope: {
           v: 1,
           args: {

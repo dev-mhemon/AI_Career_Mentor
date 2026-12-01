@@ -8,6 +8,10 @@ import type {
 } from '../../ai/ai.types.js';
 import { AiGatewayService } from '../../ai/services/ai-gateway.service.js';
 import { DatabaseService } from '../../auth/services/database.service.js';
+import {
+  isBanglaAcceptLanguage,
+  resolveBinaryUiLanguage,
+} from '../../common/accept-language.js';
 import { fail } from '../../common/http.js';
 import type { CareerLevel, RoleOptionDTO } from '../../profile/profile.dto.js';
 import {
@@ -50,9 +54,6 @@ const MAX_PAGE_LIMIT = 100;
 
 const BANGLA_CHAR_PATTERN = /[\u0980-\u09ff]/;
 const LATIN_LETTER_PATTERN = /[a-zA-Z]/;
-const VALID_QVALUE_PATTERN = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
-const VALID_LANG_RANGE_PATTERN = /^(?:\*|[a-z]{1,8}(?:-[a-z0-9]{1,8})*)$/;
-const BANGLA_LANG_TAG_PATTERN = /^bn(?:-|$)/;
 
 interface CareerRoleRow {
   id: string;
@@ -129,55 +130,7 @@ export function detectUiLanguage(text: string): UiLanguage {
   return 'en';
 }
 
-export function isBanglaAcceptLanguage(acceptLanguage?: string): boolean {
-  if (typeof acceptLanguage !== 'string' || !acceptLanguage.trim()) {
-    return false;
-  }
-
-  let bestTag: string | null = null;
-  let bestQuality = 0;
-
-  for (const rawPart of acceptLanguage.split(',')) {
-    const trimmedPart = rawPart.trim();
-    if (!trimmedPart) {
-      continue;
-    }
-    const [rawTag, ...params] = trimmedPart.split(';');
-    const tag = rawTag.trim().toLowerCase();
-    if (!tag || !VALID_LANG_RANGE_PATTERN.test(tag)) {
-      continue;
-    }
-
-    let quality = 1;
-    let valid = true;
-    for (const rawParam of params) {
-      const param = rawParam.trim();
-      if (!param) {
-        continue;
-      }
-      const qMatch = /^q\s*=\s*(.*)$/i.exec(param);
-      if (qMatch) {
-        const rawQ = qMatch[1].trim();
-        if (!VALID_QVALUE_PATTERN.test(rawQ)) {
-          valid = false;
-          break;
-        }
-        quality = Number(rawQ);
-      }
-    }
-
-    if (!valid || quality <= 0) {
-      continue;
-    }
-
-    if (quality > bestQuality) {
-      bestQuality = quality;
-      bestTag = tag;
-    }
-  }
-
-  return bestTag !== null && BANGLA_LANG_TAG_PATTERN.test(bestTag);
-}
+export { isBanglaAcceptLanguage };
 
 export function resolveGoalUiLanguage(
   text: string,
@@ -187,7 +140,7 @@ export function resolveGoalUiLanguage(
   if (detected === 'bn' || detected === 'mixed') {
     return detected;
   }
-  return isBanglaAcceptLanguage(acceptLanguage) ? 'bn' : 'en';
+  return resolveBinaryUiLanguage(acceptLanguage);
 }
 
 function encodeGoalCursor(createdAt: Date | string, id: string): string {
