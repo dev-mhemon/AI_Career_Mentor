@@ -13,6 +13,7 @@ import {
   archiveRoadmap,
   focusRoadmap,
   generateRoadmap,
+  listCareerGoals,
   listRoadmaps,
   type JobStatusDTO,
   type RoadmapSummaryDTO,
@@ -21,10 +22,12 @@ import { RoadmapsHubView } from '@/components/roadmap/roadmaps-hub-view';
 import { RoadmapGenerateHandoff } from '@/components/roadmap/roadmap-generate-handoff';
 
 const mockPush = vi.fn();
+const mockReplace = vi.fn();
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
     push: mockPush,
+    replace: mockReplace,
   }),
 }));
 
@@ -35,6 +38,7 @@ vi.mock('@/lib/api/client', async () => {
   return {
     ...actual,
     listRoadmaps: vi.fn(),
+    listCareerGoals: vi.fn(),
     focusRoadmap: vi.fn(),
     archiveRoadmap: vi.fn(),
     generateRoadmap: vi.fn(),
@@ -71,6 +75,10 @@ function makeSummary(
 describe('RoadmapsHubView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(listCareerGoals).mockResolvedValue({
+      items: [],
+      meta: { limit: 100, next_cursor: null },
+    });
   });
 
   afterEach(() => {
@@ -751,6 +759,10 @@ describe('RoadmapsHubView', () => {
 describe('RoadmapGenerateHandoff', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(listCareerGoals).mockResolvedValue({
+      items: [],
+      meta: { limit: 100, next_cursor: null },
+    });
   });
 
   afterEach(() => {
@@ -820,7 +832,7 @@ describe('RoadmapGenerateHandoff', () => {
       await Promise.resolve();
     });
 
-    expect(mockPush).toHaveBeenCalledWith('/roadmaps/roadmap-new-1/draft');
+    expect(mockReplace).toHaveBeenCalledWith('/roadmaps/roadmap-new-1/draft');
   });
 
   it('reuses Idempotency-Key across retry of a failed HTTP POST and clears on 409 conflict', async () => {

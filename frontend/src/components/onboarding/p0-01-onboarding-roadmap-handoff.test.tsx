@@ -1,0 +1,1128 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import type { ReactNode } from 'react';
+import {
+  ApiError,
+  NetworkError,
+  generateRoadmap,
+  getJobStatus,
+  listCareerGoals,
+  listRoadmaps,
+  type CareerGoalResponse,
+  type JobAcceptedDTO,
+  type JobStatusDTO,
+} from '@/lib/api/client';
+import { mapApiError, type M05Invoke } from '@/lib/api/error-mapper';
+import { renderWithLocale } from '@/lib/i18n/test-utils';
+import { bn } from '@/lib/i18n/messages/bn';
+import { en } from '@/lib/i18n/messages/en';
+import { GoalClarifyForm } from './goal-clarify-form';
+import {
+  RoadmapGenerateHandoff,
+  buildOnboardingClarifyUrl,
+  validateRoadmapJobResult,
+} from '@/components/roadmap/roadmap-generate-handoff';
+import { RoadmapsHubView } from '@/components/roadmap/roadmaps-hub-view';
+
+const mockPush = vi.fn();
+const mockReplace = vi.fn();
+const mockRefresh = vi.fn();
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({
+    push: mockPush,
+    replace: mockReplace,
+    back: vi.fn(),
+    refresh: mockRefresh,
+  }),
+}));
+
+vi.mock('next/link', () => ({
+  default: ({
+    href,
+    children,
+    ...rest
+  }: {
+    href: string;
+    children: ReactNode;
+  }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+vi.mock('@/lib/api/client', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/api/client')>(
+    '@/lib/api/client',
+  );
+  return {
+    ...actual,
+    generateRoadmap: vi.fn(),
+    getJobStatus: vi.fn(),
+    listRoadmaps: vi.fn(),
+    listCareerGoals: vi.fn(),
+  };
+});
+
+const GOAL_1 = '11111111-1111-4111-8111-111111111111';
+const GOAL_2 = '22222222-2222-4222-8222-222222222222';
+const JOB_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const JOB_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const ROADMAP_1 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+function makeGoal(
+  overrides: Partial<CareerGoalResponse> = {},
+): CareerGoalResponse {
+  return {
+    id: GOAL_1,
+    goal_text: 'Backend developer with Node.js',
+    status: 'awaiting_confirmation',
+    clarification_round: 0,
+    clarification_question: null,
+    proposed_role: {
+      canonical_role_id: 'role-backend',
+      name: 'Backend Development',
+    },
+    alternative_roles: [
+      {
+        canonical_role_id: 'role-fullstack',
+        name: 'Full-Stack Development',
+        rationale: null,
+      },
+      {
+        canonical_role_id: 'role-devops',
+        name: 'DevOps Engineering',
+        rationale: 'Infrastructure focus',
+      },
+    ],
+    suggested_level: 'junior',
+    target_level: null,
+    roadmap_id: null,
+    created_at: '2026-11-20T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeInvoke(handler: (op: string, input: unknown) => unknown) {
+  const fn = vi.fn(async (op: string, input: unknown) => handler(op, input));
+  return fn as unknown as M05Invoke & typeof fn;
+}
+
+describe('P0-01 Unit & Integration: Target Level Confirmation, Handoff, R17 Recovery & Hub Empty State', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, '', '/onboarding');
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  describe('Workstream A — Target Career Level Confirmation', () => {
+    it('defaults selector to AI suggested_level, displays AI badge, and allows overriding Junior -> Mid and Mid -> Senior', async () => {
+      const invoke = makeInvoke((op, input) => {
+        if (op === 'confirmCareerGoal') {
+          const body = (
+            input as { body: { canonical_role_id: string; target_level: 'junior' | 'mid' | 'senior' } }
+          ).body;
+          return {
+            ok: true,
+            data: makeGoal({
+              status: 'confirmed',
+              target_level: body.target_level,
+              proposed_role: {
+                canonical_role_id: body.canonical_role_id,
+                name: 'Backend Development',
+              },
+            }),
+          };
+        }
+        return { ok: true, data: makeGoal() };
+      });
+
+      const { unmount } = render(
+        <GoalClarifyForm
+          goal={makeGoal({ suggested_level: 'junior' })}
+          showGenerateHandoff
+          invoke={invoke}
+        />,
+      );
+
+      const levelSelect = screen.getByLabelText(/target career level/i);
+      expect(levelSelect).toHaveValue('junior');
+      expect(screen.getByTestId('ai-suggested-level-badge')).toHaveTextContent(
+        'AI suggested: Junior',
+      );
+
+      // Change Junior -> Mid
+      fireEvent.change(levelSelect, { target: { value: 'mid' } });
+      expect(levelSelect).toHaveValue('mid');
+      fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
+
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith('confirmCareerGoal', {
+          id: GOAL_1,
+          body: { canonical_role_id: 'role-backend', target_level: 'mid' },
+        }),
+      );
+      expect(
+        await screen.findByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId('confirmed-target-level-badge'),
+      ).toHaveTextContent('Mid');
+      unmount();
+
+      // Now test Mid -> Senior + selecting an alternative canonical role
+      invoke.mockClear();
+      render(
+        <GoalClarifyForm
+          goal={makeGoal({ suggested_level: 'mid' })}
+          showGenerateHandoff
+          invoke={invoke}
+        />,
+      );
+
+      const levelSelect2 = screen.getByLabelText(/target career level/i);
+      expect(levelSelect2).toHaveValue('mid');
+      expect(screen.getByTestId('ai-suggested-level-badge')).toHaveTextContent(
+        'AI suggested: Mid',
+      );
+
+      const group = screen.getByRole('radiogroup', {
+        name: 'Career role options',
+      });
+      const radios = within(group).getAllByRole('radio');
+      fireEvent.click(radios[1]); // Full-Stack Development (alternative)
+      fireEvent.change(levelSelect2, { target: { value: 'senior' } });
+      expect(levelSelect2).toHaveValue('senior');
+
+      fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith('confirmCareerGoal', {
+          id: GOAL_1,
+          body: { canonical_role_id: 'role-fullstack', target_level: 'senior' },
+        }),
+      );
+    });
+
+    it('never invents a career level when API supplies suggested_level=null and requires explicit selection', () => {
+      const invoke = makeInvoke(() => ({ ok: true, data: makeGoal() }));
+      render(
+        <GoalClarifyForm
+          goal={makeGoal({ suggested_level: null, target_level: null })}
+          showGenerateHandoff
+          invoke={invoke}
+        />,
+      );
+
+      const levelSelect = screen.getByLabelText(/target career level/i);
+      expect(levelSelect).toHaveValue('');
+      expect(
+        screen.queryByTestId('ai-suggested-level-badge'),
+      ).not.toBeInTheDocument();
+      const confirmBtn = screen.getByRole('button', { name: /^confirm role$/i });
+      expect(confirmBtn).toBeDisabled();
+
+      fireEvent.blur(levelSelect);
+      expect(
+        screen.getByText(en.onboarding.clarify.targetLevelError),
+      ).toBeInTheDocument();
+
+      // Selecting Senior enables confirmation
+      fireEvent.change(levelSelect, { target: { value: 'senior' } });
+      expect(confirmBtn).toBeEnabled();
+    });
+
+    it('preserves selected role and overridden target_level across retryable network failures', async () => {
+      let attempt = 0;
+      const invoke = makeInvoke((op, input) => {
+        if (op === 'confirmCareerGoal') {
+          attempt += 1;
+          if (attempt === 1) {
+            return { ok: false, error: mapApiError(new NetworkError()) };
+          }
+          const body = (
+            input as { body: { canonical_role_id: string; target_level: 'junior' | 'mid' | 'senior' } }
+          ).body;
+          return {
+            ok: true,
+            data: makeGoal({
+              status: 'confirmed',
+              target_level: body.target_level,
+              proposed_role: {
+                canonical_role_id: body.canonical_role_id,
+                name: 'DevOps Engineering',
+              },
+            }),
+          };
+        }
+        return { ok: true, data: makeGoal() };
+      });
+
+      render(
+        <GoalClarifyForm
+          goal={makeGoal({ suggested_level: 'junior' })}
+          showGenerateHandoff
+          invoke={invoke}
+        />,
+      );
+
+      const radios = within(
+        screen.getByRole('radiogroup', { name: 'Career role options' }),
+      ).getAllByRole('radio');
+      fireEvent.click(radios[2]); // DevOps Engineering
+      fireEvent.change(screen.getByLabelText(/target career level/i), {
+        target: { value: 'senior' },
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
+      expect(await screen.findByRole('alert')).toBeInTheDocument();
+
+      // Selected alternative role and overridden target level are BOTH preserved
+      expect(radios[2]).toHaveAttribute('aria-checked', 'true');
+      expect(screen.getByLabelText(/target career level/i)).toHaveValue(
+        'senior',
+      );
+
+      // Retry submits exact preserved values
+      fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
+      await waitFor(() => expect(attempt).toBe(2));
+      expect(invoke).toHaveBeenLastCalledWith('confirmCareerGoal', {
+        id: GOAL_1,
+        body: { canonical_role_id: 'role-devops', target_level: 'senior' },
+      });
+    });
+
+    it('renders level confirmation and post-confirmation handoff in Bangla (bn)', async () => {
+      const invoke = makeInvoke((op) => {
+        if (op === 'confirmCareerGoal') {
+          return {
+            ok: true,
+            data: makeGoal({ status: 'confirmed', target_level: 'mid' }),
+          };
+        }
+        return { ok: true, data: makeGoal() };
+      });
+
+      renderWithLocale(
+        <GoalClarifyForm
+          goal={makeGoal({ suggested_level: 'mid' })}
+          showGenerateHandoff
+          invoke={invoke}
+        />,
+        { locale: 'bn' },
+      );
+
+      const levelSelect = screen.getByLabelText(
+        bn.onboarding.clarify.targetLevelLabel,
+      );
+      expect(levelSelect).toHaveValue('mid');
+      expect(screen.getByTestId('ai-suggested-level-badge')).toHaveTextContent(
+        bn.onboarding.goal.levelMid,
+      );
+
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: bn.onboarding.clarify.confirmRoleButton,
+        }),
+      );
+
+      expect(
+        await screen.findByRole('button', {
+          name: bn.roadmap.generate.primaryOnboardingCta,
+        }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('link', {
+          name: bn.onboarding.clarify.skipToDashboard,
+        }),
+      ).toHaveAttribute('href', '/dashboard');
+    });
+  });
+
+  describe('Workstreams B & C — Idempotency, R17 URL/Reload Recovery, Validation & Errors', () => {
+    it('prevents duplicate EP-R01 submissions on rapid double-click and syncs R17 URL with only goalId & jobId', async () => {
+      let resolveGenerate!: (val: JobAcceptedDTO) => void;
+      vi.mocked(generateRoadmap).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveGenerate = resolve;
+          }),
+      );
+
+      render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+          syncClarifyUrl={true}
+          buttonLabel="Generate My Roadmap Now"
+        />,
+      );
+
+      const btn = screen.getByRole('button', {
+        name: 'Generate My Roadmap Now',
+      });
+      // Rapid synchronous double-click
+      fireEvent.click(btn);
+      fireEvent.click(btn);
+
+      expect(vi.mocked(generateRoadmap)).toHaveBeenCalledTimes(1);
+      expect(btn).toBeDisabled();
+
+      await act(async () => {
+        resolveGenerate({
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'queued',
+          poll_url: `/api/v1/jobs/${JOB_1}`,
+          retry_after_seconds: 2,
+        });
+        await Promise.resolve();
+      });
+
+      expect(window.location.pathname).toBe('/onboarding/clarify');
+      expect(window.location.search).toBe(`?goalId=${GOAL_1}&jobId=${JOB_1}`);
+      expect(buildOnboardingClarifyUrl(GOAL_1, JOB_1)).toBe(
+        `/onboarding/clarify?goalId=${GOAL_1}&jobId=${JOB_1}`,
+      );
+    });
+
+    it('resumes an existing job on reload without issuing EP-R01, polls through preparing -> succeeded, and navigates with router.replace', async () => {
+      vi.useFakeTimers();
+      const pollSequence: JobStatusDTO[] = [
+        {
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'preparing',
+          result_ref: null,
+          error: null,
+          retryable: false,
+          created_at: '2026-11-20T00:00:00.000Z',
+          finished_at: null,
+        },
+        {
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'succeeded',
+          result_ref: { type: 'roadmap', id: ROADMAP_1 },
+          error: null,
+          retryable: false,
+          created_at: '2026-11-20T00:00:00.000Z',
+          finished_at: '2026-11-20T00:00:05.000Z',
+        },
+      ];
+      vi.mocked(getJobStatus).mockImplementation(async () => pollSequence.shift()!);
+
+      const initialResumedJob: JobStatusDTO = {
+        job_id: JOB_1,
+        kind: 'roadmap_generate',
+        status: 'queued',
+        result_ref: null,
+        error: null,
+        retryable: false,
+        created_at: '2026-11-20T00:00:00.000Z',
+        finished_at: null,
+      };
+
+      render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+          syncClarifyUrl={true}
+          initialJob={initialResumedJob}
+          buttonLabel="Generate My Roadmap Now"
+        />,
+      );
+
+      // Must NOT issue EP-R01 automatically on reload
+      expect(vi.mocked(generateRoadmap)).not.toHaveBeenCalled();
+      expect(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeDisabled();
+
+      // Poll 1 (3s default for JobStatusDTO) -> preparing
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+        await Promise.resolve();
+      });
+      expect(vi.mocked(getJobStatus)).toHaveBeenCalledWith(
+        'tok-1',
+        JOB_1,
+        expect.any(Object),
+      );
+      expect(mockReplace).not.toHaveBeenCalled();
+
+      // Poll 2 -> succeeded -> router.replace
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+        await Promise.resolve();
+      });
+      expect(mockReplace).toHaveBeenCalledWith(`/roadmaps/${ROADMAP_1}/draft`);
+      expect(mockPush).not.toHaveBeenCalled();
+      expect(vi.mocked(generateRoadmap)).not.toHaveBeenCalled();
+    });
+
+    it('validates kind, result_ref.type, and result_ref.id — rejects invalid/mismatched results without navigating', async () => {
+      expect(
+        validateRoadmapJobResult({
+          kind: 'quiz_generate',
+          result_ref: { type: 'roadmap', id: ROADMAP_1 },
+        }),
+      ).toEqual({ ok: false, reason: 'invalid_kind' });
+      expect(
+        validateRoadmapJobResult({
+          kind: 'roadmap_generate',
+          result_ref: { type: 'quiz_attempt', id: ROADMAP_1 },
+        }),
+      ).toEqual({ ok: false, reason: 'invalid_type' });
+      expect(
+        validateRoadmapJobResult({
+          kind: 'roadmap_generate',
+          result_ref: { type: 'roadmap', id: '../admin' },
+        }),
+      ).toEqual({ ok: false, reason: 'missing_id' });
+      expect(
+        validateRoadmapJobResult({
+          kind: 'roadmap_generate',
+          result_ref: { type: 'roadmap', id: ROADMAP_1 },
+        }),
+      ).toEqual({ ok: true, roadmapId: ROADMAP_1 });
+
+      vi.useFakeTimers();
+      vi.mocked(generateRoadmap).mockResolvedValueOnce({
+        job_id: JOB_1,
+        kind: 'roadmap_generate',
+        status: 'queued',
+        poll_url: `/api/v1/jobs/${JOB_1}`,
+        retry_after_seconds: 1,
+      });
+      const pollMock = vi.fn(
+        async (): Promise<JobStatusDTO> => ({
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'succeeded',
+          result_ref: { type: 'quiz_attempt', id: 'wrong-type-id' },
+          error: null,
+          retryable: false,
+          created_at: '2026-11-20T00:00:00.000Z',
+          finished_at: '2026-11-20T00:00:01.000Z',
+        }),
+      );
+
+      render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+          pollJobStatus={pollMock}
+        />,
+      );
+
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Generate Roadmap Draft' }),
+        );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await Promise.resolve();
+      });
+
+      expect(mockReplace).not.toHaveBeenCalled();
+      expect(mockPush).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /could not be verified/i,
+      );
+    });
+
+    it('handles failed job recovery: offers Retry ONLY when retryable=true and uses a fresh Idempotency-Key + updates URL on retry', async () => {
+      vi.useFakeTimers();
+      vi.mocked(generateRoadmap)
+        .mockResolvedValueOnce({
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'queued',
+          poll_url: `/api/v1/jobs/${JOB_1}`,
+          retry_after_seconds: 1,
+        })
+        .mockResolvedValueOnce({
+          job_id: JOB_2,
+          kind: 'roadmap_generate',
+          status: 'queued',
+          poll_url: `/api/v1/jobs/${JOB_2}`,
+          retry_after_seconds: 1,
+        });
+
+      const pollMock = vi
+        .fn()
+        .mockResolvedValueOnce({
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'failed',
+          result_ref: null,
+          error: {
+            code: 'AI_VALIDATION_FAILED',
+            message: 'Validation failed',
+            retryable: true,
+          },
+          retryable: true,
+          created_at: '2026-11-20T00:00:00.000Z',
+          finished_at: '2026-11-20T00:00:01.000Z',
+        } satisfies JobStatusDTO)
+        .mockResolvedValueOnce({
+          job_id: JOB_2,
+          kind: 'roadmap_generate',
+          status: 'succeeded',
+          result_ref: { type: 'roadmap', id: ROADMAP_1 },
+          error: null,
+          retryable: false,
+          created_at: '2026-11-20T00:00:02.000Z',
+          finished_at: '2026-11-20T00:00:03.000Z',
+        } satisfies JobStatusDTO);
+
+      render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="junior"
+          levelConfirmed={true}
+          syncClarifyUrl={true}
+          pollJobStatus={pollMock}
+          buttonLabel="Generate My Roadmap Now"
+        />,
+      );
+
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+        );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText(/could not be verified/i)).toBeInTheDocument();
+      expect(mockReplace).not.toHaveBeenCalled();
+
+      // Retry after terminal failed job -> fresh UUID key + updated URL to JOB_2
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await Promise.resolve();
+      });
+      expect(vi.mocked(generateRoadmap)).toHaveBeenCalledTimes(2);
+      const firstKey = vi.mocked(generateRoadmap).mock.calls[0][2];
+      const secondKey = vi.mocked(generateRoadmap).mock.calls[1][2];
+      expect(secondKey).not.toBe(firstKey);
+      expect(window.location.search).toBe(`?goalId=${GOAL_1}&jobId=${JOB_2}`);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await Promise.resolve();
+      });
+      expect(mockReplace).toHaveBeenCalledWith(`/roadmaps/${ROADMAP_1}/draft`);
+    });
+
+    it('hides Retry button when failed job has retryable=false', () => {
+      const nonRetryableFailedJob: JobStatusDTO = {
+        job_id: JOB_1,
+        kind: 'roadmap_generate',
+        status: 'failed',
+        result_ref: null,
+        error: {
+          code: 'AI_GENERATION_FAILED',
+          message: 'Permanent error',
+          retryable: false,
+        },
+        retryable: false,
+        created_at: '2026-11-20T00:00:00.000Z',
+        finished_at: '2026-11-20T00:00:01.000Z',
+      };
+
+      render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+          initialJob={nonRetryableFailedJob}
+        />,
+      );
+
+      expect(screen.getByText(/couldn't generate/i)).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /^retry$/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('handles all documented API errors cleanly (PROFILE_INCOMPLETE, GOAL_NOT_CONFIRMED, LEVEL_NOT_CONFIRMED, ROADMAP_LIMIT_REACHED, ROADMAP_EXISTS_FOR_GOAL, IDEMPOTENCY_KEY_REUSED, NETWORK_ERROR)', async () => {
+      // 1. PROFILE_INCOMPLETE -> lists missing fields + links to profile step
+      vi.mocked(generateRoadmap).mockRejectedValueOnce(
+        new ApiError(422, 'Incomplete profile', 'PROFILE_INCOMPLETE', 'req-1', [
+          {
+            field: 'learning_preference',
+            code: 'PROFILE_INCOMPLETE',
+            message: 'learning_preference is required',
+          },
+          {
+            field: 'preferred_daily_hours',
+            code: 'PROFILE_INCOMPLETE',
+            message: 'preferred_daily_hours is required',
+          },
+        ]),
+      );
+      const r1 = render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Generate Roadmap Draft' }),
+      );
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        /Learning preference, Daily study hours/i,
+      );
+      expect(
+        screen.getByRole('link', { name: 'Complete Profile' }),
+      ).toHaveAttribute('href', '/onboarding');
+      r1.unmount();
+
+      // 2. GOAL_NOT_CONFIRMED -> invokes onRefreshGoal & guides to confirmation
+      const onRefreshGoal = vi.fn();
+      vi.mocked(generateRoadmap).mockRejectedValueOnce(
+        new ApiError(409, 'Goal not confirmed', 'GOAL_NOT_CONFIRMED'),
+      );
+      const r2 = render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+          onRefreshGoal={onRefreshGoal}
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Generate Roadmap Draft' }),
+      );
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        /confirm your career goal and target level/i,
+      );
+      expect(onRefreshGoal).toHaveBeenCalledTimes(1);
+      r2.unmount();
+
+      // 3. LEVEL_NOT_CONFIRMED -> requires explicit level confirmation
+      vi.mocked(generateRoadmap).mockRejectedValueOnce(
+        new ApiError(422, 'Level not confirmed', 'LEVEL_NOT_CONFIRMED'),
+      );
+      const r3 = render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Generate Roadmap Draft' }),
+      );
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        /confirm your target career level/i,
+      );
+      r3.unmount();
+
+      // 4. ROADMAP_LIMIT_REACHED -> explains limit + management link
+      vi.mocked(generateRoadmap).mockRejectedValueOnce(
+        new ApiError(409, 'Limit reached', 'ROADMAP_LIMIT_REACHED'),
+      );
+      const r4 = render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Generate Roadmap Draft' }),
+      );
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        /maximum of 3 active roadmaps/i,
+      );
+      expect(
+        screen.getByRole('link', { name: 'Manage Roadmaps' }),
+      ).toHaveAttribute('href', '/roadmaps');
+      r4.unmount();
+
+      // 5. ROADMAP_EXISTS_FOR_GOAL -> reconciles existing roadmap and links to it instead of duplicating
+      const onReconcile = vi.fn().mockResolvedValue(ROADMAP_1);
+      vi.mocked(generateRoadmap).mockRejectedValueOnce(
+        new ApiError(409, 'Already exists', 'ROADMAP_EXISTS_FOR_GOAL'),
+      );
+      const r5 = render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+          onReconcileExistingRoadmap={onReconcile}
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Generate Roadmap Draft' }),
+      );
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        /already exists for this career goal/i,
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByRole('link', { name: 'Open Existing Roadmap' }),
+        ).toHaveAttribute('href', `/roadmaps/${ROADMAP_1}`),
+      );
+      expect(
+        screen.getByRole('button', { name: 'Generate Roadmap Draft' }),
+      ).toBeDisabled();
+      r5.unmount();
+
+      // 6. IDEMPOTENCY_KEY_REUSED -> clears stale key, surfaces safe recovery + fresh key without changing body
+      vi.mocked(generateRoadmap)
+        .mockRejectedValueOnce(
+          new ApiError(409, 'Key reused', 'IDEMPOTENCY_KEY_REUSED'),
+        )
+        .mockResolvedValueOnce({
+          job_id: JOB_2,
+          kind: 'roadmap_generate',
+          status: 'queued',
+          poll_url: `/api/v1/jobs/${JOB_2}`,
+          retry_after_seconds: 2,
+        });
+      const r6 = render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Generate Roadmap Draft' }),
+      );
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        /already used for a different action/i,
+      );
+      const keyBefore = vi.mocked(generateRoadmap).mock.calls.at(-1)![2];
+      const bodyBefore = vi.mocked(generateRoadmap).mock.calls.at(-1)![1];
+
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Start Fresh Generation' }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByText('Generating your roadmap draft'),
+        ).toBeInTheDocument(),
+      );
+      const keyAfter = vi.mocked(generateRoadmap).mock.calls.at(-1)![2];
+      const bodyAfter = vi.mocked(generateRoadmap).mock.calls.at(-1)![1];
+      expect(keyAfter).not.toBe(keyBefore);
+      expect(bodyAfter).toEqual(bodyBefore);
+      r6.unmount();
+
+      // 7. NETWORK_ERROR -> preserves state & retries with SAME UUID Idempotency-Key
+      vi.mocked(generateRoadmap)
+        .mockRejectedValueOnce(new NetworkError())
+        .mockResolvedValueOnce({
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'queued',
+          poll_url: `/api/v1/jobs/${JOB_1}`,
+          retry_after_seconds: 2,
+        });
+      const r7 = render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="senior"
+          levelConfirmed={true}
+        />,
+      );
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Generate Roadmap Draft' }),
+      );
+      expect(await screen.findByRole('alert')).toHaveTextContent(/reach the server|network/i);
+      const netKey1 = vi.mocked(generateRoadmap).mock.calls.at(-1)![2];
+      fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+      await waitFor(() =>
+        expect(
+          screen.getByText('Generating your roadmap draft'),
+        ).toBeInTheDocument(),
+      );
+      const netKey2 = vi.mocked(generateRoadmap).mock.calls.at(-1)![2];
+      expect(netKey2).toBe(netKey1);
+      r7.unmount();
+    });
+
+    it('renders existing roadmap CTA instead of duplicate generate button when confirmed goal already has roadmap_id', () => {
+      const invoke = makeInvoke(() => ({ ok: true, data: makeGoal() }));
+      render(
+        <GoalClarifyForm
+          goal={makeGoal({
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: ROADMAP_1,
+          })}
+          showGenerateHandoff
+          invoke={invoke}
+        />,
+      );
+
+      expect(
+        screen.getByRole('link', { name: 'Open Existing Roadmap' }),
+      ).toHaveAttribute('href', `/roadmaps/${ROADMAP_1}`);
+      expect(
+        screen.queryByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  describe('Workstream D — Roadmaps Hub Empty State', () => {
+    it('offers direct roadmap generation when user has 0 roadmaps and 1 unlinked confirmed goal (never auto-generates)', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        vi.mocked(listRoadmaps).mockResolvedValueOnce({
+          items: [],
+          meta: { limit: 20, next_cursor: null },
+        });
+        vi.mocked(listCareerGoals).mockResolvedValueOnce({
+          items: [
+            makeGoal({
+              id: GOAL_1,
+              status: 'confirmed',
+              target_level: 'mid',
+              roadmap_id: null,
+            }),
+          ],
+          meta: { limit: 100, next_cursor: null },
+        });
+        vi.mocked(generateRoadmap).mockResolvedValueOnce({
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'queued',
+          poll_url: `/api/v1/jobs/${JOB_1}`,
+          retry_after_seconds: 1,
+        });
+        vi.mocked(getJobStatus).mockResolvedValueOnce({
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'succeeded',
+          result_ref: { type: 'roadmap', id: ROADMAP_1 },
+          error: null,
+          retryable: false,
+          created_at: '2026-11-20T00:00:00.000Z',
+          finished_at: '2026-11-20T00:00:01.000Z',
+        });
+
+        render(<RoadmapsHubView accessToken="tok-1" />);
+
+        expect(
+          await screen.findByTestId('hub-confirmed-goals-empty-state'),
+        ).toBeInTheDocument();
+        expect(screen.getByText('Backend Development')).toBeInTheDocument();
+        // Never generates automatically
+        expect(vi.mocked(generateRoadmap)).not.toHaveBeenCalled();
+
+        const genBtn = screen.getByRole('button', {
+          name: 'Generate My Roadmap Now',
+        });
+        expect(genBtn).toBeEnabled();
+
+        await act(async () => {
+          fireEvent.click(genBtn);
+          await Promise.resolve();
+        });
+        expect(vi.mocked(generateRoadmap)).toHaveBeenCalledWith(
+          'tok-1',
+          {
+            career_goal_id: GOAL_1,
+            target_level: 'mid',
+            level_confirmed: true,
+          },
+          expect.stringMatching(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+          ),
+        );
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+          await Promise.resolve();
+        });
+        expect(mockReplace).toHaveBeenCalledWith(
+          `/roadmaps/${ROADMAP_1}/draft`,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('requires explicit learner selection when multiple unlinked confirmed goals exist (never silently selects first goal)', async () => {
+      vi.mocked(listRoadmaps).mockResolvedValueOnce({
+        items: [],
+        meta: { limit: 20, next_cursor: null },
+      });
+      vi.mocked(listCareerGoals).mockResolvedValueOnce({
+        items: [
+          makeGoal({
+            id: GOAL_1,
+            status: 'confirmed',
+            target_level: 'junior',
+            proposed_role: {
+              canonical_role_id: 'role-backend',
+              name: 'Backend Development',
+            },
+            roadmap_id: null,
+          }),
+          makeGoal({
+            id: GOAL_2,
+            goal_text: 'Data engineering track',
+            status: 'confirmed',
+            target_level: 'senior',
+            proposed_role: {
+              canonical_role_id: 'role-data',
+              name: 'Data Engineering',
+            },
+            roadmap_id: null,
+          }),
+        ],
+        meta: { limit: 100, next_cursor: null },
+      });
+      vi.mocked(generateRoadmap).mockResolvedValueOnce({
+        job_id: JOB_2,
+        kind: 'roadmap_generate',
+        status: 'queued',
+        poll_url: `/api/v1/jobs/${JOB_2}`,
+        retry_after_seconds: 2,
+      });
+
+      render(<RoadmapsHubView accessToken="tok-1" />);
+
+      const group = await screen.findByRole('radiogroup', {
+        name: /confirmed career goals ready for roadmap generation/i,
+      });
+      const radios = within(group).getAllByRole('radio');
+      expect(radios).toHaveLength(2);
+      // Neither goal is silently preselected
+      expect(radios[0]).toHaveAttribute('aria-checked', 'false');
+      expect(radios[1]).toHaveAttribute('aria-checked', 'false');
+      expect(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeDisabled();
+
+      // Explicitly select Goal 2 (Data Engineering, senior)
+      fireEvent.click(radios[1]);
+      expect(radios[1]).toHaveAttribute('aria-checked', 'true');
+      const genBtn = screen.getByRole('button', {
+        name: 'Generate My Roadmap Now',
+      });
+      expect(genBtn).toBeEnabled();
+
+      fireEvent.click(genBtn);
+      await waitFor(() =>
+        expect(vi.mocked(generateRoadmap)).toHaveBeenCalledWith(
+          'tok-1',
+          {
+            career_goal_id: GOAL_2,
+            target_level: 'senior',
+            level_confirmed: true,
+          },
+          expect.any(String),
+        ),
+      );
+    });
+
+    it('excludes confirmed goals that already have a linked roadmap_id and preserves standard empty state', async () => {
+      vi.mocked(listRoadmaps).mockResolvedValueOnce({
+        items: [],
+        meta: { limit: 20, next_cursor: null },
+      });
+      vi.mocked(listCareerGoals).mockResolvedValueOnce({
+        items: [
+          makeGoal({
+            id: GOAL_1,
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: ROADMAP_1,
+          }),
+        ],
+        meta: { limit: 100, next_cursor: null },
+      });
+
+      render(<RoadmapsHubView accessToken="tok-1" />);
+
+      expect(await screen.findByText('No roadmaps yet')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole('link', { name: 'Set Up Career Goal' }),
+      ).toHaveAttribute('href', '/onboarding');
+    });
+
+    it('handles EP-C02 fetch errors cleanly with retry recovery and Bangla localization', async () => {
+      vi.mocked(listRoadmaps).mockResolvedValueOnce({
+        items: [],
+        meta: { limit: 20, next_cursor: null },
+      });
+      vi.mocked(listCareerGoals)
+        .mockRejectedValueOnce(new NetworkError())
+        .mockResolvedValueOnce({
+          items: [
+            makeGoal({
+              id: GOAL_1,
+              status: 'confirmed',
+              target_level: 'junior',
+              roadmap_id: null,
+            }),
+          ],
+          meta: { limit: 100, next_cursor: null },
+        });
+
+      renderWithLocale(<RoadmapsHubView accessToken="tok-1" />, {
+        locale: 'bn',
+      });
+
+      expect(
+        await screen.findByText(bn.roadmap.hub.goalsLoadErrorTitle),
+      ).toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getByRole('button', { name: bn.ui.alert.retry }),
+      );
+
+      expect(
+        await screen.findByRole('button', {
+          name: bn.roadmap.generate.primaryOnboardingCta,
+        }),
+      ).toBeInTheDocument();
+    });
+  });
+});
