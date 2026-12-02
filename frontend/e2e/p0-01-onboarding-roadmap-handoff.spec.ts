@@ -169,9 +169,11 @@ test.describe('P0-01 Seamless Onboarding -> Roadmap Generation Handoff', () => {
     const generateBtn = page.getByRole('button', {
       name: 'Generate My Roadmap Now',
     });
-    const skipLink = page.getByRole('link', { name: 'Skip to Dashboard' });
+    const dashboardLinks = page.getByRole('link', { name: 'Go to Dashboard' });
     await expect(generateBtn).toBeVisible();
-    await expect(skipLink).toHaveAttribute('href', '/dashboard');
+    // Strictly ONE Go to Dashboard secondary action (no redundant header-level Dashboard button)
+    await expect(dashboardLinks).toHaveCount(1);
+    await expect(dashboardLinks.first()).toHaveAttribute('href', '/dashboard');
     await maybeScreenshot(page, '02-en-desktop-roadmap-handoff.png');
 
     // Generate roadmap -> 202 + AILoadingState -> navigates to /roadmaps/<id>/draft
@@ -624,6 +626,9 @@ test.describe('P0-01 Seamless Onboarding -> Roadmap Generation Handoff', () => {
         name: 'এখনই আমার রোডম্যাপ তৈরি করুন',
       });
       await expect(genBtn).toBeVisible();
+      await expect(
+        page.getByRole('link', { name: 'ড্যাশবোর্ডে যান' }),
+      ).toHaveCount(1);
       await assertNoHorizontalOverflow(page);
       const genBox = await genBtn.boundingBox();
       expect(genBox?.height ?? 0).toBeGreaterThanOrEqual(44);
