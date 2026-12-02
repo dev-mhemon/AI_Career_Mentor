@@ -191,7 +191,6 @@ export interface RoadmapsHubViewProps {
   featureEnabled?: boolean;
   preferredDailyHours?: number | null;
   initialPage?: RoadmapListResponseDTO;
-  initialConfirmedGoals?: CareerGoalResponse[];
 }
 
 type HubFilter = 'all' | RoadmapStatus;
@@ -374,7 +373,6 @@ export function RoadmapsHubView({
   featureEnabled = true,
   preferredDailyHours = null,
   initialPage,
-  initialConfirmedGoals,
 }: RoadmapsHubViewProps) {
   const { locale, messages, t } = useI18n();
   const router = useRouter();
@@ -615,16 +613,9 @@ export function RoadmapsHubView({
   const shouldLoadConfirmedGoals =
     filter === 'all' && activeState?.status === 'loaded' && items.length === 0;
   const goalsKey = `${accessToken}:${reloadTick}:${goalsReloadTick}`;
-  const seededGoals =
-    initialConfirmedGoals &&
-    reloadTick === 0 &&
-    goalsReloadTick === 0 &&
-    goalsRefreshTick === 0
-      ? initialConfirmedGoals
-      : null;
 
   useEffect(() => {
-    if (!shouldLoadConfirmedGoals || seededGoals) {
+    if (!shouldLoadConfirmedGoals) {
       return;
     }
 
@@ -699,24 +690,12 @@ export function RoadmapsHubView({
       goalsRequestGenRef.current += 1;
       controller.abort();
     };
-  }, [
-    accessToken,
-    goalsKey,
-    goalsRefreshTick,
-    seededGoals,
-    shouldLoadConfirmedGoals,
-  ]);
+  }, [accessToken, goalsKey, goalsRefreshTick, shouldLoadConfirmedGoals]);
 
   const activeGoalsState =
     goalsFetchState && goalsFetchState.key === goalsKey
       ? goalsFetchState
-      : seededGoals
-        ? {
-            key: goalsKey,
-            status: 'loaded' as const,
-            goals: seededGoals,
-          }
-        : null;
+      : null;
 
   const goalsLoading = shouldLoadConfirmedGoals && activeGoalsState === null;
   const goalsLoadError =
