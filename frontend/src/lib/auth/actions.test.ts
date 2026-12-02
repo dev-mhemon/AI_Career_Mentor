@@ -235,6 +235,70 @@ describe('Auth Actions', () => {
       expect(redirect).toHaveBeenCalledWith('/settings');
     });
 
+    it('redirects active learner to validated next path after sign-in while rejecting unsafe paths and preserving admin/suspended/next_step priority', async () => {
+      const clarifyNext = '/onboarding/clarify?goalId=goal-1&jobId=job-1';
+
+      // Valid same-origin clarify job path resumes the existing job
+      const validForm = new FormData();
+      validForm.set('email', 'test@example.com');
+      validForm.set('password', 'password123');
+      validForm.set('next', clarifyNext);
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        access_token: 'approved-access',
+        refresh_token: 'approved-refresh',
+        user: { status: 'active', role: 'USER' },
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      await loginAction({}, validForm);
+      expect(redirect).toHaveBeenCalledWith(clarifyNext);
+
+      // Unsafe open-redirect target falls back to /dashboard
+      const unsafeForm = new FormData();
+      unsafeForm.set('email', 'test@example.com');
+      unsafeForm.set('password', 'password123');
+      unsafeForm.set('next', '//evil.example/hijack');
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        access_token: 'approved-access',
+        refresh_token: 'approved-refresh',
+        user: { status: 'active', role: 'USER' },
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      await loginAction({}, unsafeForm);
+      expect(redirect).toHaveBeenCalledWith('/dashboard');
+
+      // Suspended user still redirects to /settings even when safe next is provided
+      const suspendedForm = new FormData();
+      suspendedForm.set('email', 'suspended@example.com');
+      suspendedForm.set('password', 'password123');
+      suspendedForm.set('next', clarifyNext);
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        access_token: 'approved-access',
+        refresh_token: 'approved-refresh',
+        user: { status: 'suspended', role: 'USER' },
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      await loginAction({}, suspendedForm);
+      expect(redirect).toHaveBeenCalledWith('/settings');
+
+      // profile_setup still takes precedence over next
+      const onboardingForm = new FormData();
+      onboardingForm.set('email', 'new@example.com');
+      onboardingForm.set('password', 'password123');
+      onboardingForm.set('next', clarifyNext);
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        access_token: 'approved-access',
+        refresh_token: 'approved-refresh',
+        user: { status: 'active', role: 'USER' },
+        next_step: 'profile_setup',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      await loginAction({}, onboardingForm);
+      expect(redirect).toHaveBeenCalledWith('/onboarding');
+    });
+
     it('catches 403 UNVERIFIED_ACCOUNT and returns error with redirectTo /verify?channel=phone for phone identifier', async () => {
       const formData = new FormData();
       formData.set('identifier', '+8801712345678');
@@ -1358,6 +1422,46 @@ describe('Auth Actions', () => {
       expect(redirect).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/auth');
     });
 
+    it('appends validated next path to OAuth callback URL and strips unsafe next paths', async () => {
+      const clarifyNext = '/onboarding/clarify?goalId=goal-1&jobId=job-1';
+      mockSignInWithOAuth.mockResolvedValueOnce({
+        data: { url: 'https://accounts.google.com/o/oauth2/auth' },
+        error: null,
+      });
+      vi.mocked(redirect).mockImplementationOnce(() => {
+        throw new Error('NEXT_REDIRECT');
+      });
+
+      await expect(signInWithOAuth('google', clarifyNext)).rejects.toThrow(
+        'NEXT_REDIRECT',
+      );
+      const baseOrigin =
+        process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3001';
+      expect(mockSignInWithOAuth).toHaveBeenLastCalledWith({
+        provider: 'google',
+        options: {
+          redirectTo: `${baseOrigin}/auth/callback?provider=google&next=${encodeURIComponent(clarifyNext)}`,
+        },
+      });
+
+      mockSignInWithOAuth.mockResolvedValueOnce({
+        data: { url: 'https://accounts.google.com/o/oauth2/auth' },
+        error: null,
+      });
+      vi.mocked(redirect).mockImplementationOnce(() => {
+        throw new Error('NEXT_REDIRECT');
+      });
+      await expect(
+        signInWithOAuth('google', 'https://evil.example/steal'),
+      ).rejects.toThrow('NEXT_REDIRECT');
+      expect(mockSignInWithOAuth).toHaveBeenLastCalledWith({
+        provider: 'google',
+        options: {
+          redirectTo: `${baseOrigin}/auth/callback?provider=google`,
+        },
+      });
+    });
+
     it('returns error message when OAuth initiation fails', async () => {
       mockSignInWithOAuth.mockResolvedValueOnce({
         data: null,
@@ -1617,6 +1721,100 @@ describe('Auth Actions', () => {
       expect(linkSocialIdentity).toHaveBeenCalledWith('mock-link-access-token', 'google');
       expect(response.status).toBe(307);
       expect(response.headers.get('location')).toBe('http://localhost:3001/settings?linked=google');
+    });
+
+    it('redirects approved OAuth learner to validated next path while preserving admin, suspended, and next_step priority and rejecting unsafe next paths', async () => {
+      const clarifyNext = '/onboarding/clarify?goalId=goal-1&jobId=job-1';
+      const setupSession = () => {
+        mockExchangeCodeForSession.mockResolvedValueOnce({ error: null });
+        mockGetSession.mockResolvedValueOnce({
+          data: {
+            session: {
+              access_token: 'mock-oauth-access-token',
+              user: {
+                id: 'user-123',
+                identities: [{ provider: 'google', id: 'google-123' }],
+              },
+            },
+          },
+        });
+      };
+
+      // 1. Approved active learner with no account prerequisites returns to validated next job URL
+      setupSession();
+      vi.mocked(approveOAuthSession).mockResolvedValueOnce({
+        user: {
+          id: 'user-123',
+          email: 'learner@example.com',
+          role: 'USER',
+          status: 'active',
+        },
+        next_step: 'app_home',
+      } as never);
+      const validRes = await authCallbackGet(
+        new Request(
+          `http://localhost:3001/auth/callback?code=c1&provider=google&next=${encodeURIComponent(clarifyNext)}`,
+        ),
+      );
+      expect(validRes.headers.get('location')).toBe(
+        `http://localhost:3001${clarifyNext}`,
+      );
+
+      // 2. Unsafe open-redirect next target falls back to /dashboard
+      setupSession();
+      vi.mocked(approveOAuthSession).mockResolvedValueOnce({
+        user: {
+          id: 'user-123',
+          email: 'learner@example.com',
+          role: 'USER',
+          status: 'active',
+        },
+        next_step: 'app_home',
+      } as never);
+      const unsafeRes = await authCallbackGet(
+        new Request(
+          `http://localhost:3001/auth/callback?code=c2&provider=google&next=${encodeURIComponent('//evil.example/pwn')}`,
+        ),
+      );
+      expect(unsafeRes.headers.get('location')).toBe(
+        'http://localhost:3001/dashboard',
+      );
+
+      // 3. Suspended / admin / add_verified_contact / profile_setup take strict precedence over next
+      for (const [user, nextStep, expectedLocation] of [
+        [
+          { id: 'u1', email: 'a@example.com', role: 'ADMIN', status: 'active' },
+          'app_home',
+          'http://localhost:3001/admin',
+        ],
+        [
+          { id: 'u2', email: 's@example.com', role: 'USER', status: 'suspended' },
+          'app_home',
+          'http://localhost:3001/settings',
+        ],
+        [
+          { id: 'u3', email: 'v@example.com', role: 'USER', status: 'active' },
+          'add_verified_contact',
+          'http://localhost:3001/settings?prompt=verify_contact',
+        ],
+        [
+          { id: 'u4', email: 'p@example.com', role: 'USER', status: 'active' },
+          'profile_setup',
+          'http://localhost:3001/onboarding',
+        ],
+      ] as const) {
+        setupSession();
+        vi.mocked(approveOAuthSession).mockResolvedValueOnce({
+          user,
+          next_step: nextStep,
+        } as never);
+        const res = await authCallbackGet(
+          new Request(
+            `http://localhost:3001/auth/callback?code=c3&provider=google&next=${encodeURIComponent(clarifyNext)}`,
+          ),
+        );
+        expect(res.headers.get('location')).toBe(expectedLocation);
+      }
     });
 
     it('preserves session (no signOut) and redirects to /settings?error=link_failed when approveOAuthSession throws during flow=link', async () => {
@@ -2730,6 +2928,54 @@ describe('Auth Actions', () => {
       await withSingleSessionRefresh(mockSupabase, session, operation);
 
       expect(mockSignOut).not.toHaveBeenCalled();
+      expect(redirect).toHaveBeenCalledWith('/login');
+    });
+
+    it('redirects to validated loginRedirectPath when session refresh fails and sanitizes unsafe targets to /login', async () => {
+      const mockSupabase = {
+        auth: {
+          setSession: mockSetSession,
+          signOut: mockSignOut,
+        },
+      };
+
+      const clarifyNext = encodeURIComponent(
+        '/onboarding/clarify?goalId=goal-1&jobId=job-1',
+      );
+      const expectedRedirect = `/login?next=${clarifyNext}`;
+
+      vi.mocked(refreshSession).mockRejectedValueOnce(
+        new UnauthorizedError('Refresh token revoked'),
+      );
+      const operation = vi
+        .fn()
+        .mockRejectedValueOnce(new UnauthorizedError('Access token expired'));
+
+      await withSingleSessionRefresh(
+        mockSupabase,
+        {
+          access_token: 'expired-access-token',
+          refresh_token: 'revoked-refresh-token',
+        },
+        operation,
+        { loginRedirectPath: expectedRedirect },
+      );
+
+      expect(refreshSession).toHaveBeenCalledTimes(1);
+      expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
+      expect(redirect).toHaveBeenCalledWith(expectedRedirect);
+
+      vi.clearAllMocks();
+      await withSingleSessionRefresh(
+        mockSupabase,
+        {
+          access_token: 'expired-access-token',
+          refresh_token: '',
+        },
+        vi.fn().mockRejectedValueOnce(new UnauthorizedError('Expired')),
+        { loginRedirectPath: 'https://evil.example/phish' },
+      );
+      expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
       expect(redirect).toHaveBeenCalledWith('/login');
     });
   });

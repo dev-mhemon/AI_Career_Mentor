@@ -1,7 +1,6 @@
 'use client';
 
 import { memo, type ReactNode } from 'react';
-import { useRouter } from 'next/navigation';
 import type { CareerGoalResponse, ProfileResponse } from '@/lib/api/client';
 import type { M05Invoke } from '@/lib/api/error-mapper';
 import type { ProfileContactInfo } from '@/lib/profile/actions';
@@ -117,8 +116,11 @@ const OnboardingWizardStepper = memo(function OnboardingWizardStepper() {
  * Compound step body mounting ONLY the currently active step (`switch (state.currentStep)`)
  * while preserving all cross-step profile & goal state in the wizard reducer.
  */
-function OnboardingWizardContent() {
-  const router = useRouter();
+function OnboardingWizardContent({
+  roadmapFeatureEnabled = true,
+}: {
+  roadmapFeatureEnabled?: boolean;
+}) {
   const {
     state,
     userId,
@@ -221,6 +223,9 @@ function OnboardingWizardContent() {
         <GoalClarifyForm
           key={state.activeGoal?.id ?? 'no-goal'}
           embedded
+          showGenerateHandoff
+          syncUrlWithJob
+          roadmapFeatureEnabled={roadmapFeatureEnabled}
           goal={state.activeGoal}
           initialTargetLevel={state.explicitTargetLevel}
           userId={userId}
@@ -231,10 +236,6 @@ function OnboardingWizardContent() {
           onPendingChange={setStepSubmitting}
           onGoalUpdated={(updatedGoal) => {
             setActiveGoal(updatedGoal);
-          }}
-          onSuccess={(confirmedGoal) => {
-            setActiveGoal(confirmedGoal);
-            router.push('/dashboard');
           }}
         />
       );
@@ -250,6 +251,7 @@ export interface OnboardingWizardProps {
   userId?: string;
   profileLoadError?: string | null;
   goalsLoadError?: string | null;
+  roadmapFeatureEnabled?: boolean;
   invoke: M05Invoke;
   /** Optional custom compound composition; defaults to Stepper + Content inside the shared card. */
   children?: ReactNode;
@@ -275,6 +277,7 @@ function OnboardingWizardRoot({
   userId,
   profileLoadError,
   goalsLoadError,
+  roadmapFeatureEnabled = true,
   invoke,
   children,
 }: OnboardingWizardProps) {
@@ -295,7 +298,9 @@ function OnboardingWizardRoot({
           {children ?? (
             <>
               <OnboardingWizardStepper />
-              <OnboardingWizardContent />
+              <OnboardingWizardContent
+                roadmapFeatureEnabled={roadmapFeatureEnabled}
+              />
             </>
           )}
         </div>

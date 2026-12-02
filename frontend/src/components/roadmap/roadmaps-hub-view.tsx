@@ -1,15 +1,29 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  ApiError,
   archiveRoadmap,
   focusRoadmap,
+  generateRoadmap,
+  listCareerGoals,
   listRoadmaps,
   type ArchiveRoadmapResponseDTO,
+  type CareerGoalResponse,
   type CareerLevel,
   type FocusSwitchResponseDTO,
+  type GenerateRoadmapRequestDTO,
+  type JobAcceptedDTO,
+  type JobStatusDTO,
   type RoadmapListResponseDTO,
   type RoadmapStatus,
   type RoadmapSummaryDTO,
@@ -22,6 +36,7 @@ import {
 import { formatNumber, useI18n, type TranslateFn } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { CareerCard, CareerCardGroup } from '@/components/ui/career-card';
 import { cn } from '@/components/ui/cn';
 import {
   CheckCircleIcon,
@@ -32,6 +47,12 @@ import {
 import { Modal } from '@/components/ui/modal';
 import { Toast } from '@/components/ui/toast';
 import { HoursPromptModal } from '@/components/learning/hours-prompt-modal';
+import {
+  RoadmapGenerateHandoff,
+  shouldClearPendingIdempotencyKey,
+  type PendingIdempotencyKeyEntry,
+  type PendingIdempotencyKeyStore,
+} from './roadmap-generate-handoff';
 
 function roadmapSortBucket(roadmap: RoadmapSummaryDTO): number {
   if (roadmap.status !== 'archived' && roadmap.is_focus) return 0;
@@ -186,6 +207,18 @@ export interface RoadmapsHubViewProps {
 }
 
 type HubFilter = 'all' | RoadmapStatus;
+
+type ConfirmedGoalsFetchState =
+  | {
+      key: string;
+      status: 'loaded';
+      goals: CareerGoalResponse[];
+    }
+  | {
+      key: string;
+      status: 'error';
+      error: ApiErrorSource;
+    };
 
 type HubFetchState =
   | {
@@ -364,11 +397,61 @@ export function RoadmapsHubView({
     archived: null,
   });
   const requestGenRef = useRef(0);
+  const goalsRequestGenRef = useRef(0);
+  const handoffInstanceGenRef = useRef(0);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
+  const hubMountedRef = useRef(true);
+  const pendingKeysByGoalRef = useRef<Map<string, PendingIdempotencyKeyEntry>>(
+    new Map(),
+  );
+  const pendingKeyStore = useMemo<PendingIdempotencyKeyStore>(
+    () => ({
+      get: (goalId) => pendingKeysByGoalRef.current.get(goalId) ?? null,
+      set: (goalId, entry) => {
+        pendingKeysByGoalRef.current.set(goalId, entry);
+      },
+      clear: (goalId) => {
+        pendingKeysByGoalRef.current.delete(goalId);
+      },
+    }),
+    [],
+  );
+
+  useEffect(() => {
+    hubMountedRef.current = true;
+    return () => {
+      hubMountedRef.current = false;
+    };
+  }, []);
 
   const [filter, setFilter] = useState<HubFilter>('all');
   const [reloadTick, setReloadTick] = useState(0);
+  const [goalsReloadTick, setGoalsReloadTick] = useState(0);
+  const [goalsRefreshTick, setGoalsRefreshTick] = useState(0);
   const [fetchState, setFetchState] = useState<HubFetchState | null>(null);
+  const [goalsFetchState, setGoalsFetchState] =
+    useState<ConfirmedGoalsFetchState | null>(null);
+  const [selectedEmptyGoalId, setSelectedEmptyGoalId] = useState<string | null>(
+    null,
+  );
+  const [emptyJobsByGoal, setEmptyJobsByGoal] = useState<
+    Record<string, JobAcceptedDTO | JobStatusDTO>
+  >({});
+  const [inFlightEmptyGoals, setInFlightEmptyGoals] = useState<
+    Record<string, boolean>
+  >({});
+  const [ineligibleEmptyGoals, setIneligibleEmptyGoals] = useState<
+    Record<string, boolean>
+  >({});
+  const [emptyConflictNoticesByGoal, setEmptyConflictNoticesByGoal] = useState<
+    Record<string, { error: ApiErrorSource; ownedByHandoff: boolean }>
+  >({});
+  const [lastConflictGoalId, setLastConflictGoalId] = useState<string | null>(
+    null,
+  );
+  const [prevActiveEmptyGoalId, setPrevActiveEmptyGoalId] = useState<
+    string | null
+  >(null);
   const [savedCounts, setSavedCounts] = useState<SavedCountsState>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [actionErrorSource, setActionErrorSource] =
@@ -510,6 +593,19 @@ export function RoadmapsHubView({
     requestGenRef.current += 1;
     loadMoreAbortRef.current?.abort();
     loadMoreAbortRef.current = null;
+    if (nextId === 'all' || filter === 'all') {
+      goalsRequestGenRef.current += 1;
+      handoffInstanceGenRef.current += 1;
+      setGoalsFetchState(null);
+      if (filter === 'all') {
+        setEmptyConflictNoticesByGoal({});
+        setLastConflictGoalId(null);
+        setIneligibleEmptyGoals({});
+      }
+      if (nextId === 'all') {
+        setGoalsReloadTick((prev) => prev + 1);
+      }
+    }
     setFilter(nextId);
     setLoadingMore(false);
     setActionErrorSource(null);
@@ -551,6 +647,282 @@ export function RoadmapsHubView({
     activeState?.status === 'error'
       ? resolveApiError(activeState.error, { locale, messages })
       : null;
+
+  const shouldLoadConfirmedGoals =
+    filter === 'all' && activeState?.status === 'loaded' && items.length === 0;
+  const goalsKey = `${accessToken}:${reloadTick}:${goalsReloadTick}`;
+
+  useEffect(() => {
+    if (!shouldLoadConfirmedGoals) {
+      return;
+    }
+
+    let active = true;
+    const goalsGen = ++goalsRequestGenRef.current;
+    const controller = new AbortController();
+
+    async function loadAllConfirmedGoals() {
+      const collected: CareerGoalResponse[] = [];
+      let cursor: string | undefined;
+      const seenCursors = new Set<string>();
+      for (let page = 0; page < 5; page += 1) {
+        const res = await listCareerGoals(
+          accessToken,
+          {
+            status: 'confirmed',
+            limit: 100,
+            ...(cursor ? { cursor } : {}),
+          },
+          { signal: controller.signal },
+        );
+        if (
+          !active ||
+          controller.signal.aborted ||
+          goalsGen !== goalsRequestGenRef.current
+        ) {
+          return;
+        }
+        collected.push(...res.items);
+        const next = res.meta?.next_cursor;
+        if (!next || seenCursors.has(next)) {
+          break;
+        }
+        seenCursors.add(next);
+        cursor = next;
+      }
+      if (
+        !active ||
+        controller.signal.aborted ||
+        goalsGen !== goalsRequestGenRef.current
+      ) {
+        return;
+      }
+      setGoalsFetchState({
+        key: goalsKey,
+        status: 'loaded',
+        goals: collected,
+      });
+    }
+
+    void loadAllConfirmedGoals().catch((err) => {
+      if (
+        !active ||
+        controller.signal.aborted ||
+        goalsGen !== goalsRequestGenRef.current
+      ) {
+        return;
+      }
+      setGoalsFetchState((prev) =>
+        prev && prev.key === goalsKey && prev.status === 'loaded'
+          ? prev
+          : {
+              key: goalsKey,
+              status: 'error',
+              error: rawApiError(err),
+            },
+      );
+    });
+
+    return () => {
+      active = false;
+      goalsRequestGenRef.current += 1;
+      controller.abort();
+    };
+  }, [accessToken, goalsKey, goalsRefreshTick, shouldLoadConfirmedGoals]);
+
+  const activeGoalsState =
+    goalsFetchState && goalsFetchState.key === goalsKey
+      ? goalsFetchState
+      : null;
+
+  const goalsLoading = shouldLoadConfirmedGoals && activeGoalsState === null;
+  const goalsLoadError =
+    activeGoalsState?.status === 'error'
+      ? resolveApiError(activeGoalsState.error, { locale, messages })
+      : null;
+  const confirmedGoals =
+    activeGoalsState?.status === 'loaded' ? activeGoalsState.goals : [];
+  const unlinkedConfirmedGoals = confirmedGoals.filter(
+    (goal): goal is CareerGoalResponse & { target_level: CareerLevel } =>
+      goal.status === 'confirmed' &&
+      goal.roadmap_id === null &&
+      goal.target_level !== null,
+  );
+  const selectedEmptyGoal =
+    unlinkedConfirmedGoals.length === 1
+      ? unlinkedConfirmedGoals[0]
+      : (unlinkedConfirmedGoals.find((g) => g.id === selectedEmptyGoalId) ??
+        null);
+  const activeEmptyGoalId = selectedEmptyGoal?.id ?? null;
+  const isEmptyHandoffMounted =
+    !isLoading &&
+    !loadError &&
+    items.length === 0 &&
+    filter === 'all' &&
+    !goalsLoading &&
+    !goalsLoadError &&
+    unlinkedConfirmedGoals.length > 0;
+  const activeHandoffMountKey = isEmptyHandoffMounted
+    ? (activeEmptyGoalId ?? 'unselected-goal')
+    : null;
+
+  const activeFilterRef = useRef<HubFilter>(filter);
+  const activeEmptyGoalIdRef = useRef<string | null>(activeEmptyGoalId);
+  const unlinkedConfirmedGoalsRef = useRef<
+    Array<CareerGoalResponse & { target_level: CareerLevel }>
+  >(unlinkedConfirmedGoals);
+
+  useEffect(() => {
+    activeFilterRef.current = filter;
+    activeEmptyGoalIdRef.current = activeEmptyGoalId;
+    unlinkedConfirmedGoalsRef.current = unlinkedConfirmedGoals;
+  });
+
+  useEffect(() => {
+    handoffInstanceGenRef.current += 1;
+    return () => {
+      handoffInstanceGenRef.current += 1;
+    };
+  }, [activeHandoffMountKey]);
+
+  if (prevActiveEmptyGoalId !== activeEmptyGoalId) {
+    const leavingGoalId = prevActiveEmptyGoalId;
+    setPrevActiveEmptyGoalId(activeEmptyGoalId);
+    if (
+      leavingGoalId &&
+      emptyConflictNoticesByGoal[leavingGoalId]?.ownedByHandoff
+    ) {
+      setEmptyConflictNoticesByGoal((prev) => {
+        const entry = prev[leavingGoalId];
+        if (!entry || !entry.ownedByHandoff) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [leavingGoalId]: { ...entry, ownedByHandoff: false },
+        };
+      });
+    }
+  }
+
+  const updateEmptyGoalJob = (
+    goalId: string,
+    nextJob: JobAcceptedDTO | JobStatusDTO | null,
+  ) => {
+    if (!hubMountedRef.current || !goalId) {
+      return;
+    }
+    setEmptyJobsByGoal((prev) => {
+      if (nextJob === null) {
+        if (!(goalId in prev)) {
+          return prev;
+        }
+        const rest = { ...prev };
+        delete rest[goalId];
+        return rest;
+      }
+      return {
+        ...prev,
+        [goalId]: nextJob,
+      };
+    });
+  };
+
+  const handleEmptyGenerateRoadmap = async (
+    body: GenerateRoadmapRequestDTO,
+    idempotencyKey: string,
+  ): Promise<JobAcceptedDTO> => {
+    const goalId = body.career_goal_id;
+    const originHandoffGen = handoffInstanceGenRef.current;
+    setEmptyConflictNoticesByGoal((prev) => {
+      if (!(goalId in prev)) {
+        return prev;
+      }
+      const rest = { ...prev };
+      delete rest[goalId];
+      return rest;
+    });
+    setLastConflictGoalId((prev) =>
+      prev &&
+      (prev === goalId ||
+        !unlinkedConfirmedGoalsRef.current.some((goal) => goal.id === prev))
+        ? null
+        : prev,
+    );
+    setInFlightEmptyGoals((prev) => ({ ...prev, [goalId]: true }));
+    try {
+      const job = await generateRoadmap(accessToken, body, idempotencyKey);
+      pendingKeysByGoalRef.current.delete(goalId);
+      updateEmptyGoalJob(goalId, job);
+      return job;
+    } catch (err) {
+      if (shouldClearPendingIdempotencyKey(err)) {
+        pendingKeysByGoalRef.current.delete(goalId);
+      }
+      if (hubMountedRef.current) {
+        const errCode = err instanceof ApiError ? err.code : undefined;
+        const childStillOwnsGoal =
+          handoffInstanceGenRef.current === originHandoffGen &&
+          activeFilterRef.current === 'all' &&
+          activeEmptyGoalIdRef.current === goalId;
+
+        if (
+          errCode === 'GOAL_NOT_CONFIRMED' ||
+          errCode === 'INVALID_STATE_TRANSITION' ||
+          errCode === 'LEVEL_NOT_CONFIRMED'
+        ) {
+          setIneligibleEmptyGoals((prev) => ({
+            ...prev,
+            [goalId]: true,
+          }));
+          setEmptyConflictNoticesByGoal((prev) => ({
+            ...prev,
+            [goalId]: {
+              error: rawApiError(err),
+              ownedByHandoff: childStillOwnsGoal,
+            },
+          }));
+          setLastConflictGoalId(goalId);
+          setGoalsRefreshTick((prev) => prev + 1);
+        } else if (
+          errCode === 'ROADMAP_EXISTS_FOR_GOAL' ||
+          errCode === 'RESOURCE_CONFLICT'
+        ) {
+          // Scope reconciliation strictly to `goalId`, preserving sibling goals' conflict notices and eligibility.
+          setEmptyConflictNoticesByGoal((prev) => {
+            if (!(goalId in prev)) {
+              return prev;
+            }
+            const rest = { ...prev };
+            delete rest[goalId];
+            return rest;
+          });
+          setLastConflictGoalId((prev) => (prev === goalId ? null : prev));
+          setIneligibleEmptyGoals((prev) => {
+            if (!(goalId in prev)) {
+              return prev;
+            }
+            const rest = { ...prev };
+            delete rest[goalId];
+            return rest;
+          });
+          setReloadTick((prev) => prev + 1);
+        }
+      }
+      throw err;
+    } finally {
+      if (hubMountedRef.current) {
+        setInFlightEmptyGoals((prev) => {
+          if (!(goalId in prev)) {
+            return prev;
+          }
+          const rest = { ...prev };
+          delete rest[goalId];
+          return rest;
+        });
+      }
+    }
+  };
 
   const handleLoadMore = async () => {
     if (
@@ -781,6 +1153,26 @@ export function RoadmapsHubView({
     }
   };
 
+  const activeGoalConflictNotice = activeEmptyGoalId
+    ? (emptyConflictNoticesByGoal[activeEmptyGoalId] ?? null)
+    : null;
+  const removedConflictNotice =
+    lastConflictGoalId &&
+    !unlinkedConfirmedGoals.some((goal) => goal.id === lastConflictGoalId) &&
+    (selectedEmptyGoalId === null ||
+      selectedEmptyGoalId === lastConflictGoalId)
+      ? (emptyConflictNoticesByGoal[lastConflictGoalId] ?? null)
+      : null;
+  const visibleEmptyConflictSource: ApiErrorSource | null =
+    activeGoalConflictNotice
+      ? activeGoalConflictNotice.ownedByHandoff
+        ? null
+        : activeGoalConflictNotice.error
+      : (removedConflictNotice?.error ?? null);
+  const resolvedEmptyConflict = visibleEmptyConflictSource
+    ? resolveApiError(visibleEmptyConflictSource, { locale, messages })
+    : null;
+
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <header className="flex flex-col gap-3 border-b border-border-default pb-5 sm:flex-row sm:items-end sm:justify-between">
@@ -936,30 +1328,279 @@ export function RoadmapsHubView({
             {loadError.message}
           </Alert>
         ) : items.length === 0 ? (
-          <div className="flex flex-col items-start gap-3 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs">
-            <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-default bg-surface-subtle text-text-brand">
-              <CompassIcon className="h-5 w-5" aria-hidden="true" />
-            </span>
-            <h2 className="text-heading-sm font-semibold text-text-primary">
-              {filter === 'all'
-                ? t('roadmap.hub.emptyAllTitle')
-                : filter === 'locked'
+          filter !== 'all' ? (
+            <div className="flex flex-col items-start gap-3 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs">
+              <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-default bg-surface-subtle text-text-brand">
+                <CompassIcon className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <h2 className="text-heading-sm font-semibold text-text-primary">
+                {filter === 'locked'
                   ? t('roadmap.hub.emptyLockedTitle')
                   : filter === 'draft'
                     ? t('roadmap.hub.emptyDraftTitle')
                     : t('roadmap.hub.emptyArchivedTitle')}
-            </h2>
-            <p className="text-body-sm text-text-secondary">
-              {filter === 'all'
-                ? t('roadmap.hub.emptyAllDescription')
-                : t('roadmap.hub.emptyFilteredDescription')}
-            </p>
-            {filter === 'all' && (
-              <Link href="/career-profile" className={primaryLinkClass}>
+              </h2>
+              <p className="text-body-sm text-text-secondary">
+                {t('roadmap.hub.emptyFilteredDescription')}
+              </p>
+            </div>
+          ) : goalsLoading ? (
+            <div
+              aria-busy="true"
+              aria-live="polite"
+              role="status"
+              className="flex flex-col gap-3 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs"
+            >
+              <span className="sr-only">{t('roadmap.hub.loadingGoalsSr')}</span>
+              <div
+                aria-hidden="true"
+                className="h-5 w-1/3 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none"
+              />
+              <div
+                aria-hidden="true"
+                className="h-4 w-2/3 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none"
+              />
+              <div
+                aria-hidden="true"
+                className="h-11 w-48 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none"
+              />
+            </div>
+          ) : goalsLoadError ? (
+            <div className="flex flex-col items-start gap-4 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs">
+              <Alert
+                variant="error_retryable"
+                role="alert"
+                title={t('roadmap.hub.goalsLoadErrorTitle')}
+                retryAfterSeconds={goalsLoadError.retryAfterSeconds}
+                onRetry={() => {
+                  setGoalsFetchState(null);
+                  setGoalsReloadTick((prev) => prev + 1);
+                }}
+                className="w-full"
+              >
+                {goalsLoadError.message}
+              </Alert>
+              <Link
+                href="/career-profile"
+                className={cn(secondaryLinkClass, 'min-h-11')}
+              >
                 {t('roadmap.hub.manageGoalsCta')}
               </Link>
-            )}
-          </div>
+            </div>
+          ) : unlinkedConfirmedGoals.length > 0 ? (
+            <div
+              data-testid="hub-confirmed-goals-empty-state"
+              className="flex flex-col gap-5 rounded-xl border border-teal-200/80 bg-surface-raised p-6 shadow-xs dark:border-teal-800/70"
+            >
+              {resolvedEmptyConflict && (
+                <Alert
+                  variant={
+                    resolvedEmptyConflict.tone === 'info'
+                      ? 'info'
+                      : resolvedEmptyConflict.tone === 'warning'
+                        ? 'warning'
+                        : 'error_retryable'
+                  }
+                  role="alert"
+                  action={{
+                    label: t('roadmap.generate.reviewGoalLink'),
+                    href: '/career-profile',
+                  }}
+                >
+                  {resolvedEmptyConflict.message}
+                </Alert>
+              )}
+              <div className="flex items-start gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-teal-200/80 bg-teal-50/70 text-text-brand dark:border-teal-800 dark:bg-teal-950/50">
+                  <CompassIcon className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-heading-sm font-semibold text-text-primary">
+                    {t('roadmap.hub.emptyConfirmedTitle')}
+                  </h2>
+                  <p className="mt-1 text-body-sm text-text-secondary">
+                    {unlinkedConfirmedGoals.length === 1
+                      ? t('roadmap.hub.emptyConfirmedSingleDescription')
+                      : t('roadmap.hub.emptyConfirmedMultiDescription')}
+                  </p>
+                </div>
+              </div>
+
+              {unlinkedConfirmedGoals.length === 1 ? (
+                <div className="flex flex-col gap-2 rounded-xl border border-border-default bg-surface-subtle/60 p-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      dir="auto"
+                      className="text-heading-sm font-semibold text-text-primary"
+                    >
+                      {unlinkedConfirmedGoals[0].proposed_role?.name ??
+                        unlinkedConfirmedGoals[0].goal_text}
+                    </span>
+                    <span className="inline-flex items-center rounded-full border border-border-default bg-surface-default px-2.5 py-0.5 text-caption font-medium text-text-secondary">
+                      {t('roadmap.hub.goalLevelBadge', {
+                        level: t(
+                          LEVEL_LABEL_KEYS[
+                            unlinkedConfirmedGoals[0].target_level
+                          ],
+                        ),
+                      })}
+                    </span>
+                  </div>
+                  {unlinkedConfirmedGoals[0].proposed_role?.name &&
+                    unlinkedConfirmedGoals[0].proposed_role.name.toLowerCase() !==
+                      unlinkedConfirmedGoals[0].goal_text.toLowerCase() && (
+                      <p
+                        dir="auto"
+                        className="text-body-sm text-text-secondary"
+                      >
+                        {unlinkedConfirmedGoals[0].goal_text}
+                      </p>
+                    )}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <CareerCardGroup
+                    label={t('roadmap.hub.selectGoalGroupAria')}
+                    className="grid grid-cols-1 gap-3 md:grid-cols-2"
+                  >
+                    {unlinkedConfirmedGoals.map((goal) => {
+                      const roleTitle =
+                        goal.proposed_role?.name ?? goal.goal_text;
+                      const showOriginalText =
+                        Boolean(goal.proposed_role?.name) &&
+                        goal.proposed_role?.name.toLowerCase() !==
+                          goal.goal_text.toLowerCase();
+                      return (
+                        <CareerCard
+                          key={goal.id}
+                          title={roleTitle}
+                          level={goal.target_level}
+                          status="confirmed"
+                          selected={selectedEmptyGoalId === goal.id}
+                          onSelect={() => {
+                            if (selectedEmptyGoalId !== goal.id) {
+                              handoffInstanceGenRef.current += 1;
+                            }
+                            setSelectedEmptyGoalId(goal.id);
+                          }}
+                          className="min-h-[112px]"
+                        >
+                          {showOriginalText ? (
+                            <span
+                              dir="auto"
+                              className="mt-1 block text-caption text-text-muted"
+                            >
+                              {goal.goal_text}
+                            </span>
+                          ) : null}
+                        </CareerCard>
+                      );
+                    })}
+                  </CareerCardGroup>
+                  {!selectedEmptyGoal && (
+                    <p
+                      role="status"
+                      className="text-body-sm font-medium text-text-secondary"
+                    >
+                      {t('roadmap.hub.selectGoalPrompt')}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <RoadmapGenerateHandoff
+                key={activeEmptyGoalId ?? 'unselected-goal'}
+                accessToken={accessToken}
+                careerGoalId={selectedEmptyGoal?.id ?? ''}
+                targetLevel={selectedEmptyGoal?.target_level ?? 'junior'}
+                levelConfirmed={Boolean(selectedEmptyGoal)}
+                featureEnabled={featureEnabled}
+                disabled={
+                  !selectedEmptyGoal ||
+                  Boolean(inFlightEmptyGoals[selectedEmptyGoal.id]) ||
+                  Boolean(ineligibleEmptyGoals[selectedEmptyGoal.id])
+                }
+                initialJob={
+                  activeEmptyGoalId
+                    ? (emptyJobsByGoal[activeEmptyGoalId] ?? null)
+                    : null
+                }
+                buttonSize="lg"
+                buttonLabel={t('roadmap.generate.primaryOnboardingCta')}
+                profileRecoveryHref="/onboarding"
+                manageRoadmapsHref="/career-profile"
+                goalRecoveryHref="/career-profile"
+                secondaryAction={
+                  <Link
+                    href="/career-profile"
+                    className={cn(
+                      secondaryLinkClass,
+                      'min-h-11 w-full sm:w-auto',
+                    )}
+                  >
+                    {t('roadmap.hub.manageGoalsCta')}
+                  </Link>
+                }
+                pendingIdempotencyKeyStore={pendingKeyStore}
+                onGenerateRoadmap={handleEmptyGenerateRoadmap}
+                onJobStatusChange={
+                  selectedEmptyGoal
+                    ? ((boundGoalId) => (nextJob) => {
+                        updateEmptyGoalJob(boundGoalId, nextJob);
+                      })(selectedEmptyGoal.id)
+                    : undefined
+                }
+              />
+            </div>
+          ) : (
+            <div className="flex flex-col items-start gap-3 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs">
+              {resolvedEmptyConflict && (
+                <Alert
+                  variant={
+                    resolvedEmptyConflict.tone === 'info'
+                      ? 'info'
+                      : resolvedEmptyConflict.tone === 'warning'
+                        ? 'warning'
+                        : 'error_retryable'
+                  }
+                  role="alert"
+                  action={{
+                    label: t('roadmap.generate.reviewGoalLink'),
+                    href: '/career-profile',
+                  }}
+                  className="w-full"
+                >
+                  {resolvedEmptyConflict.message}
+                </Alert>
+              )}
+              <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-default bg-surface-subtle text-text-brand">
+                <CompassIcon className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <h2 className="text-heading-sm font-semibold text-text-primary">
+                {t('roadmap.hub.emptyAllTitle')}
+              </h2>
+              <p className="text-body-sm text-text-secondary">
+                {t('roadmap.hub.emptyAllDescription')}
+              </p>
+              <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+                <Link
+                  href="/career-profile"
+                  className={cn(primaryLinkClass, 'min-h-11 w-full sm:w-auto')}
+                >
+                  {t('roadmap.hub.manageGoalsCta')}
+                </Link>
+                <Link
+                  href="/onboarding"
+                  className={cn(
+                    secondaryLinkClass,
+                    'min-h-11 w-full sm:w-auto',
+                  )}
+                >
+                  {t('roadmap.hub.startOnboardingCta')}
+                </Link>
+              </div>
+            </div>
+          )
         ) : (
           <>
             <ul className="grid grid-cols-1 gap-4 md:grid-cols-2">

@@ -12,6 +12,7 @@ import {
   extractOAuthLoginHintFromUser,
   serializeOAuthLoginHint,
 } from "@/lib/auth/remember-login";
+import { sanitizeLoginNextPath } from "@/lib/auth/next-path";
 
 /**
  * Safely signs out the local Supabase session, suppressing any errors.
@@ -144,6 +145,7 @@ export async function GET(request: Request) {
         session.access_token,
         provider,
       );
+      const safeNextPath = sanitizeLoginNextPath(searchParams.get("next"));
       const destination =
         approved.user.role === "ADMIN" && approved.user.status === "active"
           ? "/admin"
@@ -153,7 +155,7 @@ export async function GET(request: Request) {
               ? "/settings?prompt=verify_contact"
               : approved.next_step === "profile_setup"
                 ? "/onboarding"
-                : "/dashboard";
+                : (safeNextPath ?? "/dashboard");
 
       const response = NextResponse.redirect(`${origin}${destination}`);
       response.cookies.delete("account_deleted");

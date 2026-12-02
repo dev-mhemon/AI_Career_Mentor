@@ -719,6 +719,7 @@ describe('Screen 14 — CareerProfileView', () => {
           ...goalA,
           status: 'awaiting_confirmation',
           proposed_role: { canonical_role_id: 'r-ai', name: 'AI Engineering' },
+          suggested_level: 'junior',
         },
       });
     });

@@ -169,6 +169,7 @@ export function LoginForm({
   initialResetLogin,
   initialChannel,
   clearSavedLogin = false,
+  nextPath,
 }: {
   initialError?: string;
   successMessage?: string;
@@ -178,6 +179,7 @@ export function LoginForm({
   initialResetLogin?: PostResetLoginHint | null;
   initialChannel?: Channel;
   clearSavedLogin?: boolean;
+  nextPath?: string;
 }) {
   const router = useRouter();
   const { locale, t } = useI18n();
@@ -1231,6 +1233,7 @@ export function LoginForm({
           }}
           className="flex flex-col gap-4"
         >
+          {nextPath ? <input type="hidden" name="next" value={nextPath} /> : null}
           {activeTab === "email" ? (
             <MemoizedInput
               key="email"
@@ -1336,7 +1339,7 @@ export function LoginForm({
         <div className="flex-1 border-t border-border-default" />
       </div>
 
-      <OAuthButtons oauthHint={effectiveOAuthHint} />
+      <OAuthButtons oauthHint={effectiveOAuthHint} nextPath={nextPath} />
 
       <p className="text-center text-body-sm text-text-secondary">
         {t("auth.login.noAccountPrompt")}{" "}

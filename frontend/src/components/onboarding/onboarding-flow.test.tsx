@@ -19,9 +19,10 @@ import {
 import { GoalClarifyForm, doesGoalMatchRole } from './goal-clarify-form';
 
 const push = vi.fn();
+const replace = vi.fn();
 const refresh = vi.fn();
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push, replace: vi.fn(), back: vi.fn(), refresh }),
+  useRouter: () => ({ push, replace, back: vi.fn(), refresh }),
 }));
 vi.mock('next/link', () => ({
   default: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
@@ -93,8 +94,10 @@ function makeInvoke(handler: (op: string, input: unknown) => unknown) {
 
 beforeEach(() => {
   push.mockReset();
+  replace.mockReset();
   refresh.mockReset();
   window.sessionStorage.clear();
+  window.history.replaceState(null, '', '/');
 });
 
 describe('Screen 08 — SkillsSetupForm', () => {
@@ -1096,8 +1099,10 @@ describe('Screen 11 — GoalClarifyForm', () => {
     expect(group).toHaveClass('grid', 'items-stretch', 'md:grid-cols-3');
     expect(screen.getByRole('heading', { name: 'Confirm your role' })).toBeInTheDocument();
     expect(screen.queryByText(/your goal:/i)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/target career level/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/suggested level/i)).not.toBeInTheDocument();
+    const levelSelect = screen.getByLabelText(/target career level/i);
+    expect(levelSelect).toBeInTheDocument();
+    expect(levelSelect).toHaveValue('mid');
+    expect(screen.getByTestId('ai-suggested-level-badge')).toHaveTextContent(/AI suggested: Junior/i);
 
     expect(invoke).toHaveBeenCalledWith('submitGoalClarification', { id: GOAL_ID, body: { answer: 'Server-side APIs' } });
     const radios = within(group).getAllByRole('radio');
@@ -1140,7 +1145,8 @@ describe('Screen 11 — GoalClarifyForm', () => {
     render(<GoalClarifyForm goal={{ ...AWAITING, clarification_round: 0 }} invoke={invoke} />);
     expect(screen.queryByText(/round \d of 2/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/your goal:/i)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/target career level/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/target career level/i)).toHaveValue('junior');
+    expect(screen.getByTestId('ai-suggested-level-badge')).toHaveTextContent(/AI suggested: Junior/i);
     const group = screen.getByRole('radiogroup', { name: 'Career role options' });
     expect(group).toHaveClass('grid', 'items-stretch', 'md:grid-cols-3');
     expect(within(group).getAllByRole('radio')).toHaveLength(3);
@@ -1311,10 +1317,13 @@ describe('Screen 11 — GoalClarifyForm', () => {
         screen.getByRole('link', { name: 'Go to Career Profile' }),
       ).toHaveAttribute('href', '/career-profile');
 
-      // Click Generate Roadmap Draft -> triggers EP-R01 with UUID Idempotency-Key & AILoadingState polling
+      // Click Generate My Roadmap Now -> triggers EP-R01 with UUID Idempotency-Key & AILoadingState polling
       const generateBtn = screen.getByRole('button', {
-        name: 'Generate Roadmap Draft',
+        name: 'Generate My Roadmap Now',
       });
+      expect(
+        screen.getByRole('link', { name: 'Skip to Dashboard' }),
+      ).toHaveAttribute('href', '/dashboard');
       await act(async () => {
         fireEvent.click(generateBtn);
         await Promise.resolve();
@@ -1338,7 +1347,7 @@ describe('Screen 11 — GoalClarifyForm', () => {
         screen.getByText('Generating your roadmap draft'),
       ).toBeInTheDocument();
 
-      // Advance polling timer -> routes to /roadmaps/roadmap-draft-77/draft
+      // Advance polling timer -> routes via router.replace to /roadmaps/roadmap-draft-77/draft
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1_000);
         await Promise.resolve();
@@ -1348,7 +1357,7 @@ describe('Screen 11 — GoalClarifyForm', () => {
       expect(invoke).toHaveBeenCalledWith('getJobStatus', {
         jobId: 'job-r01-onb',
       });
-      expect(push).toHaveBeenCalledWith('/roadmaps/roadmap-draft-77/draft');
+      expect(replace).toHaveBeenCalledWith('/roadmaps/roadmap-draft-77/draft');
     } finally {
       vi.useRealTimers();
     }

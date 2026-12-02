@@ -15,10 +15,11 @@ import {
 } from './onboarding-wizard-context';
 
 const push = vi.fn();
+const replace = vi.fn();
 const refresh = vi.fn();
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push, replace: vi.fn(), back: vi.fn(), refresh }),
+  useRouter: () => ({ push, replace, back: vi.fn(), refresh }),
 }));
 
 vi.mock('next/link', () => ({
@@ -93,136 +94,199 @@ describe('OnboardingWizard (unified multi-step state machine)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.sessionStorage.clear();
+    window.history.replaceState(null, '', '/onboarding');
   });
 
-  it('transitions Steps 1 → 2 → 3 → 4 → 5 purely in client state (zero router.push between steps), updates live completion %, and navigates to /dashboard on Confirm Role', async () => {
-    const profileAfterStep1 = makeProfile({
-      current_role: 'CS Student',
-      experience_level: 'beginner',
-    });
-    const profileAfterStep2 = makeProfile({
-      ...profileAfterStep1,
-      existing_skills_none: true,
-    });
-    const profileAfterStep3 = makeProfile({
-      ...profileAfterStep2,
-      learning_preference: 'hands_on',
-    });
-    const profileAfterStep4 = makeProfile({
-      ...profileAfterStep3,
-      preferred_daily_hours: 3,
-    });
-
-    vi.mocked(saveProfileSetupAction).mockResolvedValueOnce({
-      success: true,
-      message: 'Profile saved.',
-      profile: profileAfterStep1,
-      values: {
-        full_name: 'Mehedi Hasan',
-        email: 'mehedi@example.com',
-        phone: '',
+  it('transitions Steps 1 → 2 → 3 → 4 → 5 purely in client state (zero router.push between steps), updates live completion %, stays on Step 5 to render RoadmapGenerateHandoff after Confirm Role (no premature /dashboard redirect), and runs EP-R01 → EP-J01 → draft', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const profileAfterStep1 = makeProfile({
         current_role: 'CS Student',
-        education: '',
         experience_level: 'beginner',
-        existing_skills_none: false,
-        timezone: 'Asia/Dhaka',
-        preferred_daily_hours: '2',
-      },
-    });
+      });
+      const profileAfterStep2 = makeProfile({
+        ...profileAfterStep1,
+        existing_skills_none: true,
+      });
+      const profileAfterStep3 = makeProfile({
+        ...profileAfterStep2,
+        learning_preference: 'hands_on',
+      });
+      const profileAfterStep4 = makeProfile({
+        ...profileAfterStep3,
+        preferred_daily_hours: 3,
+      });
 
-    const invoke = makeInvoke((op) => {
-      if (op === 'updateSkills') return { ok: true, data: profileAfterStep2 };
-      if (op === 'updatePreferences') return { ok: true, data: profileAfterStep3 };
-      if (op === 'updateLearningSettings') return { ok: true, data: profileAfterStep4 };
-      if (op === 'createCareerGoal') return { ok: true, data: makeGoal() };
-      if (op === 'confirmCareerGoal') {
+      vi.mocked(saveProfileSetupAction).mockResolvedValueOnce({
+        success: true,
+        message: 'Profile saved.',
+        profile: profileAfterStep1,
+        values: {
+          full_name: 'Mehedi Hasan',
+          email: 'mehedi@example.com',
+          phone: '',
+          current_role: 'CS Student',
+          education: '',
+          experience_level: 'beginner',
+          existing_skills_none: false,
+          timezone: 'Asia/Dhaka',
+          preferred_daily_hours: '2',
+        },
+      });
+
+      const invoke = makeInvoke((op) => {
+        if (op === 'updateSkills') return { ok: true, data: profileAfterStep2 };
+        if (op === 'updatePreferences') return { ok: true, data: profileAfterStep3 };
+        if (op === 'updateLearningSettings') return { ok: true, data: profileAfterStep4 };
+        if (op === 'createCareerGoal') return { ok: true, data: makeGoal() };
+        if (op === 'confirmCareerGoal') {
+          return {
+            ok: true,
+            data: makeGoal({ status: 'confirmed', target_level: 'mid' }),
+          };
+        }
+        if (op === 'generateRoadmap') {
+          return {
+            ok: true,
+            data: {
+              job_id: 'job-wiz-1',
+              kind: 'roadmap_generate',
+              status: 'queued',
+              poll_url: '/api/v1/jobs/job-wiz-1',
+              retry_after_seconds: 1,
+            },
+          };
+        }
+        if (op === 'getJobStatus') {
+          return {
+            ok: true,
+            data: {
+              job_id: 'job-wiz-1',
+              kind: 'roadmap_generate',
+              status: 'succeeded',
+              result_ref: { type: 'roadmap', id: 'roadmap-wiz-99' },
+              error: null,
+              retryable: false,
+              created_at: '2026-11-01T00:00:00.000Z',
+              finished_at: '2026-11-01T00:00:02.000Z',
+            },
+          };
+        }
         return {
-          ok: true,
-          data: makeGoal({ status: 'confirmed', target_level: 'mid' }),
+          ok: false,
+          error: mapApiError(new ApiError(404, 'Not found', 'RESOURCE_NOT_FOUND')),
         };
-      }
-      return {
-        ok: false,
-        error: mapApiError(new ApiError(404, 'Not found', 'RESOURCE_NOT_FOUND')),
-      };
-    });
+      });
 
-    render(
-      <OnboardingWizard
-        initialStep="profile"
-        initialProfile={makeProfile()}
-        initialGoals={[]}
-        initialContact={EMAIL_CONTACT}
-        initialFullName=""
-        userId="user-1"
-        invoke={invoke}
-      />,
-    );
+      render(
+        <OnboardingWizard
+          initialStep="profile"
+          initialProfile={makeProfile()}
+          initialGoals={[]}
+          initialContact={EMAIL_CONTACT}
+          initialFullName=""
+          userId="user-1"
+          invoke={invoke}
+        />,
+      );
 
-    // Step 1: 0% Complete, only 1 progressbar (no duplicate stepper)
-    expect(screen.getAllByRole('progressbar')).toHaveLength(1);
-    expect(screen.getByText('0% Complete')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Complete Your Profile' })).toBeInTheDocument();
+      // Step 1: 0% Complete, only 1 progressbar (no duplicate stepper)
+      expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+      expect(screen.getByText('0% Complete')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Complete Your Profile' })).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText(/full name/i), {
-      target: { value: 'Mehedi Hasan' },
-    });
-    fireEvent.change(screen.getByLabelText(/current role \/ profession/i), {
-      target: { value: 'CS Student' },
-    });
-    fireEvent.change(screen.getByLabelText(/experience level/i), {
-      target: { value: 'beginner' },
-    });
-    await act(async () => {
+      fireEvent.change(screen.getByLabelText(/full name/i), {
+        target: { value: 'Mehedi Hasan' },
+      });
+      fireEvent.change(screen.getByLabelText(/current role \/ profession/i), {
+        target: { value: 'CS Student' },
+      });
+      fireEvent.change(screen.getByLabelText(/experience level/i), {
+        target: { value: 'beginner' },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /save & next/i }));
+      });
+
+      // Step 2: 20% Complete, zero router.push, Step 1 unmounted
+      expect(await screen.findByRole('heading', { name: 'Your Skills' })).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: 'Complete Your Profile' })).not.toBeInTheDocument();
+      expect(screen.getByText('20% Complete')).toBeInTheDocument();
+      expect(push).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('switch', { name: 'No prior technical skills' }));
       fireEvent.click(screen.getByRole('button', { name: /save & next/i }));
-    });
 
-    // Step 2: 20% Complete, zero router.push, Step 1 unmounted
-    expect(await screen.findByRole('heading', { name: 'Your Skills' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Complete Your Profile' })).not.toBeInTheDocument();
-    expect(screen.getByText('20% Complete')).toBeInTheDocument();
-    expect(push).not.toHaveBeenCalled();
+      // Step 3: 40% Complete, zero router.push
+      expect(await screen.findByRole('heading', { name: 'How do you like to learn?' })).toBeInTheDocument();
+      expect(screen.getByText('40% Complete')).toBeInTheDocument();
+      expect(push).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('switch', { name: 'No prior technical skills' }));
-    fireEvent.click(screen.getByRole('button', { name: /save & next/i }));
+      fireEvent.click(screen.getByRole('radio', { name: /^Hands-on/ }));
+      fireEvent.click(screen.getByRole('button', { name: /save & next/i }));
 
-    // Step 3: 40% Complete, zero router.push
-    expect(await screen.findByRole('heading', { name: 'How do you like to learn?' })).toBeInTheDocument();
-    expect(screen.getByText('40% Complete')).toBeInTheDocument();
-    expect(push).not.toHaveBeenCalled();
+      // Step 4: 60% Complete, zero router.push
+      expect(await screen.findByRole('heading', { name: 'What is your career goal?' })).toBeInTheDocument();
+      expect(screen.getByText('60% Complete')).toBeInTheDocument();
+      expect(push).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('radio', { name: /^Hands-on/ }));
-    fireEvent.click(screen.getByRole('button', { name: /save & next/i }));
+      fireEvent.change(screen.getByRole('combobox', { name: /career goal/i }), {
+        target: { value: 'Backend developer' },
+      });
+      fireEvent.change(screen.getByLabelText(/preferred daily hours/i), {
+        target: { value: '3' },
+      });
+      fireEvent.change(screen.getByLabelText(/target career level/i), {
+        target: { value: 'mid' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /analyze goal/i }));
 
-    // Step 4: 60% Complete, zero router.push
-    expect(await screen.findByRole('heading', { name: 'What is your career goal?' })).toBeInTheDocument();
-    expect(screen.getByText('60% Complete')).toBeInTheDocument();
-    expect(push).not.toHaveBeenCalled();
+      // Step 5: 80% Complete, zero router.push yet, editable target level selector shown
+      expect(await screen.findByRole('heading', { name: 'Confirm your role' })).toBeInTheDocument();
+      expect(screen.getByText('80% Complete')).toBeInTheDocument();
+      expect(screen.getByLabelText(/target career level/i)).toHaveValue('mid');
+      expect(screen.getByTestId('ai-suggested-level-badge')).toHaveTextContent(/AI suggested: Junior/i);
+      expect(push).not.toHaveBeenCalled();
+      expect(refresh).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByRole('combobox', { name: /career goal/i }), {
-      target: { value: 'Backend developer' },
-    });
-    fireEvent.change(screen.getByLabelText(/preferred daily hours/i), {
-      target: { value: '3' },
-    });
-    fireEvent.change(screen.getByLabelText(/target career level/i), {
-      target: { value: 'mid' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: /analyze goal/i }));
+      // Confirm Role -> MUST NOT redirect to /dashboard; shows RoadmapGenerateHandoff inline
+      fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
+      expect(await screen.findByRole('heading', { name: 'Goal confirmed' })).toBeInTheDocument();
+      expect(push).not.toHaveBeenCalled();
+      expect(screen.getByText('100% Complete')).toBeInTheDocument();
+      expect(invoke).toHaveBeenLastCalledWith('confirmCareerGoal', {
+        id: GOAL_ID,
+        body: { canonical_role_id: 'role-1', target_level: 'mid' },
+      });
+      expect(window.location.pathname).toBe('/onboarding/clarify');
+      expect(window.location.search).toBe(`?goalId=${GOAL_ID}`);
 
-    // Step 5: 80% Complete, zero router.push yet
-    expect(await screen.findByRole('heading', { name: 'Confirm your role' })).toBeInTheDocument();
-    expect(screen.getByText('80% Complete')).toBeInTheDocument();
-    expect(push).not.toHaveBeenCalled();
-    expect(refresh).not.toHaveBeenCalled();
+      // Primary and secondary handoff actions present
+      const generateBtn = screen.getByRole('button', { name: 'Generate My Roadmap Now' });
+      const skipLink = screen.getByRole('link', { name: 'Skip to Dashboard' });
+      expect(generateBtn).toBeEnabled();
+      expect(skipLink).toHaveAttribute('href', '/dashboard');
 
-    // Confirm Role -> navigates smoothly to /dashboard
-    fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
-    await waitFor(() => expect(push).toHaveBeenCalledWith('/dashboard'));
-    expect(invoke).toHaveBeenLastCalledWith('confirmCareerGoal', {
-      id: GOAL_ID,
-      body: { canonical_role_id: 'role-1', target_level: 'mid' },
-    });
+      // Initiate EP-R01 -> 202 updates URL to goalId + jobId -> polls EP-J01 -> router.replace to draft
+      await act(async () => {
+        fireEvent.click(generateBtn);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(window.location.pathname).toBe('/onboarding/clarify');
+      expect(window.location.search).toBe(`?goalId=${GOAL_ID}&jobId=job-wiz-1`);
+      expect(screen.getByText('Generating your roadmap draft')).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(replace).toHaveBeenCalledWith('/roadmaps/roadmap-wiz-99/draft');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uses EP-C06 (updateCareerGoal) instead of creating a duplicate goal when clicking Back to goal from Step 5', async () => {

@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   useEffect,
+  useId,
+  useMemo,
   useState,
   useSyncExternalStore,
   type FormEvent,
@@ -12,24 +14,33 @@ import {
 import type {
   CareerGoalResponse,
   CareerLevel,
+  FieldError,
   GenerateRoadmapRequestDTO,
   JobAcceptedDTO,
   JobStatusDTO,
 } from '@/lib/api/client';
-import { ApiError } from '@/lib/api/client';
+import { ApiError, NetworkError } from '@/lib/api/client';
 import {
   mappedApiErrorSource,
   rawApiError,
   resolveApiError,
   type ApiErrorSource,
   type M05Invoke,
+  type MappedError,
 } from '@/lib/api/error-mapper';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { CareerCard, CareerCardGroup } from '@/components/ui/career-card';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 import { toneToAlertVariant } from '@/components/ui/multi-step-form-wrapper';
-import { RoadmapGenerateHandoff } from '@/components/roadmap/roadmap-generate-handoff';
+import {
+  RoadmapGenerateHandoff,
+  buildOnboardingClarifyUrl,
+  isDefinitiveJobUnavailableSource,
+  isValidInitialRoadmapJob,
+  validateRoadmapJobResult,
+} from '@/components/roadmap/roadmap-generate-handoff';
 import { useI18n } from '@/lib/i18n';
 import {
   clearGoalDraft,
@@ -46,6 +57,8 @@ import { StepFrame } from './step-shell';
 
 export const CLARIFICATION_ROUNDS_MAX = 2;
 export const CLARIFICATION_ANSWER_MAX = 300;
+
+const VALID_LEVELS: ReadonlySet<string> = new Set(['junior', 'mid', 'senior']);
 
 function TargetIcon(props: SVGProps<SVGSVGElement>) {
   return (
@@ -117,6 +130,41 @@ export function doesGoalMatchRole(
   return false;
 }
 
+function mappedErrorToThrown(error: MappedError): Error {
+  if (error.status === null && !error.code && error.retryable) {
+    return new NetworkError(error.message);
+  }
+  const details: FieldError[] = Object.entries(error.fieldErrors ?? {}).map(
+    ([field, message]) => ({
+      field,
+      code: error.code ?? 'VALIDATION_FAILED',
+      message,
+    }),
+  );
+  return new ApiError(
+    error.status ?? 500,
+    error.message,
+    error.code,
+    error.requestId,
+    details,
+    error.retryable,
+    error.retryAfterSeconds,
+  );
+}
+
+function syncClarifyGoalUrl(goalId: string): void {
+  if (typeof window === 'undefined' || !goalId.trim()) return;
+  try {
+    const nextUrl = buildOnboardingClarifyUrl(goalId);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (currentUrl !== nextUrl) {
+      window.history.replaceState(null, '', nextUrl);
+    }
+  } catch {
+    // Restricted browser history contexts should never interrupt confirmation.
+  }
+}
+
 export interface GoalClarifyFormProps {
   /** Goal loaded server-side from EP-C03 or passed from wizard state; `null` when unavailable. */
   goal: CareerGoalResponse | null;
@@ -132,12 +180,20 @@ export interface GoalClarifyFormProps {
   invoke: M05Invoke;
   /** Notifies an outer wizard container whenever clarification/confirmation enters or exits pending state. */
   onPendingChange?: (pending: boolean) => void;
-  /** Optional callback fired whenever clarification or resync updates the goal object. */
+  /** Optional callback fired whenever clarification, confirmation, or resync updates the goal object. */
   onGoalUpdated?: (goal: CareerGoalResponse) => void;
-  /** Optional callback fired when EP-C05 confirms the goal instead of navigating to `/career-profile`. */
+  /** Optional callback fired when EP-C05 confirms the goal instead of showing inline handoff or navigating to `/career-profile`. */
   onSuccess?: (goal: CareerGoalResponse) => void;
   /** When true, transitions into the inline `RoadmapGenerateHandoff` (`EP-R01` + `AILoadingState`) upon confirmation instead of auto-redirecting to `/career-profile`. */
   showGenerateHandoff?: boolean;
+  /** When true, syncs the browser URL to `/onboarding/clarify?goalId=<id>` and `&jobId=<jobId>` per accepted R17 contract. */
+  syncUrlWithJob?: boolean;
+  /** Resumed async job hydrated on `/onboarding/clarify?goalId=...&jobId=...` reload (never triggers EP-R01 automatically). */
+  initialJob?: JobAcceptedDTO | JobStatusDTO | null;
+  /** Accepted job ID from the URL when the initial server status read failed transiently, enabling `EP-J01` retry without re-submitting `EP-R01`. */
+  initialJobId?: string | null;
+  /** Documented error when a resumed `jobId` in the URL is missing, foreign, or cannot be verified. */
+  initialJobError?: ApiErrorSource | null;
   /** Optional bearer access token for direct `RoadmapGenerateHandoff` API calls when not using `invoke`. */
   accessToken?: string;
   /** Feature gate status from `effective_access.roadmap_generator` for `RoadmapGenerateHandoff`. */
@@ -151,9 +207,11 @@ export interface GoalClarifyFormProps {
 }
 
 /**
- * Screen 11 (`/onboarding`, Step 5 of 5).
- * `clarifying` → answer round (EP-C04); `awaiting_confirmation` → confirm role (EP-C05) using
- * the target career level carried over from Step 4 (or AI `suggested_level` fallback).
+ * Screen 11 (`/onboarding` Step 5 of 5 & `/onboarding/clarify`).
+ * - `clarifying` → answer round 1 or 2 (`EP-C04`).
+ * - `awaiting_confirmation` → review proposed/alternative roles & AI-suggested level,
+ *   explicitly select/confirm `Junior | Mid | Senior`, and confirm via `EP-C05`.
+ * - `confirmed` → render `RoadmapGenerateHandoff` (`EP-R01` + `EP-J01` + R17 URL recovery).
  */
 export function GoalClarifyForm({
   goal: initialGoal,
@@ -167,6 +225,10 @@ export function GoalClarifyForm({
   onGoalUpdated,
   onSuccess,
   showGenerateHandoff = false,
+  syncUrlWithJob = false,
+  initialJob = null,
+  initialJobId = null,
+  initialJobError = null,
   accessToken,
   roadmapFeatureEnabled = true,
   pollJobStatus,
@@ -175,6 +237,7 @@ export function GoalClarifyForm({
 }: GoalClarifyFormProps) {
   const { locale, messages, t } = useI18n();
   const router = useRouter();
+  const targetLevelFieldId = useId();
   const [syncedPropGoal, setSyncedPropGoal] =
     useState<CareerGoalResponse | null>(initialGoal);
   const [goal, setGoal] = useState<CareerGoalResponse | null>(initialGoal);
@@ -186,11 +249,31 @@ export function GoalClarifyForm({
       initialGoal?.alternative_roles[0]?.canonical_role_id ??
       null,
   );
+  const [selectedLevelState, setSelectedLevelState] = useState<{
+    goalId: string;
+    level: CareerLevel;
+  } | null>(null);
+  const [levelTouched, setLevelTouched] = useState(false);
   const [pending, setPending] = useState(false);
   const [apiErrorSource, setApiErrorSource] = useState<ApiErrorSource | null>(
     null,
   );
   const apiError = resolveApiError(apiErrorSource, { locale, messages });
+
+  const targetLevelOptions = useMemo(
+    () => [
+      { value: 'junior' as const, label: t('onboarding.goal.levelJunior') },
+      { value: 'mid' as const, label: t('onboarding.goal.levelMid') },
+      { value: 'senior' as const, label: t('onboarding.goal.levelSenior') },
+    ],
+    [t],
+  );
+
+  function formatLevelLabel(level: CareerLevel): string {
+    if (level === 'junior') return t('onboarding.goal.levelJunior');
+    if (level === 'mid') return t('onboarding.goal.levelMid');
+    return t('onboarding.goal.levelSenior');
+  }
 
   useEffect(() => {
     onPendingChange?.(pending);
@@ -213,6 +296,10 @@ export function GoalClarifyForm({
     ) {
       setAnswer('');
       setAnswerTouched(false);
+      setLevelTouched(false);
+    }
+    if (initialGoal?.id !== syncedPropGoal?.id) {
+      setSelectedLevelState(null);
     }
   }
 
@@ -242,14 +329,22 @@ export function GoalClarifyForm({
   const fallbackInitialTargetLevel: CareerLevel | null =
     !initialTargetLevelExplicit && initialTargetLevel ? initialTargetLevel : null;
 
-  const resolvedLevel: CareerLevel =
+  const userSelectedLevel: CareerLevel | null =
+    goal && selectedLevelState?.goalId === goal.id
+      ? selectedLevelState.level
+      : null;
+
+  // Never invent a default career level when neither the API nor the learner has supplied one.
+  const resolvedLevel: CareerLevel | '' =
+    userSelectedLevel ??
     draftTargetLevel ??
     explicitInitialTargetLevel ??
     persistedGoalLevel ??
     goal?.target_level ??
     fallbackInitialTargetLevel ??
     goal?.suggested_level ??
-    'junior';
+    '';
+
   const answerError = validateBoundedText(
     answer,
     1,
@@ -259,7 +354,7 @@ export function GoalClarifyForm({
   );
 
   /** Re-syncs with the server after a state conflict (`409`) so the screen shows the real step. */
-  async function resync(goalId: string) {
+  async function resync(goalId: string): Promise<CareerGoalResponse | null> {
     try {
       const fresh = await invoke('getCareerGoal', { id: goalId });
       if (fresh.ok) {
@@ -270,10 +365,34 @@ export function GoalClarifyForm({
             null,
         );
         onGoalUpdated?.(fresh.data);
+        return fresh.data;
       }
     } catch {
       // Preserve the existing conflict error when the resync transport fails.
     }
+    return null;
+  }
+
+  async function reconcileExistingRoadmap(
+    goalId: string,
+  ): Promise<string | null> {
+    const fresh = await resync(goalId);
+    return fresh?.roadmap_id ?? null;
+  }
+
+  /**
+   * Decision D2 verifier: fetches fresh `EP-C03` state without mutating local goal state
+   * prematurely so `RoadmapGenerateHandoff` can verify an externally resumed job against
+   * the goal's real `roadmap_id` and surface D1/unavailable recovery when mismatched.
+   */
+  async function verifyResumedJobGoalRoadmapId(
+    goalId: string,
+  ): Promise<string | null> {
+    const fresh = await invoke('getCareerGoal', { id: goalId });
+    if (!fresh.ok) {
+      throw mappedErrorToThrown(fresh.error);
+    }
+    return fresh.data.roadmap_id ?? null;
   }
 
   async function submitAnswer(event: FormEvent<HTMLFormElement>) {
@@ -318,6 +437,7 @@ export function GoalClarifyForm({
 
   async function confirm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setLevelTouched(true);
     if (!goal || !roleId || !resolvedLevel || pending) return;
     setPending(true);
     setApiErrorSource(null);
@@ -328,6 +448,7 @@ export function GoalClarifyForm({
         body: { canonical_role_id: roleId, target_level: resolvedLevel },
       });
     } catch (err) {
+      // Selected roleId and target_level remain preserved for retry.
       setPending(false);
       setApiErrorSource(rawApiError(err));
       return;
@@ -361,6 +482,9 @@ export function GoalClarifyForm({
     }
     onGoalUpdated?.(result.data);
     if (showGenerateHandoff) {
+      if (syncUrlWithJob) {
+        syncClarifyGoalUrl(result.data.id);
+      }
       return;
     }
     router.push('/career-profile');
@@ -377,14 +501,14 @@ export function GoalClarifyForm({
       type="button"
       onClick={onBack}
       disabled={pending}
-      className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled)"
+      className="inline-flex min-h-11 w-full cursor-pointer items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-(--opacity-disabled) sm:w-auto"
     >
       {t('onboarding.clarify.backToGoal')}
     </button>
   ) : (
     <Link
       href="/onboarding"
-      className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle"
+      className="inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:w-auto"
     >
       {t('onboarding.clarify.backToGoal')}
     </Link>
@@ -402,7 +526,7 @@ export function GoalClarifyForm({
             {backLink}
             <Link
               href="/career-profile"
-              className="inline-flex min-h-11 items-center justify-center rounded-lg bg-action-primary-background px-5 text-label-lg text-action-primary-foreground hover:bg-action-primary-background-hover"
+              className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-action-primary-background px-5 text-label-lg text-action-primary-foreground hover:bg-action-primary-background-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:w-auto"
             >
               {t('onboarding.clarify.openCareerProfile')}
             </Link>
@@ -417,7 +541,10 @@ export function GoalClarifyForm({
   }
 
   if (goal.status === 'clarifying') {
-    const round = Math.min(Math.max(goal.clarification_round, 1), CLARIFICATION_ROUNDS_MAX);
+    const round = Math.min(
+      Math.max(goal.clarification_round, 1),
+      CLARIFICATION_ROUNDS_MAX,
+    );
     return (
       <form onSubmit={submitAnswer} noValidate>
         <StepFrame
@@ -425,12 +552,15 @@ export function GoalClarifyForm({
           embedded={embedded}
           heading={t('onboarding.clarify.clarifyingHeading')}
           description={
-            <span className="mt-1.5 inline-flex items-center gap-2 rounded-full border border-teal-200/80 bg-teal-50/80 px-3.5 py-1 text-sm dark:border-teal-500/30 dark:bg-teal-500/15">
+            <span className="mt-1.5 inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-teal-200/80 bg-teal-50/80 px-3.5 py-1 text-sm dark:border-teal-500/30 dark:bg-teal-500/15">
               <TargetIcon className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-300" />
               <span className="font-normal text-slate-600 dark:text-slate-300">
                 {t('onboarding.clarify.goalBadgePrefix')}
               </span>
-              <span dir="auto" className="font-semibold text-teal-900 dark:text-teal-200">
+              <span
+                dir="auto"
+                className="font-semibold text-teal-900 [overflow-wrap:anywhere] dark:text-teal-200"
+              >
                 {goal.goal_text}
               </span>
             </span>
@@ -445,7 +575,7 @@ export function GoalClarifyForm({
                 isLoading={pending}
                 disabled={answer.trim().length === 0 || pending}
                 loadingText={t('onboarding.clarify.submittingAnswer')}
-                className="min-w-[220px]"
+                className="min-h-11 w-full sm:w-auto sm:min-w-[220px]"
               >
                 {t('onboarding.clarify.submitAnswer')}
               </Button>
@@ -460,7 +590,8 @@ export function GoalClarifyForm({
               })}
             </span>
             <p dir="auto" className="text-body text-text-primary">
-              {goal.clarification_question ?? t('onboarding.clarify.defaultQuestion')}
+              {goal.clarification_question ??
+                t('onboarding.clarify.defaultQuestion')}
             </p>
           </div>
           <Input
@@ -474,7 +605,10 @@ export function GoalClarifyForm({
             onChange={(e) => setAnswer(e.target.value)}
             onBlur={() => setAnswerTouched(true)}
           />
-          <p aria-live="polite" className="text-caption tabular-nums text-text-secondary">
+          <p
+            aria-live="polite"
+            className="text-caption tabular-nums text-text-secondary"
+          >
             {t('onboarding.clarify.characterCount', {
               count: Array.from(answer.trim()).length,
               max: CLARIFICATION_ANSWER_MAX,
@@ -505,6 +639,7 @@ export function GoalClarifyForm({
       proposed !== null && !isPrimaryMatched
         ? t('onboarding.clarify.confirmFallbackNote', { goal: goal.goal_text })
         : undefined;
+    const showLevelValidation = levelTouched && resolvedLevel === '';
 
     return (
       <form onSubmit={confirm} noValidate>
@@ -527,7 +662,7 @@ export function GoalClarifyForm({
                 isLoading={pending}
                 disabled={!roleId || !resolvedLevel || pending}
                 loadingText={t('onboarding.clarify.confirmingButton')}
-                className="min-w-[176px]"
+                className="min-h-11 w-full sm:w-auto sm:min-w-[176px]"
               >
                 {t('onboarding.clarify.confirmRoleButton')}
               </Button>
@@ -567,6 +702,54 @@ export function GoalClarifyForm({
               {t('onboarding.clarify.noMatchingRoleAlert')}
             </Alert>
           )}
+
+          {hasOptions && (
+            <div className="rounded-xl border border-border-default bg-surface-subtle/60 p-4 sm:p-5">
+              <Select
+                id={targetLevelFieldId}
+                name="target_level"
+                label={t('onboarding.clarify.targetLevelLabel')}
+                required
+                disabled={pending}
+                placeholder={t('onboarding.clarify.targetLevelPlaceholder')}
+                options={targetLevelOptions}
+                value={resolvedLevel}
+                labelBadge={
+                  goal.suggested_level ? (
+                    <span
+                      data-testid="ai-suggested-level-badge"
+                      className="inline-flex items-center rounded-full border border-teal-200/90 bg-teal-50 px-2.5 py-0.5 text-caption font-medium text-teal-800 dark:border-teal-700/70 dark:bg-teal-950/60 dark:text-teal-200"
+                    >
+                      {t('onboarding.clarify.suggestedLevelBadge', {
+                        level: formatLevelLabel(goal.suggested_level),
+                      })}
+                    </span>
+                  ) : undefined
+                }
+                hint={t('onboarding.clarify.targetLevelHint')}
+                error={
+                  showLevelValidation
+                    ? t('onboarding.clarify.targetLevelError')
+                    : undefined
+                }
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (VALID_LEVELS.has(next)) {
+                    setSelectedLevelState({
+                      goalId: goal.id,
+                      level: next as CareerLevel,
+                    });
+                    setLevelTouched(false);
+                    if (apiErrorSource) {
+                      setApiErrorSource(null);
+                    }
+                  }
+                }}
+                onBlur={() => setLevelTouched(true)}
+              />
+            </div>
+          )}
+
           {errorAlert}
         </StepFrame>
       </form>
@@ -579,15 +762,7 @@ export function GoalClarifyForm({
   ): Promise<JobAcceptedDTO> {
     const res = await invoke('generateRoadmap', { body, idempotencyKey });
     if (!res.ok) {
-      throw new ApiError(
-        res.error.status ?? 500,
-        res.error.message,
-        res.error.code,
-        res.error.requestId,
-        [],
-        res.error.retryable,
-        res.error.retryAfterSeconds,
-      );
+      throw mappedErrorToThrown(res.error);
     }
     return res.data;
   }
@@ -595,67 +770,171 @@ export function GoalClarifyForm({
   async function invokePollJobStatus(jobId: string): Promise<JobStatusDTO> {
     const res = await invoke('getJobStatus', { jobId });
     if (!res.ok) {
-      throw new ApiError(
-        res.error.status ?? 500,
-        res.error.message,
-        res.error.code,
-        res.error.requestId,
-        [],
-        res.error.retryable,
-        res.error.retryAfterSeconds,
-      );
+      throw mappedErrorToThrown(res.error);
     }
     return res.data;
   }
 
   if (goal.status === 'confirmed') {
-    const confirmedLevel: CareerLevel =
-      goal.target_level ?? resolvedLevel ?? 'junior';
-    return (
-      <StepFrame
-        currentStep={5}
-        embedded={embedded}
-        heading={t('onboarding.clarify.confirmedHeading')}
-        actions={
-          <div className="flex flex-wrap items-center gap-3">
-            <Link
-              href="/career-profile"
-              className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle"
-            >
-              {t('onboarding.clarify.goToCareerProfile')}
-            </Link>
-            {embedded && (
-              <Link
-                href="/dashboard"
-                className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle"
-              >
-                {t('onboarding.common.goToDashboard')}
-              </Link>
-            )}
-          </div>
-        }
-      >
-        <p dir="auto" className="text-body text-text-secondary">
-          {goal.proposed_role
+    const confirmedLevel: CareerLevel | null =
+      goal.target_level ?? (resolvedLevel || null);
+    const localizedConfirmedLevel = confirmedLevel
+      ? formatLevelLabel(confirmedLevel)
+      : null;
+
+    const confirmedSummary =
+      goal.proposed_role && localizedConfirmedLevel
+        ? t('onboarding.clarify.confirmedBodyWithRoleAndLevel', {
+            goal: goal.goal_text,
+            role: goal.proposed_role.name,
+            level: localizedConfirmedLevel,
+          })
+        : localizedConfirmedLevel
+          ? t('onboarding.clarify.confirmedBodyWithLevelOnly', {
+              goal: goal.goal_text,
+              level: localizedConfirmedLevel,
+            })
+          : goal.proposed_role
             ? t('onboarding.clarify.confirmedBodyWithRole', {
                 goal: goal.goal_text,
                 role: goal.proposed_role.name,
               })
             : t('onboarding.clarify.confirmedBodyWithoutRole', {
                 goal: goal.goal_text,
-              })}
-        </p>
-        <RoadmapGenerateHandoff
-          accessToken={accessToken}
-          careerGoalId={goal.id}
-          targetLevel={confirmedLevel}
-          levelConfirmed={true}
-          featureEnabled={roadmapFeatureEnabled}
-          onGenerateRoadmap={accessToken ? undefined : invokeGenerateRoadmap}
-          pollJobStatus={
-            pollJobStatus ?? (accessToken ? undefined : invokePollJobStatus)
-          }
-        />
+              });
+
+    const resumedSucceededDraft =
+      initialJob &&
+      initialJob.status === 'succeeded' &&
+      'result_ref' in initialJob
+        ? validateRoadmapJobResult(initialJob)
+        : null;
+    const hasActiveResumedJob = Boolean(
+      isValidInitialRoadmapJob(initialJob) &&
+        (initialJob.status === 'queued' || initialJob.status === 'preparing'),
+    );
+    const hasRecoverableInitialJobReadError = Boolean(
+      !initialJob &&
+        typeof initialJobId === 'string' &&
+        initialJobId.trim().length > 0 &&
+        initialJobError &&
+        !isDefinitiveJobUnavailableSource(initialJobError),
+    );
+    const shouldResumeDraftHandoff = Boolean(
+      resumedSucceededDraft?.ok ||
+        hasActiveResumedJob ||
+        hasRecoverableInitialJobReadError,
+    );
+
+    const skipToDashboardLink = (
+      <Link
+        href="/dashboard"
+        className="inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-border-default bg-surface-default px-4 py-2.5 text-label-lg font-medium text-text-primary transition-colors duration-(--duration-fast) ease-standard hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:w-auto"
+      >
+        {t('onboarding.clarify.skipToDashboard')}
+      </Link>
+    );
+
+    return (
+      <StepFrame
+        currentStep={5}
+        embedded={embedded}
+        heading={t('onboarding.clarify.confirmedHeading')}
+        actions={
+          !embedded ? (
+            <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+              <Link
+                href="/career-profile"
+                className="inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-border-default px-4 py-2.5 text-label-lg text-text-primary hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:w-auto"
+              >
+                {t('onboarding.clarify.goToCareerProfile')}
+              </Link>
+            </div>
+          ) : undefined
+        }
+      >
+        <div className="flex flex-col gap-3 rounded-xl border border-teal-200/80 bg-teal-50/50 p-4 sm:p-5 dark:border-teal-800/70 dark:bg-teal-950/25">
+          <div className="flex flex-wrap items-center gap-2">
+            {goal.proposed_role && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-white px-3 py-1 text-caption font-semibold text-teal-900 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-200">
+                <span className="font-normal text-text-secondary">
+                  {t('onboarding.clarify.confirmedRoleLabel')}:
+                </span>
+                <span dir="auto">{goal.proposed_role.name}</span>
+              </span>
+            )}
+            {localizedConfirmedLevel && (
+              <span
+                data-testid="confirmed-target-level-badge"
+                className="inline-flex items-center gap-1.5 rounded-full border border-border-default bg-white px-3 py-1 text-caption font-semibold text-text-primary dark:bg-slate-900"
+              >
+                <span className="font-normal text-text-secondary">
+                  {t('onboarding.clarify.confirmedLevelLabel')}:
+                </span>
+                <span>{localizedConfirmedLevel}</span>
+              </span>
+            )}
+          </div>
+          <p dir="auto" className="text-body text-text-secondary">
+            {confirmedSummary}
+          </p>
+        </div>
+
+        {goal.roadmap_id && !shouldResumeDraftHandoff ? (
+          <div className="flex flex-col gap-4 rounded-xl border border-border-default bg-surface-subtle/60 p-4 sm:p-5">
+            <Alert
+              variant="info"
+              role="status"
+              title={t('onboarding.clarify.existingRoadmapTitle')}
+            >
+              {t('onboarding.clarify.existingRoadmapBody')}
+            </Alert>
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+              <Link
+                href={`/roadmaps/${encodeURIComponent(goal.roadmap_id)}`}
+                className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-action-primary-background px-5 py-2.5 text-label-lg font-medium text-action-primary-foreground transition-colors duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:w-auto"
+              >
+                {t('onboarding.clarify.openExistingRoadmap')}
+              </Link>
+              {skipToDashboardLink}
+            </div>
+          </div>
+        ) : confirmedLevel ? (
+          <RoadmapGenerateHandoff
+            accessToken={accessToken}
+            careerGoalId={goal.id}
+            targetLevel={confirmedLevel}
+            levelConfirmed={true}
+            featureEnabled={roadmapFeatureEnabled}
+            buttonSize="lg"
+            buttonLabel={t('roadmap.generate.primaryOnboardingCta')}
+            initialJob={initialJob}
+            initialJobId={initialJobId}
+            initialJobError={initialJobError}
+            syncClarifyUrl={syncUrlWithJob}
+            existingRoadmapId={goal.roadmap_id}
+            profileRecoveryHref="/onboarding"
+            manageRoadmapsHref="/roadmaps"
+            secondaryAction={skipToDashboardLink}
+            onRefreshGoal={async () => {
+              await resync(goal.id);
+            }}
+            onReconcileExistingRoadmap={() =>
+              reconcileExistingRoadmap(goal.id)
+            }
+            onVerifyResumedJobGoal={() =>
+              verifyResumedJobGoalRoadmapId(goal.id)
+            }
+            onGenerateRoadmap={accessToken ? undefined : invokeGenerateRoadmap}
+            pollJobStatus={
+              pollJobStatus ?? (accessToken ? undefined : invokePollJobStatus)
+            }
+          />
+        ) : (
+          <Alert variant="warning" role="alert">
+            {t('errors.safeCodes.LEVEL_NOT_CONFIRMED')}
+          </Alert>
+        )}
       </StepFrame>
     );
   }
@@ -668,7 +947,7 @@ export function GoalClarifyForm({
       actions={
         <Link
           href={embedded ? '/dashboard' : '/career-profile'}
-          className="inline-flex min-h-11 items-center justify-center rounded-lg bg-action-primary-background px-5 text-label-lg text-action-primary-foreground hover:bg-action-primary-background-hover"
+          className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-action-primary-background px-5 text-label-lg text-action-primary-foreground hover:bg-action-primary-background-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:w-auto"
         >
           {embedded
             ? t('onboarding.common.goToDashboard')

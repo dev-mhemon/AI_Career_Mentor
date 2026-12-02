@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   ApiError,
   getJobStatus,
@@ -39,8 +40,16 @@ export interface AILoadingStateProps {
   pollJobStatus?: (jobId: string, signal: AbortSignal) => Promise<JobStatusDTO>;
   /** Invoked once when polling transitions to `succeeded` with a non-null `result_ref`. */
   onJobSucceeded?: (resultRef: JobResultRefDTO, status: JobStatusDTO) => void;
+  /** Invoked when polling reaches any terminal server status (`succeeded` or `failed`), including missing `result_ref`. */
+  onJobTerminal?: (status: JobStatusDTO) => void;
+  /** Invoked when a poll request fails (e.g., `404 JOB_NOT_FOUND` or transient network failure). */
+  onJobPollError?: (error: unknown) => void;
   /** Invoked when the learner activates Retry on `failed_retryable`. */
   onRetryJob?: () => void;
+  /** Destination for sign-in recovery when polling fails with `401 AUTH_REQUIRED`. Defaults to `'/login'`. */
+  signInHref?: string;
+  /** Optional custom handler invoked when the learner activates sign-in recovery after a `401 AUTH_REQUIRED` poll error. */
+  onSignInRecovery?: () => void;
   /** Number of skeleton lines in `full_section_skeleton` variant to prevent layout shift. */
   skeletonCount?: number;
   className?: string;
@@ -98,7 +107,11 @@ export function AILoadingState({
   accessToken,
   pollJobStatus,
   onJobSucceeded,
+  onJobTerminal,
+  onJobPollError,
   onRetryJob,
+  signInHref = '/login',
+  onSignInRecovery,
   skeletonCount = 3,
   className,
 }: AILoadingStateProps) {
@@ -109,11 +122,15 @@ export function AILoadingState({
   );
 
   const onJobSucceededRef = useRef(onJobSucceeded);
+  const onJobTerminalRef = useRef(onJobTerminal);
+  const onJobPollErrorRef = useRef(onJobPollError);
   const pollJobStatusRef = useRef(pollJobStatus);
   const jobRef = useRef(job);
 
   useEffect(() => {
     onJobSucceededRef.current = onJobSucceeded;
+    onJobTerminalRef.current = onJobTerminal;
+    onJobPollErrorRef.current = onJobPollError;
     pollJobStatusRef.current = pollJobStatus;
     jobRef.current = job;
   });
@@ -137,14 +154,14 @@ export function AILoadingState({
 
   const isServerTerminal =
     effectiveRawStatus === 'succeeded' || effectiveRawStatus === 'failed';
-  const activePollFailure =
+  const resolvedPollFailure =
     !isServerTerminal &&
     pollFailure &&
     pollFailure.jobId === job.job_id &&
     pollFailure.accessToken === accessToken
-      ? (resolveApiError(pollFailure.error, { locale, messages })?.message ??
-        null)
+      ? resolveApiError(pollFailure.error, { locale, messages })
       : null;
+  const activePollFailure = resolvedPollFailure?.message ?? null;
 
   const uiState: AILoadingUIState = activePollFailure
     ? 'failed_retryable'
@@ -203,12 +220,14 @@ export function AILoadingState({
         });
 
         if (nextStatus.status === 'succeeded') {
+          onJobTerminalRef.current?.(nextStatus);
           if (nextStatus.result_ref) {
             onJobSucceededRef.current?.(nextStatus.result_ref, nextStatus);
           }
           return;
         }
         if (nextStatus.status === 'failed') {
+          onJobTerminalRef.current?.(nextStatus);
           return;
         }
         timerId = setTimeout(() => {
@@ -227,6 +246,7 @@ export function AILoadingState({
           accessToken,
           error: rawApiError(error),
         });
+        onJobPollErrorRef.current?.(error);
       }
     };
 
@@ -272,11 +292,17 @@ export function AILoadingState({
     /your information has been saved/i.test(statusText) ||
     statusText.includes(savedReassuranceText);
 
-  const isPollRecovery = Boolean(activePollFailure);
+  const requiresSignInRecovery = Boolean(
+    resolvedPollFailure && resolvedPollFailure.requiresSignIn,
+  );
+  const isPollRecovery = Boolean(
+    resolvedPollFailure && resolvedPollFailure.retryable,
+  );
   const canRetry =
     uiState === 'failed_retryable' &&
     (isPollRecovery ||
-      (Boolean(onRetryJob) &&
+      (!activePollFailure &&
+        Boolean(onRetryJob) &&
         (effectiveRetryable || Boolean(effectiveError?.retryable))));
 
   const handleRetry = () => {
@@ -346,11 +372,24 @@ export function AILoadingState({
           </div>
         </div>
 
-        {uiState === 'failed_retryable' && canRetry && (
+        {uiState === 'failed_retryable' && requiresSignInRecovery ? (
+          onSignInRecovery ? (
+            <Button size="sm" variant="secondary" onClick={onSignInRecovery}>
+              {t('ai.loading.signIn')}
+            </Button>
+          ) : (
+            <Link
+              href={signInHref}
+              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md border border-border-default bg-action-secondary-background px-3 text-label-sm font-medium leading-none text-action-secondary-foreground transition-colors duration-(--duration-fast) ease-standard hover:bg-action-secondary-background-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            >
+              {t('ai.loading.signIn')}
+            </Link>
+          )
+        ) : uiState === 'failed_retryable' && canRetry ? (
           <Button size="sm" variant="secondary" onClick={handleRetry}>
             {t('ai.loading.retry')}
           </Button>
-        )}
+        ) : null}
       </div>
 
       {variant === 'full_section_skeleton' && isActive && (

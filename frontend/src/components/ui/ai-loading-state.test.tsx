@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import type { JobAcceptedDTO, JobStatusDTO } from '@/lib/api/client';
+import {
+  ApiError,
+  type JobAcceptedDTO,
+  type JobStatusDTO,
+} from '@/lib/api/client';
 import { AILoadingState } from './ai-loading-state';
 
 const JOB_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -541,5 +545,110 @@ describe('AILoadingState (Component 28)', () => {
       { type: 'roadmap', id: ROADMAP_ID },
       expect.objectContaining({ job_id: JOB_B_ID, status: 'succeeded' }),
     );
+  });
+
+  it('offers Sign in recovery on 401 AUTH_REQUIRED poll failure without invoking onRetryJob and resumes polling the existing job when accessToken refreshes', async () => {
+    vi.useFakeTimers();
+    const onRetryJob = vi.fn();
+    const onJobSucceeded = vi.fn();
+    let callCount = 0;
+    const pollJobStatus = vi.fn(async (): Promise<JobStatusDTO> => {
+      callCount += 1;
+      if (callCount === 1) {
+        throw new ApiError(401, 'Session expired', 'AUTH_REQUIRED');
+      }
+      return {
+        job_id: JOB_ID,
+        kind: 'roadmap_generate',
+        status: 'succeeded',
+        result_ref: { type: 'roadmap', id: ROADMAP_ID },
+        error: null,
+        retryable: false,
+        created_at: '2026-11-19T09:00:00.000Z',
+        finished_at: '2026-11-19T09:00:04.000Z',
+      };
+    });
+
+    const signInHref = `/login?next=${encodeURIComponent('/onboarding/clarify?goalId=g1&jobId=' + JOB_ID)}`;
+    const { rerender } = render(
+      <AILoadingState
+        job={INITIAL_JOB}
+        title="Preparing your career roadmap"
+        accessToken="expired-token"
+        pollJobStatus={pollJobStatus}
+        onRetryJob={onRetryJob}
+        onJobSucceeded={onJobSucceeded}
+        signInHref={signInHref}
+      />,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+
+    const container = screen.getByRole('status');
+    expect(container).toHaveAttribute('data-state', 'failed_retryable');
+    expect(
+      screen.getByText(/session has expired/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Your information has been saved\./i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /^Retry$/i }),
+    ).not.toBeInTheDocument();
+    const signInLink = screen.getByRole('link', { name: 'Sign in' });
+    expect(signInLink).toHaveAttribute('href', signInHref);
+    expect(signInLink.className).toContain('min-h-11');
+    expect(onRetryJob).not.toHaveBeenCalled();
+
+    // Refreshed accessToken clears the 401 failure and resumes polling the same job without resubmitting generation
+    rerender(
+      <AILoadingState
+        job={INITIAL_JOB}
+        title="Preparing your career roadmap"
+        accessToken="fresh-token"
+        pollJobStatus={pollJobStatus}
+        onRetryJob={onRetryJob}
+        onJobSucceeded={onJobSucceeded}
+        signInHref={signInHref}
+      />,
+    );
+    expect(container).toHaveAttribute('data-state', 'queued');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(pollJobStatus).toHaveBeenCalledTimes(2);
+    expect(container).toHaveAttribute('data-state', 'succeeded');
+    expect(onJobSucceeded).toHaveBeenCalledTimes(1);
+    expect(onRetryJob).not.toHaveBeenCalled();
+  });
+
+  it('invokes custom onSignInRecovery handler on 401 AUTH_REQUIRED without triggering onRetryJob', async () => {
+    vi.useFakeTimers();
+    const onRetryJob = vi.fn();
+    const onSignInRecovery = vi.fn();
+    const pollJobStatus = vi.fn(async () => {
+      throw new ApiError(401, 'Session expired', 'AUTH_REQUIRED');
+    });
+
+    render(
+      <AILoadingState
+        job={INITIAL_JOB}
+        title="Preparing your career roadmap"
+        pollJobStatus={pollJobStatus}
+        onRetryJob={onRetryJob}
+        onSignInRecovery={onSignInRecovery}
+      />,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(onSignInRecovery).toHaveBeenCalledTimes(1);
+    expect(onRetryJob).not.toHaveBeenCalled();
   });
 });

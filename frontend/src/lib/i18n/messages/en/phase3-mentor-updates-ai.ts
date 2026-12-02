@@ -210,6 +210,7 @@ export const enMentorUpdatesAi = {
       chipFailed: 'Needs retry',
       dataSavedReassurance: 'Your information has been saved.',
       retry: 'Retry',
+      signIn: 'Sign in',
     },
     recommendation: {
       defaultSourceLabel: 'AI Recommendation',

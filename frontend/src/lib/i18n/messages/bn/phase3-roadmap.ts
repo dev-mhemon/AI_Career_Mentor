@@ -149,6 +149,19 @@ export const bnRoadmap = {
       emptyArchivedTitle: 'কোনো আর্কাইভ করা রোডম্যাপ পাওয়া যায়নি',
       emptyAllDescription:
         'আপনার প্রথম ব্যক্তিগতকৃত রোডম্যাপ খসড়া তৈরি করতে প্রোফাইল সম্পূর্ণ করুন এবং একটি ক্যারিয়ার লক্ষ্য নিশ্চিত করুন।',
+      emptyConfirmedTitle: 'আপনার রোডম্যাপ তৈরির জন্য প্রস্তুত',
+      emptyConfirmedSingleDescription:
+        'আপনার ক্যারিয়ার লক্ষ্য নিশ্চিত হয়েছে। এখনই আপনার ব্যক্তিগতকৃত খসড়া রোডম্যাপ তৈরি করুন।',
+      emptyConfirmedMultiDescription:
+        'ব্যক্তিগতকৃত খসড়া রোডম্যাপ তৈরি করতে নিচের নিশ্চিতকৃত ক্যারিয়ার লক্ষ্যগুলোর মধ্য থেকে একটি নির্বাচন করুন।',
+      selectGoalGroupAria:
+        'রোডম্যাপ তৈরির জন্য প্রস্তুত নিশ্চিতকৃত ক্যারিয়ার লক্ষ্যসমূহ',
+      selectGoalPrompt:
+        'রোডম্যাপ তৈরি শুরু করার আগে উপরে একটি নিশ্চিতকৃত ক্যারিয়ার লক্ষ্য নির্বাচন করুন।',
+      loadingGoalsSr: 'আপনার নিশ্চিতকৃত ক্যারিয়ার লক্ষ্যগুলো যাচাই করা হচ্ছে...',
+      goalsLoadErrorTitle: 'নিশ্চিতকৃত ক্যারিয়ার লক্ষ্য লোড করা যায়নি',
+      goalLevelBadge: 'লক্ষ্য স্তর: {level}',
+      startOnboardingCta: 'ক্যারিয়ার লক্ষ্য নির্ধারণ করুন',
       emptyFilteredDescription:
         'অন্য ধাপের রোডম্যাপ দেখতে অবস্থার ট্যাব পরিবর্তন করুন।',
       viewArchive: 'আর্কাইভ দেখুন',
@@ -181,6 +194,7 @@ export const bnRoadmap = {
     },
     generate: {
       buttonLabel: 'রোডম্যাপ খসড়া তৈরি করুন',
+      primaryOnboardingCta: 'এখনই আমার রোডম্যাপ তৈরি করুন',
       startingLoading: 'তৈরি শুরু হচ্ছে...',
       loadingTitle: 'আপনার রোডম্যাপ খসড়া তৈরি হচ্ছে',
       pausedTitle: 'রোডম্যাপ তৈরি সাময়িকভাবে স্থগিত',
@@ -188,6 +202,26 @@ export const bnRoadmap = {
         'নতুন রোডম্যাপ তৈরি বর্তমানে বন্ধ আছে। আপনার বিদ্যমান রোডম্যাপ, সংস্করণ এবং শেখার অগ্রগতি সচল রয়েছে।',
       missingIdError:
         'আপনার রোডম্যাপ তৈরি হয়েছে, তবে এর শনাক্তকারী পাওয়া যায়নি। দেখতে রোডম্যাপ তালিকায় যান।',
+      invalidResultError:
+        'তৈরিকৃত রোডম্যাপের ফলাফল যাচাই করা যায়নি। অবস্থা দেখতে রোডম্যাপ তালিকায় যান অথবা আবার চেষ্টা করুন।',
+      jobUnavailableError:
+        'এই রোডম্যাপ তৈরির কাজটি আর পাওয়া যাচ্ছে না অথবা যাচাই করা যাচ্ছে না। আপনার নিশ্চিতকৃত ক্যারিয়ার লক্ষ্য সংরক্ষিত রয়েছে।',
+      completeProfileLink: 'প্রোফাইল সম্পূর্ণ করুন',
+      missingProfileFieldsPrefix: 'অসম্পূর্ণ প্রোফাইল তথ্য: {fields}।',
+      manageRoadmapsLink: 'রোডম্যাপ পরিচালনা করুন',
+      manageGoalsLink: 'লক্ষ্য পরিচালনা করুন',
+      reviewGoalLink: 'লক্ষ্য পর্যালোচনা ও নিশ্চিত করুন',
+      openExistingRoadmapLink: 'বিদ্যমান রোডম্যাপ খুলুন',
+      startFreshAttempt: 'নতুন করে শুরু করুন',
+      missingFieldLabels: {
+        current_role: 'বর্তমান পেশা',
+        experience_level: 'অভিজ্ঞতার স্তর',
+        existing_skills: 'দক্ষতাসমূহ',
+        learning_preference: 'শেখার ধরন',
+        preferred_daily_hours: 'দৈনিক পড়াশোনার সময়',
+        timezone: 'টাইমজোন',
+        active_career_goal: 'নিশ্চিতকৃত ক্যারিয়ার লক্ষ্য',
+      },
     },
     draft: {
       loadingSr: 'রোডম্যাপ খসড়া লোড হচ্ছে...',

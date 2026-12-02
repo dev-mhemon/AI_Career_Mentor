@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getAuthenticatedHomeDestination } from "@/lib/auth/user";
+import { sanitizeLoginNextPath } from "@/lib/auth/next-path";
 import {
   LOGIN_HINT_COOKIE,
   OAUTH_HINT_COOKIE,
@@ -37,6 +38,10 @@ export default async function LoginPage({
   const channelParam: LoginChannel | undefined =
     rawChannel === "email" || rawChannel === "phone" ? rawChannel : undefined;
   const isVerified = awaitedSearchParams?.verified === "true";
+  const rawNext = awaitedSearchParams?.next;
+  const safeNextPath = sanitizeLoginNextPath(
+    Array.isArray(rawNext) ? rawNext[0] : rawNext,
+  );
 
   let hasAccountDeletedCookie = false;
   let initialRememberedLogin: RememberedLoginHint | null | undefined = undefined;
@@ -85,7 +90,11 @@ export default async function LoginPage({
   if (!hasErrorParam && !isDeleted) {
     const homeDestination = await getAuthenticatedHomeDestination();
     if (homeDestination) {
-      redirect(homeDestination);
+      redirect(
+        homeDestination === "/dashboard" && safeNextPath
+          ? safeNextPath
+          : homeDestination,
+      );
     }
   }
   const { t } = await getServerTranslations();
@@ -125,6 +134,7 @@ export default async function LoginPage({
         initialResetLogin={initialResetLogin}
         initialChannel={initialChannel}
         clearSavedLogin={isDeleted}
+        nextPath={safeNextPath ?? undefined}
       />
     </div>
   );

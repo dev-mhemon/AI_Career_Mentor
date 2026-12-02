@@ -214,6 +214,7 @@ export const bnMentorUpdatesAi = {
       chipFailed: 'পুনরায় চেষ্টা প্রয়োজন',
       dataSavedReassurance: 'আপনার তথ্য সংরক্ষিত আছে।',
       retry: 'আবার চেষ্টা করুন',
+      signIn: 'সাইন ইন',
     },
     recommendation: {
       defaultSourceLabel: 'এআই সুপারিশ',
