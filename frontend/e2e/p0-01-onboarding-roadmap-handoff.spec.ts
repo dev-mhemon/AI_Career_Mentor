@@ -417,15 +417,6 @@ test.describe('P0-01 Seamless Onboarding -> Roadmap Generation Handoff', () => {
     const beforeReload = await getHarnessState();
     expect(beforeReload.calls.epR01).toHaveLength(1);
 
-    // Start awaiting a post-reload browser poll request (Server Action POST on /onboarding/clarify) BEFORE reloading
-    const postReloadPollRequest = page.waitForRequest(
-      (req) =>
-        req.method() === 'POST' &&
-        req.url().includes('/onboarding/clarify') &&
-        req.url().includes(`jobId=${jobId}`),
-      { timeout: 15_000 },
-    );
-
     // Reload browser while job is preparing!
     await page.reload();
     await expect(
@@ -435,20 +426,39 @@ test.describe('P0-01 Seamless Onboarding -> Roadmap Generation Handoff', () => {
       'Mid',
     );
 
-    const afterSsrReload = await getHarnessState();
-    const epJ01CountAfterSsr = afterSsrReload.calls.epJ01.filter(
+    // Record the post-reload baseline EP-J01 count before awaiting the next browser poll
+    const afterReload = await getHarnessState();
+    const epJ01Baseline = afterReload.calls.epJ01.filter(
       (c) => c.jobId === jobId,
     ).length;
 
-    // Require browser-initiated post-reload polling to fire and complete before releasing the job
-    const pollReq = await postReloadPollRequest;
+    // Wait strictly for the NEXT browser-initiated Server Action poll for this exact jobId
+    const nextPollRequest = page.waitForRequest(
+      (req) => {
+        if (req.method() !== 'POST' || !req.headers()['next-action']) {
+          return false;
+        }
+        try {
+          const parsed = new URL(req.url());
+          return (
+            parsed.pathname === '/onboarding/clarify' &&
+            parsed.searchParams.get('jobId') === jobId
+          );
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 15_000 },
+    );
+
+    const pollReq = await nextPollRequest;
     await pollReq.response();
 
     const afterBrowserPoll = await getHarnessState();
-    expect(afterBrowserPoll.calls.epR01).toHaveLength(1);
     expect(
       afterBrowserPoll.calls.epJ01.filter((c) => c.jobId === jobId).length,
-    ).toBeGreaterThan(epJ01CountAfterSsr);
+    ).toBeGreaterThan(epJ01Baseline);
+    expect(afterBrowserPoll.calls.epR01).toHaveLength(1);
 
     // Release job -> transitions cleanly to draft roadmap
     await releaseJob(jobId);
