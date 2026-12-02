@@ -188,4 +188,17 @@ describe("OAuthButtons", () => {
       expect(signInWithOAuth).toHaveBeenCalledWith("facebook");
     });
   });
+
+  it("forwards nextPath to signInWithOAuth when present for post-login recovery", async () => {
+    vi.mocked(signInWithOAuth).mockResolvedValueOnce({});
+    const nextPath = "/onboarding/clarify?goalId=goal-1&jobId=job-1";
+    render(<OAuthButtons nextPath={nextPath} />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /continue with google/i }),
+    );
+    await waitFor(() => {
+      expect(signInWithOAuth).toHaveBeenCalledWith("google", nextPath);
+    });
+  });
 });

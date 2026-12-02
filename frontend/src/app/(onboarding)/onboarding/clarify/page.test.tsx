@@ -145,11 +145,14 @@ describe('OnboardingClarifyPage RSC (/onboarding/clarify — R17 reload & recove
       status: 'unauthenticated',
       data: null,
     });
+    const expectedClarifyLoginRedirect = `/login?next=${encodeURIComponent(
+      `/onboarding/clarify?goalId=${GOAL_ID}`,
+    )}`;
     await expect(
       OnboardingClarifyPage({
         searchParams: Promise.resolve({ goalId: GOAL_ID }),
       }),
-    ).rejects.toThrow('NEXT_REDIRECT:/login');
+    ).rejects.toThrow(`NEXT_REDIRECT:${expectedClarifyLoginRedirect}`);
 
     mockGetAppSessionStateResult.mockResolvedValueOnce({
       status: 'authenticated',
@@ -216,10 +219,32 @@ describe('OnboardingClarifyPage RSC (/onboarding/clarify — R17 reload & recove
         showGenerateHandoff: true,
         syncUrlWithJob: true,
         initialJob: ACTIVE_JOB,
+        initialJobId: JOB_ID,
         initialJobError: null,
         roadmapFeatureEnabled: true,
       }),
     );
+  });
+
+  it('preserves goalId and jobId in /login?next=... when EP-J01 returns 401 requiresSignIn on reload', async () => {
+    mockDispatchM05Operation.mockImplementation(
+      async (_token: string, op: string) => {
+        if (op === 'getCareerGoal') return CONFIRMED_GOAL;
+        if (op === 'getJobStatus') {
+          throw new ApiError(401, 'Session expired', 'AUTH_REQUIRED');
+        }
+        throw new Error(`Unexpected op: ${op}`);
+      },
+    );
+
+    const expectedNext = encodeURIComponent(
+      `/onboarding/clarify?goalId=${GOAL_ID}&jobId=${JOB_ID}`,
+    );
+    await expect(
+      OnboardingClarifyPage({
+        searchParams: Promise.resolve({ goalId: GOAL_ID, jobId: JOB_ID }),
+      }),
+    ).rejects.toThrow(`NEXT_REDIRECT:/login?next=${expectedNext}`);
   });
 
   it('passes documented unavailable error when jobId returns 404 JOB_NOT_FOUND while preserving the confirmed goal', async () => {

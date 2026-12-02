@@ -380,7 +380,7 @@ export function AILoadingState({
           ) : (
             <Link
               href={signInHref}
-              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-border-default bg-action-secondary-background px-3 text-label-sm font-medium leading-none text-action-secondary-foreground transition-colors duration-(--duration-fast) ease-standard hover:bg-action-secondary-background-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md border border-border-default bg-action-secondary-background px-3 text-label-sm font-medium leading-none text-action-secondary-foreground transition-colors duration-(--duration-fast) ease-standard hover:bg-action-secondary-background-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
               {t('ai.loading.signIn')}
             </Link>

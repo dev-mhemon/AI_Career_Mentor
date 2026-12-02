@@ -400,6 +400,7 @@ export function RoadmapsHubView({
   const [filter, setFilter] = useState<HubFilter>('all');
   const [reloadTick, setReloadTick] = useState(0);
   const [goalsReloadTick, setGoalsReloadTick] = useState(0);
+  const [goalsRefreshTick, setGoalsRefreshTick] = useState(0);
   const [fetchState, setFetchState] = useState<HubFetchState | null>(null);
   const [goalsFetchState, setGoalsFetchState] =
     useState<ConfirmedGoalsFetchState | null>(null);
@@ -412,6 +413,13 @@ export function RoadmapsHubView({
   const [inFlightEmptyGoals, setInFlightEmptyGoals] = useState<
     Record<string, boolean>
   >({});
+  const [ineligibleEmptyGoals, setIneligibleEmptyGoals] = useState<
+    Record<string, boolean>
+  >({});
+  const [emptyConflictNotice, setEmptyConflictNotice] = useState<{
+    goalId: string;
+    error: ApiErrorSource;
+  } | null>(null);
   const [savedCounts, setSavedCounts] = useState<SavedCountsState>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [actionErrorSource, setActionErrorSource] =
@@ -556,6 +564,8 @@ export function RoadmapsHubView({
     if (nextId === 'all' || filter === 'all') {
       goalsRequestGenRef.current += 1;
       setGoalsFetchState(null);
+      setEmptyConflictNotice(null);
+      setIneligibleEmptyGoals({});
       if (nextId === 'all') {
         setGoalsReloadTick((prev) => prev + 1);
       }
@@ -606,7 +616,10 @@ export function RoadmapsHubView({
     filter === 'all' && activeState?.status === 'loaded' && items.length === 0;
   const goalsKey = `${accessToken}:${reloadTick}:${goalsReloadTick}`;
   const seededGoals =
-    initialConfirmedGoals && reloadTick === 0 && goalsReloadTick === 0
+    initialConfirmedGoals &&
+    reloadTick === 0 &&
+    goalsReloadTick === 0 &&
+    goalsRefreshTick === 0
       ? initialConfirmedGoals
       : null;
 
@@ -670,11 +683,15 @@ export function RoadmapsHubView({
       ) {
         return;
       }
-      setGoalsFetchState({
-        key: goalsKey,
-        status: 'error',
-        error: rawApiError(err),
-      });
+      setGoalsFetchState((prev) =>
+        prev && prev.key === goalsKey && prev.status === 'loaded'
+          ? prev
+          : {
+              key: goalsKey,
+              status: 'error',
+              error: rawApiError(err),
+            },
+      );
     });
 
     return () => {
@@ -682,7 +699,13 @@ export function RoadmapsHubView({
       goalsRequestGenRef.current += 1;
       controller.abort();
     };
-  }, [accessToken, goalsKey, seededGoals, shouldLoadConfirmedGoals]);
+  }, [
+    accessToken,
+    goalsKey,
+    goalsRefreshTick,
+    seededGoals,
+    shouldLoadConfirmedGoals,
+  ]);
 
   const activeGoalsState =
     goalsFetchState && goalsFetchState.key === goalsKey
@@ -743,6 +766,9 @@ export function RoadmapsHubView({
     idempotencyKey: string,
   ): Promise<JobAcceptedDTO> => {
     const goalId = body.career_goal_id;
+    setEmptyConflictNotice((prev) =>
+      prev && prev.goalId === goalId ? null : prev,
+    );
     setInFlightEmptyGoals((prev) => ({ ...prev, [goalId]: true }));
     try {
       const job = await generateRoadmap(accessToken, body, idempotencyKey);
@@ -991,6 +1017,11 @@ export function RoadmapsHubView({
     }
   };
 
+  const resolvedEmptyConflict =
+    emptyConflictNotice && activeEmptyGoalId !== emptyConflictNotice.goalId
+      ? resolveApiError(emptyConflictNotice.error, { locale, messages })
+      : null;
+
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <header className="flex flex-col gap-3 border-b border-border-default pb-5 sm:flex-row sm:items-end sm:justify-between">
@@ -1210,6 +1241,24 @@ export function RoadmapsHubView({
               data-testid="hub-confirmed-goals-empty-state"
               className="flex flex-col gap-5 rounded-xl border border-teal-200/80 bg-surface-raised p-6 shadow-xs dark:border-teal-800/70"
             >
+              {resolvedEmptyConflict && (
+                <Alert
+                  variant={
+                    resolvedEmptyConflict.tone === 'info'
+                      ? 'info'
+                      : resolvedEmptyConflict.tone === 'warning'
+                        ? 'warning'
+                        : 'error_retryable'
+                  }
+                  role="alert"
+                  action={{
+                    label: t('roadmap.generate.reviewGoalLink'),
+                    href: '/career-profile',
+                  }}
+                >
+                  {resolvedEmptyConflict.message}
+                </Alert>
+              )}
               <div className="flex items-start gap-3">
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-teal-200/80 bg-teal-50/70 text-text-brand dark:border-teal-800 dark:bg-teal-950/50">
                   <CompassIcon className="h-5 w-5" aria-hidden="true" />
@@ -1312,7 +1361,8 @@ export function RoadmapsHubView({
                 featureEnabled={featureEnabled}
                 disabled={
                   !selectedEmptyGoal ||
-                  Boolean(inFlightEmptyGoals[selectedEmptyGoal.id])
+                  Boolean(inFlightEmptyGoals[selectedEmptyGoal.id]) ||
+                  Boolean(ineligibleEmptyGoals[selectedEmptyGoal.id])
                 }
                 initialJob={
                   activeEmptyGoalId
@@ -1341,9 +1391,20 @@ export function RoadmapsHubView({
                     updateEmptyGoalJob(activeEmptyGoalId, nextJob);
                   }
                 }}
-                onRefreshGoal={() => {
-                  setGoalsFetchState(null);
-                  setGoalsReloadTick((prev) => prev + 1);
+                onRefreshGoal={(err) => {
+                  if (activeEmptyGoalId) {
+                    setIneligibleEmptyGoals((prev) => ({
+                      ...prev,
+                      [activeEmptyGoalId]: true,
+                    }));
+                    if (err !== undefined) {
+                      setEmptyConflictNotice({
+                        goalId: activeEmptyGoalId,
+                        error: rawApiError(err),
+                      });
+                    }
+                  }
+                  setGoalsRefreshTick((prev) => prev + 1);
                 }}
                 onReconcileExistingRoadmap={() => {
                   setGoalsFetchState(null);
@@ -1354,6 +1415,25 @@ export function RoadmapsHubView({
             </div>
           ) : (
             <div className="flex flex-col items-start gap-3 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs">
+              {resolvedEmptyConflict && (
+                <Alert
+                  variant={
+                    resolvedEmptyConflict.tone === 'info'
+                      ? 'info'
+                      : resolvedEmptyConflict.tone === 'warning'
+                        ? 'warning'
+                        : 'error_retryable'
+                  }
+                  role="alert"
+                  action={{
+                    label: t('roadmap.generate.reviewGoalLink'),
+                    href: '/career-profile',
+                  }}
+                  className="w-full"
+                >
+                  {resolvedEmptyConflict.message}
+                </Alert>
+              )}
               <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-default bg-surface-subtle text-text-brand">
                 <CompassIcon className="h-5 w-5" aria-hidden="true" />
               </span>

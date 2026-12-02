@@ -43,8 +43,10 @@ const FACEBOOK_ICON = (
  */
 export const OAuthButtons = memo(function OAuthButtons({
   oauthHint,
+  nextPath,
 }: {
   oauthHint?: OAuthLoginHint | null;
+  nextPath?: string;
 }) {
   const { t } = useI18n();
   const [error, setError] = useState<{
@@ -90,7 +92,9 @@ export const OAuthButtons = memo(function OAuthButtons({
     markTelemetrySignInPending();
     rotateTelemetrySessionId();
     try {
-      const res = await signInWithOAuth(provider);
+      const res = nextPath
+        ? await signInWithOAuth(provider, nextPath)
+        : await signInWithOAuth(provider);
       if (res?.error) {
         setError({ ...res, error: res.error });
         setPending(null);
@@ -103,7 +107,7 @@ export const OAuthButtons = memo(function OAuthButtons({
       setError({ error: t("auth.oauth.initiateFailedError") });
       setPending(null);
     }
-  }, [t]);
+  }, [nextPath, t]);
 
   const handleAvatarError = useCallback(() => {
     setFailedAvatarUrl(oauthHint?.avatarUrl ?? null);

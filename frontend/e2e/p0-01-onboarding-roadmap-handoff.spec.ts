@@ -417,6 +417,15 @@ test.describe('P0-01 Seamless Onboarding -> Roadmap Generation Handoff', () => {
     const beforeReload = await getHarnessState();
     expect(beforeReload.calls.epR01).toHaveLength(1);
 
+    // Start awaiting a post-reload browser poll request (Server Action POST on /onboarding/clarify) BEFORE reloading
+    const postReloadPollRequest = page.waitForRequest(
+      (req) =>
+        req.method() === 'POST' &&
+        req.url().includes('/onboarding/clarify') &&
+        req.url().includes(`jobId=${jobId}`),
+      { timeout: 15_000 },
+    );
+
     // Reload browser while job is preparing!
     await page.reload();
     await expect(
@@ -426,11 +435,20 @@ test.describe('P0-01 Seamless Onboarding -> Roadmap Generation Handoff', () => {
       'Mid',
     );
 
-    // Wait briefly for resumed polling to tick -> still strictly 1 EP-R01 call!
-    await page.waitForTimeout(1_500);
-    const afterReload = await getHarnessState();
-    expect(afterReload.calls.epR01).toHaveLength(1);
-    expect(afterReload.calls.epJ01.some((c) => c.jobId === jobId)).toBe(true);
+    const afterSsrReload = await getHarnessState();
+    const epJ01CountAfterSsr = afterSsrReload.calls.epJ01.filter(
+      (c) => c.jobId === jobId,
+    ).length;
+
+    // Require browser-initiated post-reload polling to fire and complete before releasing the job
+    const pollReq = await postReloadPollRequest;
+    await pollReq.response();
+
+    const afterBrowserPoll = await getHarnessState();
+    expect(afterBrowserPoll.calls.epR01).toHaveLength(1);
+    expect(
+      afterBrowserPoll.calls.epJ01.filter((c) => c.jobId === jobId).length,
+    ).toBeGreaterThan(epJ01CountAfterSsr);
 
     // Release job -> transitions cleanly to draft roadmap
     await releaseJob(jobId);

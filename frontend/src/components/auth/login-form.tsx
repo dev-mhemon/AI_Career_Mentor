@@ -1339,7 +1339,7 @@ export function LoginForm({
         <div className="flex-1 border-t border-border-default" />
       </div>
 
-      <OAuthButtons oauthHint={effectiveOAuthHint} />
+      <OAuthButtons oauthHint={effectiveOAuthHint} nextPath={nextPath} />
 
       <p className="text-center text-body-sm text-text-secondary">
         {t("auth.login.noAccountPrompt")}{" "}

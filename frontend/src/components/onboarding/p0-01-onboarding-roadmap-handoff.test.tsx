@@ -735,6 +735,12 @@ describe('P0-01 Unit & Integration: Target Level Confirmation, Handoff, R17 Reco
         await Promise.resolve();
       });
 
+      expect(pollMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('status')).toHaveAttribute(
+        'data-state',
+        'failed_retryable',
+      );
+      expect(screen.getByText(/couldn't generate/i)).toBeInTheDocument();
       expect(
         screen.queryByRole('button', { name: /^retry$/i }),
       ).not.toBeInTheDocument();
@@ -744,6 +750,277 @@ describe('P0-01 Unit & Integration: Target Level Confirmation, Handoff, R17 Reco
       expect(polledCta).toBeDisabled();
       fireEvent.click(polledCta);
       expect(vi.mocked(generateRoadmap)).toHaveBeenCalledTimes(1);
+    });
+
+    it('reuses the pending Idempotency-Key across both panel Retry and alert Try Again when a replacement POST fails ambiguously', async () => {
+      vi.useFakeTimers();
+      vi.mocked(generateRoadmap)
+        .mockResolvedValueOnce({
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'queued',
+          poll_url: `/api/v1/jobs/${JOB_1}`,
+          retry_after_seconds: 1,
+        })
+        .mockRejectedValueOnce(new NetworkError())
+        .mockResolvedValueOnce({
+          job_id: JOB_2,
+          kind: 'roadmap_generate',
+          status: 'queued',
+          poll_url: `/api/v1/jobs/${JOB_2}`,
+          retry_after_seconds: 1,
+        });
+
+      const pollMock = vi.fn().mockResolvedValueOnce({
+        job_id: JOB_1,
+        kind: 'roadmap_generate',
+        status: 'failed',
+        result_ref: null,
+        error: {
+          code: 'AI_TIMEOUT',
+          message: 'Timed out',
+          retryable: true,
+        },
+        retryable: true,
+        created_at: '2026-11-20T00:00:00.000Z',
+        finished_at: '2026-11-20T00:00:01.000Z',
+      } satisfies JobStatusDTO);
+
+      render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+          pollJobStatus={pollMock}
+        />,
+      );
+
+      // Initial job accepted with key K1 -> fails retryably
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Generate Roadmap Draft' }),
+        );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await Promise.resolve();
+      });
+
+      // 1st replacement attempt via panel Retry -> uses fresh key K2 !== K1, then hits ambiguous NetworkError
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('alert')).toHaveTextContent(/network/i);
+
+      const firstKey = vi.mocked(generateRoadmap).mock.calls[0][2];
+      const replacementKey1 = vi.mocked(generateRoadmap).mock.calls[1][2];
+      expect(replacementKey1).not.toBe(firstKey);
+
+      // Clicking panel Retry again MUST reuse the pending replacement key K2 (not invent K3)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await Promise.resolve();
+      });
+      const replacementKey2 = vi.mocked(generateRoadmap).mock.calls[2][2];
+      expect(replacementKey2).toBe(replacementKey1);
+      expect(vi.mocked(generateRoadmap)).toHaveBeenCalledTimes(3);
+    });
+
+    it('preserves initialJobId and offers EP-J01 status retry on retryable reload read errors without allowing duplicate EP-R01 POSTs', async () => {
+      vi.useFakeTimers();
+      const pollMock = vi
+        .fn()
+        .mockResolvedValueOnce({
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'preparing',
+          result_ref: null,
+          error: null,
+          retryable: false,
+          created_at: '2026-11-20T00:00:00.000Z',
+          finished_at: null,
+        } satisfies JobStatusDTO)
+        .mockResolvedValueOnce({
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'succeeded',
+          result_ref: { type: 'roadmap', id: ROADMAP_1 },
+          error: null,
+          retryable: false,
+          created_at: '2026-11-20T00:00:00.000Z',
+          finished_at: '2026-11-20T00:00:04.000Z',
+        } satisfies JobStatusDTO);
+
+      const first = render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+          initialJob={null}
+          initialJobId={JOB_1}
+          initialJobError={{
+            kind: 'raw',
+            error: new ApiError(503, 'Temporary outage', 'AI_SERVICE_ERROR', undefined, [], true),
+          }}
+          pollJobStatus={pollMock}
+          buttonLabel="Generate My Roadmap Now"
+        />,
+      );
+
+      // Must NOT show JOB_NOT_FOUND unavailable warning or enable duplicate EP-R01 generation
+      expect(screen.getByRole('alert')).not.toHaveTextContent(
+        /could not be found/i,
+      );
+      expect(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeDisabled();
+
+      // Clicking Try Again retries EP-J01 status read (NOT EP-R01), resumes polling, and routes to draft
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+        await Promise.resolve();
+      });
+      expect(vi.mocked(generateRoadmap)).not.toHaveBeenCalled();
+      expect(pollMock).toHaveBeenCalledWith(JOB_1, expect.any(AbortSignal));
+      expect(
+        screen.getByText('Generating your roadmap draft'),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+        await Promise.resolve();
+      });
+      expect(mockReplace).toHaveBeenCalledWith(`/roadmaps/${ROADMAP_1}/draft`);
+      expect(vi.mocked(generateRoadmap)).not.toHaveBeenCalled();
+      first.unmount();
+
+      // Definitive 404 on retried status read unlocks fresh generation with unavailable warning
+      const notFoundPoll = vi
+        .fn()
+        .mockRejectedValueOnce(new ApiError(404, 'Missing', 'JOB_NOT_FOUND'));
+      render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+          initialJob={null}
+          initialJobId={JOB_2}
+          initialJobError={{
+            kind: 'raw',
+            error: new ApiError(503, 'Temporary outage', 'AI_SERVICE_ERROR', undefined, [], true),
+          }}
+          pollJobStatus={notFoundPoll}
+          buttonLabel="Generate My Roadmap Now"
+        />,
+      );
+      expect(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeDisabled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /could not be found|no longer available/i,
+      );
+      expect(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeEnabled();
+    });
+
+    it('notifies onJobStatusChange strictly once per terminal poll (failed and succeeded)', async () => {
+      vi.useFakeTimers();
+      const onStatusFailed = vi.fn();
+      const failedPoll = vi.fn(
+        async (): Promise<JobStatusDTO> => ({
+          job_id: JOB_1,
+          kind: 'roadmap_generate',
+          status: 'failed',
+          result_ref: null,
+          error: {
+            code: 'AI_TIMEOUT',
+            message: 'Timeout',
+            retryable: true,
+          },
+          retryable: true,
+          created_at: '2026-11-20T00:00:00.000Z',
+          finished_at: '2026-11-20T00:00:01.000Z',
+        }),
+      );
+      const rFail = render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+          initialJob={{
+            job_id: JOB_1,
+            kind: 'roadmap_generate',
+            status: 'queued',
+            poll_url: `/api/v1/jobs/${JOB_1}`,
+            retry_after_seconds: 1,
+          }}
+          pollJobStatus={failedPoll}
+          onJobStatusChange={onStatusFailed}
+        />,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await Promise.resolve();
+      });
+      expect(onStatusFailed).toHaveBeenCalledTimes(1);
+      expect(onStatusFailed).toHaveBeenCalledWith(
+        expect.objectContaining({ job_id: JOB_1, status: 'failed' }),
+      );
+      rFail.unmount();
+
+      const onStatusSucceeded = vi.fn();
+      const succeededPoll = vi.fn(
+        async (): Promise<JobStatusDTO> => ({
+          job_id: JOB_2,
+          kind: 'roadmap_generate',
+          status: 'succeeded',
+          result_ref: { type: 'roadmap', id: ROADMAP_1 },
+          error: null,
+          retryable: false,
+          created_at: '2026-11-20T00:00:00.000Z',
+          finished_at: '2026-11-20T00:00:02.000Z',
+        }),
+      );
+      render(
+        <RoadmapGenerateHandoff
+          accessToken="tok-1"
+          careerGoalId={GOAL_1}
+          targetLevel="mid"
+          levelConfirmed={true}
+          initialJob={{
+            job_id: JOB_2,
+            kind: 'roadmap_generate',
+            status: 'queued',
+            poll_url: `/api/v1/jobs/${JOB_2}`,
+            retry_after_seconds: 1,
+          }}
+          pollJobStatus={succeededPoll}
+          onJobStatusChange={onStatusSucceeded}
+        />,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await Promise.resolve();
+      });
+      expect(onStatusSucceeded).toHaveBeenCalledTimes(1);
+      expect(onStatusSucceeded).toHaveBeenCalledWith(
+        expect.objectContaining({ job_id: JOB_2, status: 'succeeded' }),
+      );
+      expect(mockReplace).toHaveBeenCalledWith(`/roadmaps/${ROADMAP_1}/draft`);
     });
 
     it('ignores late 202 acceptance after unmount (never syncs clarify URL or invokes onJobAccepted)', async () => {
@@ -1222,6 +1499,41 @@ describe('P0-01 Unit & Integration: Target Level Confirmation, Handoff, R17 Reco
       ).toHaveAttribute('href', `/roadmaps/${ROADMAP_1}`);
       expect(
         screen.queryByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('routes resumed succeeded initialJob to /roadmaps/[id]/draft even when goal.roadmap_id is already linked to that draft', async () => {
+      const invoke = makeInvoke(() => ({ ok: true, data: makeGoal() }));
+      render(
+        <GoalClarifyForm
+          goal={makeGoal({
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: ROADMAP_1,
+          })}
+          showGenerateHandoff
+          syncUrlWithJob
+          initialJob={{
+            job_id: JOB_1,
+            kind: 'roadmap_generate',
+            status: 'succeeded',
+            result_ref: { type: 'roadmap', id: ROADMAP_1 },
+            error: null,
+            retryable: false,
+            created_at: '2026-11-20T00:00:00.000Z',
+            finished_at: '2026-11-20T00:00:03.000Z',
+          }}
+          invoke={invoke}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(mockReplace).toHaveBeenCalledWith(
+          `/roadmaps/${ROADMAP_1}/draft`,
+        );
+      });
+      expect(
+        screen.queryByRole('link', { name: 'Open Existing Roadmap' }),
       ).not.toBeInTheDocument();
     });
   });

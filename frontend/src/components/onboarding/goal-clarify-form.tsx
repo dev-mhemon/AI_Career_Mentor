@@ -37,6 +37,7 @@ import { toneToAlertVariant } from '@/components/ui/multi-step-form-wrapper';
 import {
   RoadmapGenerateHandoff,
   buildOnboardingClarifyUrl,
+  validateRoadmapJobResult,
 } from '@/components/roadmap/roadmap-generate-handoff';
 import { useI18n } from '@/lib/i18n';
 import {
@@ -187,6 +188,8 @@ export interface GoalClarifyFormProps {
   syncUrlWithJob?: boolean;
   /** Resumed async job hydrated on `/onboarding/clarify?goalId=...&jobId=...` reload (never triggers EP-R01 automatically). */
   initialJob?: JobAcceptedDTO | JobStatusDTO | null;
+  /** Accepted job ID from the URL when the initial server status read failed transiently, enabling `EP-J01` retry without re-submitting `EP-R01`. */
+  initialJobId?: string | null;
   /** Documented error when a resumed `jobId` in the URL is missing, foreign, or cannot be verified. */
   initialJobError?: ApiErrorSource | null;
   /** Optional bearer access token for direct `RoadmapGenerateHandoff` API calls when not using `invoke`. */
@@ -222,6 +225,7 @@ export function GoalClarifyForm({
   showGenerateHandoff = false,
   syncUrlWithJob = false,
   initialJob = null,
+  initialJobId = null,
   initialJobError = null,
   accessToken,
   roadmapFeatureEnabled = true,
@@ -782,6 +786,18 @@ export function GoalClarifyForm({
                 goal: goal.goal_text,
               });
 
+    const resumedSucceededDraft =
+      initialJob &&
+      initialJob.status === 'succeeded' &&
+      'result_ref' in initialJob
+        ? validateRoadmapJobResult(initialJob)
+        : null;
+    const shouldResumeDraftHandoff = Boolean(
+      resumedSucceededDraft?.ok &&
+        (!goal.roadmap_id ||
+          goal.roadmap_id === resumedSucceededDraft.roadmapId),
+    );
+
     const skipToDashboardLink = (
       <Link
         href="/dashboard"
@@ -836,7 +852,7 @@ export function GoalClarifyForm({
           </p>
         </div>
 
-        {goal.roadmap_id ? (
+        {goal.roadmap_id && !shouldResumeDraftHandoff ? (
           <div className="flex flex-col gap-4 rounded-xl border border-border-default bg-surface-subtle/60 p-4 sm:p-5">
             <Alert
               variant="info"
@@ -865,6 +881,7 @@ export function GoalClarifyForm({
             buttonSize="lg"
             buttonLabel={t('roadmap.generate.primaryOnboardingCta')}
             initialJob={initialJob}
+            initialJobId={initialJobId}
             initialJobError={initialJobError}
             syncClarifyUrl={syncUrlWithJob}
             existingRoadmapId={goal.roadmap_id}

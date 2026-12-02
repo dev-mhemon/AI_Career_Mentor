@@ -1283,15 +1283,21 @@ export async function resolveTrustedOAuthOrigin(): Promise<string> {
  */
 export async function signInWithOAuth(
   provider: 'google' | 'facebook',
+  nextPath?: string,
 ): Promise<{ error?: string }> {
   const { t } = await getServerTranslations();
   try {
     const supabase = await createSupabaseServerClient();
     const siteUrl = await resolveTrustedOAuthOrigin();
+    const safeNextPath = sanitizeLoginNextPath(nextPath);
+    const callbackParams = new URLSearchParams({ provider });
+    if (safeNextPath) {
+      callbackParams.set('next', safeNextPath);
+    }
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider,
       options: {
-        redirectTo: `${siteUrl}/auth/callback?provider=${provider}`,
+        redirectTo: `${siteUrl}/auth/callback?${callbackParams.toString()}`,
       },
     });
 

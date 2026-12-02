@@ -619,10 +619,26 @@ const server = http.createServer(async (req, res) => {
       });
       return;
     }
-    const chosenRole =
-      CANONICAL_ROLES.find(
-        (r) => r.canonical_role_id === body.canonical_role_id,
-      ) ?? found.proposed_role;
+    const offeredRoles = [
+      ...(found.proposed_role ? [found.proposed_role] : []),
+      ...(Array.isArray(found.alternative_roles)
+        ? found.alternative_roles
+        : []),
+    ];
+    const chosenRole = offeredRoles.find(
+      (r) => r.canonical_role_id === body.canonical_role_id,
+    );
+    if (!chosenRole) {
+      sendJson(res, 422, {
+        success: false,
+        error: {
+          code: 'ROLE_MISMATCH',
+          message:
+            'Selected canonical_role_id is not one of the offered roles for this goal',
+        },
+      });
+      return;
+    }
     found.status = 'confirmed';
     found.proposed_role = chosenRole;
     found.target_level = body.target_level;
@@ -681,6 +697,17 @@ const server = http.createServer(async (req, res) => {
         error: {
           code: 'LEVEL_NOT_CONFIRMED',
           message: 'level_confirmed must be true',
+        },
+      });
+      return;
+    }
+    if (!goal.target_level || body.target_level !== goal.target_level) {
+      sendJson(res, 422, {
+        success: false,
+        error: {
+          code: 'VALIDATION_FAILED',
+          message:
+            'target_level must match the confirmed career goal target_level',
         },
       });
       return;

@@ -597,10 +597,9 @@ describe('AILoadingState (Component 28)', () => {
     expect(
       screen.queryByRole('button', { name: /^Retry$/i }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute(
-      'href',
-      signInHref,
-    );
+    const signInLink = screen.getByRole('link', { name: 'Sign in' });
+    expect(signInLink).toHaveAttribute('href', signInHref);
+    expect(signInLink.className).toContain('min-h-11');
     expect(onRetryJob).not.toHaveBeenCalled();
 
     // Refreshed accessToken clears the 401 failure and resumes polling the same job without resubmitting generation

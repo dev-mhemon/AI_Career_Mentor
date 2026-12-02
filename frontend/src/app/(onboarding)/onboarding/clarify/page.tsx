@@ -54,6 +54,7 @@ async function runOperation<K extends M05OperationName>(
   op: K,
   input: M05OperationInput<K>,
   readOnly: boolean,
+  loginRedirectPath = '/login',
 ): Promise<ActionResult<M05OperationOutput<K>>> {
   const { locale, messages } = await getServerTranslations();
   if (!ALLOWED_OPERATIONS.has(op)) {
@@ -70,7 +71,7 @@ async function runOperation<K extends M05OperationName>(
     const {
       data: { session },
     } = await supabase.auth.getSession();
-    if (!session?.access_token) redirect('/login');
+    if (!session?.access_token) redirect(loginRedirectPath);
     const data = readOnly
       ? await dispatchM05Operation(session.access_token, op, input)
       : await withSingleSessionRefresh(supabase, session, (token) =>
@@ -118,9 +119,15 @@ export default async function OnboardingClarifyPage({
     redirect('/onboarding');
   }
 
+  const returnParams = new URLSearchParams();
+  returnParams.set('goalId', goalId);
+  if (jobId) returnParams.set('jobId', jobId);
+  const clarifyReturnUrl = `/onboarding/clarify?${returnParams.toString()}`;
+  const loginRedirectUrl = `/login?next=${encodeURIComponent(clarifyReturnUrl)}`;
+
   const sessionResult = await getAppSessionStateResult();
   if (sessionResult.status === 'unauthenticated') {
-    redirect('/login');
+    redirect(loginRedirectUrl);
   }
 
   if (sessionResult.status === 'transient_error') {
@@ -165,9 +172,9 @@ export default async function OnboardingClarifyPage({
   }
 
   const [goalResult, jobResult] = await Promise.all([
-    runOperation('getCareerGoal', { id: goalId }, true),
+    runOperation('getCareerGoal', { id: goalId }, true, loginRedirectUrl),
     jobId
-      ? runOperation('getJobStatus', { jobId }, true)
+      ? runOperation('getJobStatus', { jobId }, true, loginRedirectUrl)
       : Promise.resolve(null),
   ]);
 
@@ -175,7 +182,7 @@ export default async function OnboardingClarifyPage({
     (!goalResult.ok && goalResult.error.requiresSignIn) ||
     (jobResult !== null && !jobResult.ok && jobResult.error.requiresSignIn)
   ) {
-    redirect('/login');
+    redirect(loginRedirectUrl);
   }
 
   const { locale, messages } = await getServerTranslations();
@@ -212,6 +219,7 @@ export default async function OnboardingClarifyPage({
         showGenerateHandoff
         syncUrlWithJob
         initialJob={initialJob}
+        initialJobId={jobId}
         initialJobError={initialJobError}
         roadmapFeatureEnabled={roadmapFeatureEnabled}
         userId={state.user.id}

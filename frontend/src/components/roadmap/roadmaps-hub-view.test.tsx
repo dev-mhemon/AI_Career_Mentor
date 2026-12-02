@@ -1062,6 +1062,90 @@ describe('RoadmapsHubView', () => {
     expect(await screen.findByText('No roadmaps yet')).toBeInTheDocument();
     expect(screen.queryByText('Backend Development')).not.toBeInTheDocument();
   });
+
+  it('keeps the generation conflict explanation and Review & Confirm Goal action visible while refreshing and after a discontinued goal is removed', async () => {
+    const discontinuedGoal: CareerGoalResponse = {
+      id: 'goal-discontinued-elsewhere',
+      goal_text: 'Backend engineering',
+      status: 'confirmed',
+      clarification_round: 0,
+      clarification_question: null,
+      proposed_role: {
+        canonical_role_id: 'role-backend',
+        name: 'Backend Development',
+      },
+      alternative_roles: [],
+      suggested_level: 'mid',
+      target_level: 'mid',
+      roadmap_id: null,
+      created_at: '2026-11-20T00:00:00.000Z',
+    };
+
+    let resolveRefresh!: (value: {
+      items: CareerGoalResponse[];
+      meta: { limit: number; next_cursor: string | null };
+    }) => void;
+    vi.mocked(listCareerGoals)
+      .mockResolvedValueOnce({
+        items: [discontinuedGoal],
+        meta: { limit: 100, next_cursor: null },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRefresh = resolve;
+          }),
+      );
+    vi.mocked(generateRoadmap).mockRejectedValueOnce(
+      new ApiError(409, 'Goal was discontinued', 'INVALID_STATE_TRANSITION'),
+    );
+
+    render(
+      <RoadmapsHubView
+        accessToken="token-1"
+        initialPage={{ items: [], meta: { limit: 20, next_cursor: null } }}
+      />,
+    );
+
+    expect(await screen.findByText('Backend Development')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // While background EP-C02 refresh is in flight: error explanation stays visible (no skeleton replacing it)
+    // and the discontinued goal CTA is disabled so it cannot be resubmitted.
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /not allowed in the roadmap’s current state|not allowed in the current state/i,
+    );
+    expect(
+      screen.getByRole('link', { name: 'Review & Confirm Goal' }),
+    ).toHaveAttribute('href', '/career-profile');
+    expect(
+      screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+    ).toBeDisabled();
+
+    // Refresh completes and removes the discontinued goal -> empty state appears WITHOUT losing the explanation or action
+    await act(async () => {
+      resolveRefresh({ items: [], meta: { limit: 100, next_cursor: null } });
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText('No roadmaps yet')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /not allowed in the roadmap’s current state|not allowed in the current state/i,
+    );
+    expect(
+      screen.getByRole('link', { name: 'Review & Confirm Goal' }),
+    ).toHaveAttribute('href', '/career-profile');
+    expect(
+      screen.queryByRole('button', { name: 'Generate My Roadmap Now' }),
+    ).not.toBeInTheDocument();
+  });
 });
 
 describe('RoadmapGenerateHandoff', () => {
