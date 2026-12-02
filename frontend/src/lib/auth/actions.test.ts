@@ -235,6 +235,70 @@ describe('Auth Actions', () => {
       expect(redirect).toHaveBeenCalledWith('/settings');
     });
 
+    it('redirects active learner to validated next path after sign-in while rejecting unsafe paths and preserving admin/suspended/next_step priority', async () => {
+      const clarifyNext = '/onboarding/clarify?goalId=goal-1&jobId=job-1';
+
+      // Valid same-origin clarify job path resumes the existing job
+      const validForm = new FormData();
+      validForm.set('email', 'test@example.com');
+      validForm.set('password', 'password123');
+      validForm.set('next', clarifyNext);
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        access_token: 'approved-access',
+        refresh_token: 'approved-refresh',
+        user: { status: 'active', role: 'USER' },
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      await loginAction({}, validForm);
+      expect(redirect).toHaveBeenCalledWith(clarifyNext);
+
+      // Unsafe open-redirect target falls back to /dashboard
+      const unsafeForm = new FormData();
+      unsafeForm.set('email', 'test@example.com');
+      unsafeForm.set('password', 'password123');
+      unsafeForm.set('next', '//evil.example/hijack');
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        access_token: 'approved-access',
+        refresh_token: 'approved-refresh',
+        user: { status: 'active', role: 'USER' },
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      await loginAction({}, unsafeForm);
+      expect(redirect).toHaveBeenCalledWith('/dashboard');
+
+      // Suspended user still redirects to /settings even when safe next is provided
+      const suspendedForm = new FormData();
+      suspendedForm.set('email', 'suspended@example.com');
+      suspendedForm.set('password', 'password123');
+      suspendedForm.set('next', clarifyNext);
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        access_token: 'approved-access',
+        refresh_token: 'approved-refresh',
+        user: { status: 'suspended', role: 'USER' },
+        next_step: 'app_home',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      await loginAction({}, suspendedForm);
+      expect(redirect).toHaveBeenCalledWith('/settings');
+
+      // profile_setup still takes precedence over next
+      const onboardingForm = new FormData();
+      onboardingForm.set('email', 'new@example.com');
+      onboardingForm.set('password', 'password123');
+      onboardingForm.set('next', clarifyNext);
+      (loginUser as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        access_token: 'approved-access',
+        refresh_token: 'approved-refresh',
+        user: { status: 'active', role: 'USER' },
+        next_step: 'profile_setup',
+      });
+      mockSetSession.mockResolvedValueOnce({ error: null });
+      await loginAction({}, onboardingForm);
+      expect(redirect).toHaveBeenCalledWith('/onboarding');
+    });
+
     it('catches 403 UNVERIFIED_ACCOUNT and returns error with redirectTo /verify?channel=phone for phone identifier', async () => {
       const formData = new FormData();
       formData.set('identifier', '+8801712345678');

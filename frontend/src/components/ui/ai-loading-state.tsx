@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   ApiError,
   getJobStatus,
@@ -45,6 +46,10 @@ export interface AILoadingStateProps {
   onJobPollError?: (error: unknown) => void;
   /** Invoked when the learner activates Retry on `failed_retryable`. */
   onRetryJob?: () => void;
+  /** Destination for sign-in recovery when polling fails with `401 AUTH_REQUIRED`. Defaults to `'/login'`. */
+  signInHref?: string;
+  /** Optional custom handler invoked when the learner activates sign-in recovery after a `401 AUTH_REQUIRED` poll error. */
+  onSignInRecovery?: () => void;
   /** Number of skeleton lines in `full_section_skeleton` variant to prevent layout shift. */
   skeletonCount?: number;
   className?: string;
@@ -105,6 +110,8 @@ export function AILoadingState({
   onJobTerminal,
   onJobPollError,
   onRetryJob,
+  signInHref = '/login',
+  onSignInRecovery,
   skeletonCount = 3,
   className,
 }: AILoadingStateProps) {
@@ -285,6 +292,9 @@ export function AILoadingState({
     /your information has been saved/i.test(statusText) ||
     statusText.includes(savedReassuranceText);
 
+  const requiresSignInRecovery = Boolean(
+    resolvedPollFailure && resolvedPollFailure.requiresSignIn,
+  );
   const isPollRecovery = Boolean(
     resolvedPollFailure && resolvedPollFailure.retryable,
   );
@@ -362,11 +372,24 @@ export function AILoadingState({
           </div>
         </div>
 
-        {uiState === 'failed_retryable' && canRetry && (
+        {uiState === 'failed_retryable' && requiresSignInRecovery ? (
+          onSignInRecovery ? (
+            <Button size="sm" variant="secondary" onClick={onSignInRecovery}>
+              {t('ai.loading.signIn')}
+            </Button>
+          ) : (
+            <Link
+              href={signInHref}
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-border-default bg-action-secondary-background px-3 text-label-sm font-medium leading-none text-action-secondary-foreground transition-colors duration-(--duration-fast) ease-standard hover:bg-action-secondary-background-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            >
+              {t('ai.loading.signIn')}
+            </Link>
+          )
+        ) : uiState === 'failed_retryable' && canRetry ? (
           <Button size="sm" variant="secondary" onClick={handleRetry}>
             {t('ai.loading.retry')}
           </Button>
-        )}
+        ) : null}
       </div>
 
       {variant === 'full_section_skeleton' && isActive && (

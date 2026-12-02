@@ -66,11 +66,7 @@ export function validateRoadmapJobResult(
 ):
   | { ok: true; roadmapId: string }
   | { ok: false; reason: 'invalid_kind' | 'invalid_type' | 'missing_id' } {
-  if (
-    typeof status.kind === 'string' &&
-    status.kind.trim().length > 0 &&
-    status.kind !== 'roadmap_generate'
-  ) {
+  if (status.kind !== 'roadmap_generate') {
     return { ok: false, reason: 'invalid_kind' };
   }
   if (!status.result_ref || status.result_ref.type !== 'roadmap') {
@@ -90,15 +86,25 @@ function isValidInitialRoadmapJob(
   if (!job || typeof job.job_id !== 'string' || !job.job_id.trim()) {
     return false;
   }
-  if (
-    'kind' in job &&
-    typeof job.kind === 'string' &&
-    job.kind.trim().length > 0 &&
-    job.kind !== 'roadmap_generate'
-  ) {
+  const isStatusSnapshot = 'result_ref' in job || job.status === 'succeeded';
+  if (isStatusSnapshot) {
+    return job.kind === 'roadmap_generate';
+  }
+  if (job.kind !== undefined && job.kind !== 'roadmap_generate') {
     return false;
   }
   return true;
+}
+
+function isNonRetryableFailedJob(
+  job: JobAcceptedDTO | JobStatusDTO | null,
+): boolean {
+  if (!job || job.status !== 'failed') {
+    return false;
+  }
+  const jobRetryable = 'retryable' in job && Boolean(job.retryable);
+  const errorRetryable = 'error' in job && Boolean(job.error?.retryable);
+  return !jobRetryable && !errorRetryable;
 }
 
 function syncBrowserClarifyUrl(goalId: string, jobId?: string | null): void {
@@ -153,6 +159,12 @@ export interface RoadmapGenerateHandoffProps {
   onReconcileExistingRoadmap?: () => Promise<string | null | void> | void;
   /** Optional callback fired when `EP-R01` returns `202 JobAcceptedDTO`. */
   onJobAccepted?: (job: JobAcceptedDTO) => void;
+  /** Optional callback fired when the owned generation job changes status or is cleared (unavailable/invalid). */
+  onJobStatusChange?: (job: JobAcceptedDTO | JobStatusDTO | null) => void;
+  /** Optional sign-in destination when `EP-J01` polling returns `401 AUTH_REQUIRED`. */
+  signInHref?: string;
+  /** Optional custom auth-recovery handler invoked when the learner activates sign-in recovery after `401 AUTH_REQUIRED`. */
+  onSignInRecovery?: () => void;
   /** Optional custom `EP-R01` invoker (e.g. via Server Action glue when `accessToken` is kept server-side). */
   onGenerateRoadmap?: (
     body: GenerateRoadmapRequestDTO,
@@ -204,6 +216,9 @@ export function RoadmapGenerateHandoff({
   onRefreshGoal,
   onReconcileExistingRoadmap,
   onJobAccepted,
+  onJobStatusChange,
+  signInHref,
+  onSignInRecovery,
   onGenerateRoadmap,
   onNavigateToDraft,
   pollJobStatus,
@@ -222,9 +237,20 @@ export function RoadmapGenerateHandoff({
 
   const [submitting, setSubmitting] = useState(false);
   const [navigatingToDraft, setNavigatingToDraft] = useState(false);
-  const [acceptedJob, setAcceptedJob] = useState<
-    JobAcceptedDTO | JobStatusDTO | null
-  >(() => validInitialJob);
+  const [localJobState, setLocalJobState] = useState<{
+    job: JobAcceptedDTO | JobStatusDTO | null;
+    dismissedJobId: string | null;
+  }>(() => ({
+    job: validInitialJob,
+    dismissedJobId: null,
+  }));
+  const acceptedJob =
+    localJobState.job !== null
+      ? localJobState.job
+      : validInitialJob &&
+          validInitialJob.job_id !== localJobState.dismissedJobId
+        ? validInitialJob
+        : null;
   const [jobTerminated, setJobTerminated] = useState<boolean>(() =>
     validInitialJob
       ? validInitialJob.status === 'failed' ||
@@ -257,10 +283,12 @@ export function RoadmapGenerateHandoff({
   const navigatedJobIdRef = useRef<string | null>(null);
   const isMountedRef = useRef(true);
   const onNavigateToDraftRef = useRef(onNavigateToDraft);
+  const onJobStatusChangeRef = useRef(onJobStatusChange);
   const routerRef = useRef(router);
 
   useEffect(() => {
     onNavigateToDraftRef.current = onNavigateToDraft;
+    onJobStatusChangeRef.current = onJobStatusChange;
     routerRef.current = router;
   });
 
@@ -270,6 +298,12 @@ export function RoadmapGenerateHandoff({
       isMountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (acceptedJob?.job_id) {
+      activeJobIdRef.current = acceptedJob.job_id;
+    }
+  }, [acceptedJob?.job_id]);
 
   const navigateToDraft = (roadmapId: string, jobId?: string) => {
     const dedupeKey = jobId ?? roadmapId;
@@ -309,15 +343,17 @@ export function RoadmapGenerateHandoff({
     // Schedule state update asynchronously to satisfy React 19 effect lint rules.
     queueMicrotask(() => {
       if (!isMountedRef.current) return;
-      setAcceptedJob(null);
+      setLocalJobState({ job: null, dismissedJobId: validInitialJob.job_id });
       setJobTerminated(true);
       setErrorSource({
         kind: check.reason === 'missing_id' ? 'missing_id' : 'invalid_result',
       });
+      onJobStatusChangeRef.current?.(null);
     });
   }, [validInitialJob]);
 
   const effectiveRoadmapId = existingRoadmapId ?? reconciledRoadmapId;
+  const hasNonRetryableFailure = isNonRetryableFailedJob(acceptedJob);
 
   const mappedError: MappedError | null =
     errorSource === null
@@ -366,7 +402,8 @@ export function RoadmapGenerateHandoff({
       submitting ||
       navigatingToDraft ||
       submittingRef.current ||
-      Boolean(effectiveRoadmapId)
+      Boolean(effectiveRoadmapId) ||
+      hasNonRetryableFailure
     ) {
       return;
     }
@@ -392,16 +429,18 @@ export function RoadmapGenerateHandoff({
         ? await onGenerateRoadmap(payload, idempotencyKey)
         : await generateRoadmap(accessToken, payload, idempotencyKey);
       pendingKeyRef.current = null;
+      if (!isMountedRef.current) {
+        return;
+      }
       activeJobIdRef.current = job.job_id;
       navigatedJobIdRef.current = null;
-      if (isMountedRef.current) {
-        setJobTerminated(false);
-        setAcceptedJob(job);
-      }
+      setJobTerminated(false);
+      setLocalJobState({ job, dismissedJobId: null });
       if (syncClarifyUrl) {
         syncBrowserClarifyUrl(trimmedGoalId, job.job_id);
       }
       onJobAccepted?.(job);
+      onJobStatusChange?.(job);
     } catch (err) {
       const errCode = err instanceof ApiError ? err.code : undefined;
       if (
@@ -412,10 +451,11 @@ export function RoadmapGenerateHandoff({
       ) {
         pendingKeyRef.current = null;
       }
-      if (isMountedRef.current) {
-        setErrorSource(rawApiError(err));
-        setErrorResetKey((prev) => prev + 1);
+      if (!isMountedRef.current) {
+        return;
       }
+      setErrorSource(rawApiError(err));
+      setErrorResetKey((prev) => prev + 1);
 
       if (
         errCode === 'GOAL_NOT_CONFIRMED' ||
@@ -458,17 +498,21 @@ export function RoadmapGenerateHandoff({
     }
     setJobTerminated(true);
     if (status.status !== 'succeeded') {
+      setLocalJobState({ job: status, dismissedJobId: null });
+      onJobStatusChange?.(status);
       return;
     }
     const validation = validateRoadmapJobResult(status);
     if (!validation.ok) {
-      setAcceptedJob(null);
+      setLocalJobState({ job: null, dismissedJobId: status.job_id });
       setErrorSource({
         kind:
           validation.reason === 'missing_id' ? 'missing_id' : 'invalid_result',
       });
+      onJobStatusChange?.(null);
       return;
     }
+    onJobStatusChange?.(status);
     navigateToDraft(validation.roadmapId, status.job_id);
   };
 
@@ -485,13 +529,15 @@ export function RoadmapGenerateHandoff({
     });
     if (!validation.ok) {
       setJobTerminated(true);
-      setAcceptedJob(null);
+      setLocalJobState({ job: null, dismissedJobId: status.job_id });
       setErrorSource({
         kind:
           validation.reason === 'missing_id' ? 'missing_id' : 'invalid_result',
       });
+      onJobStatusChange?.(null);
       return;
     }
+    onJobStatusChange?.(status);
     navigateToDraft(validation.roadmapId, status.job_id);
   };
 
@@ -505,8 +551,12 @@ export function RoadmapGenerateHandoff({
         err.statusCode === 403)
     ) {
       setJobTerminated(true);
-      setAcceptedJob(null);
+      setLocalJobState({
+        job: null,
+        dismissedJobId: activeJobIdRef.current,
+      });
       setErrorSource({ kind: 'job_unavailable', detail: rawApiError(err) });
+      onJobStatusChange?.(null);
     }
   };
 
@@ -520,10 +570,21 @@ export function RoadmapGenerateHandoff({
     if (
       isMountedRef.current &&
       !signal.aborted &&
-      activeJobIdRef.current === jobId &&
-      (status.status === 'failed' || status.status === 'succeeded')
+      activeJobIdRef.current === jobId
     ) {
-      setJobTerminated(true);
+      if (status.status === 'failed' || status.status === 'succeeded') {
+        setJobTerminated(true);
+      }
+      if (status.status === 'failed') {
+        setLocalJobState({ job: status, dismissedJobId: null });
+      }
+      if (
+        status.status === 'queued' ||
+        status.status === 'preparing' ||
+        status.status === 'failed'
+      ) {
+        onJobStatusChange?.(status);
+      }
     }
     return status;
   };
@@ -602,6 +663,18 @@ export function RoadmapGenerateHandoff({
         label: t('roadmap.generate.startFreshAttempt'),
         onClick: () => void startGeneration(true),
       };
+    } else if (mappedError.requiresSignIn) {
+      const returnUrl = careerGoalId.trim()
+        ? buildOnboardingClarifyUrl(careerGoalId, acceptedJob?.job_id)
+        : null;
+      alertAction = {
+        label: t('ai.loading.signIn'),
+        href:
+          signInHref ??
+          (returnUrl
+            ? `/login?next=${encodeURIComponent(returnUrl)}`
+            : '/login'),
+      };
     } else if (
       errorSource &&
       'kind' in errorSource &&
@@ -614,6 +687,14 @@ export function RoadmapGenerateHandoff({
       };
     }
   }
+
+  const jobSignInRecoveryHref =
+    signInHref ??
+    (careerGoalId.trim() && acceptedJob?.job_id
+      ? `/login?next=${encodeURIComponent(
+          buildOnboardingClarifyUrl(careerGoalId, acceptedJob.job_id),
+        )}`
+      : '/login');
 
   const hasStatusContent =
     !featureEnabled || mappedError !== null || acceptedJob !== null;
@@ -669,6 +750,8 @@ export function RoadmapGenerateHandoff({
           onJobTerminal={handleJobTerminal}
           onJobPollError={handleJobPollError}
           onRetryJob={() => void startGeneration(true)}
+          signInHref={jobSignInRecoveryHref}
+          onSignInRecovery={onSignInRecovery}
         />
       ) : null}
     </>
@@ -688,6 +771,7 @@ export function RoadmapGenerateHandoff({
         !targetLevel ||
         levelConfirmed !== true ||
         Boolean(effectiveRoadmapId) ||
+        hasNonRetryableFailure ||
         submitting ||
         navigatingToDraft ||
         isJobActive

@@ -46,6 +46,7 @@ import {
 } from '@/lib/auth/remember-login';
 import type { TranslateFn } from '@/lib/i18n';
 import { getServerTranslations } from '@/lib/i18n/server';
+import { sanitizeLoginNextPath } from '@/lib/auth/next-path';
 
 /**
  * Server Actions for authentication flows.
@@ -762,6 +763,7 @@ export async function loginAction(
 
   const rawRememberMe = formData.get('rememberMe');
   const rememberMe = rawRememberMe === 'on' || rawRememberMe === 'true';
+  const safeNextPath = sanitizeLoginNextPath(formData.get('next'));
 
   let destination = '/dashboard';
   try {
@@ -791,6 +793,8 @@ export async function loginAction(
       destination = '/onboarding';
     } else if (session.next_step === 'add_verified_contact') {
       destination = '/settings?prompt=verify_contact';
+    } else if (safeNextPath) {
+      destination = safeNextPath;
     }
   } catch (err) {
     if (err instanceof NetworkError) {

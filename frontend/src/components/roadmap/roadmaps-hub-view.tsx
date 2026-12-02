@@ -6,12 +6,16 @@ import { useRouter } from 'next/navigation';
 import {
   archiveRoadmap,
   focusRoadmap,
+  generateRoadmap,
   listCareerGoals,
   listRoadmaps,
   type ArchiveRoadmapResponseDTO,
   type CareerGoalResponse,
   type CareerLevel,
   type FocusSwitchResponseDTO,
+  type GenerateRoadmapRequestDTO,
+  type JobAcceptedDTO,
+  type JobStatusDTO,
   type RoadmapListResponseDTO,
   type RoadmapStatus,
   type RoadmapSummaryDTO,
@@ -384,6 +388,14 @@ export function RoadmapsHubView({
   const requestGenRef = useRef(0);
   const goalsRequestGenRef = useRef(0);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
+  const hubMountedRef = useRef(true);
+
+  useEffect(() => {
+    hubMountedRef.current = true;
+    return () => {
+      hubMountedRef.current = false;
+    };
+  }, []);
 
   const [filter, setFilter] = useState<HubFilter>('all');
   const [reloadTick, setReloadTick] = useState(0);
@@ -394,6 +406,12 @@ export function RoadmapsHubView({
   const [selectedEmptyGoalId, setSelectedEmptyGoalId] = useState<string | null>(
     null,
   );
+  const [emptyJobsByGoal, setEmptyJobsByGoal] = useState<
+    Record<string, JobAcceptedDTO | JobStatusDTO>
+  >({});
+  const [inFlightEmptyGoals, setInFlightEmptyGoals] = useState<
+    Record<string, boolean>
+  >({});
   const [savedCounts, setSavedCounts] = useState<SavedCountsState>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [actionErrorSource, setActionErrorSource] =
@@ -535,6 +553,13 @@ export function RoadmapsHubView({
     requestGenRef.current += 1;
     loadMoreAbortRef.current?.abort();
     loadMoreAbortRef.current = null;
+    if (nextId === 'all' || filter === 'all') {
+      goalsRequestGenRef.current += 1;
+      setGoalsFetchState(null);
+      if (nextId === 'all') {
+        setGoalsReloadTick((prev) => prev + 1);
+      }
+    }
     setFilter(nextId);
     setLoadingMore(false);
     setActionErrorSource(null);
@@ -688,6 +713,54 @@ export function RoadmapsHubView({
       ? unlinkedConfirmedGoals[0]
       : (unlinkedConfirmedGoals.find((g) => g.id === selectedEmptyGoalId) ??
         null);
+  const activeEmptyGoalId = selectedEmptyGoal?.id ?? null;
+
+  const updateEmptyGoalJob = (
+    goalId: string,
+    nextJob: JobAcceptedDTO | JobStatusDTO | null,
+  ) => {
+    if (!hubMountedRef.current || !goalId) {
+      return;
+    }
+    setEmptyJobsByGoal((prev) => {
+      if (nextJob === null) {
+        if (!(goalId in prev)) {
+          return prev;
+        }
+        const rest = { ...prev };
+        delete rest[goalId];
+        return rest;
+      }
+      return {
+        ...prev,
+        [goalId]: nextJob,
+      };
+    });
+  };
+
+  const handleEmptyGenerateRoadmap = async (
+    body: GenerateRoadmapRequestDTO,
+    idempotencyKey: string,
+  ): Promise<JobAcceptedDTO> => {
+    const goalId = body.career_goal_id;
+    setInFlightEmptyGoals((prev) => ({ ...prev, [goalId]: true }));
+    try {
+      const job = await generateRoadmap(accessToken, body, idempotencyKey);
+      updateEmptyGoalJob(goalId, job);
+      return job;
+    } finally {
+      if (hubMountedRef.current) {
+        setInFlightEmptyGoals((prev) => {
+          if (!(goalId in prev)) {
+            return prev;
+          }
+          const rest = { ...prev };
+          delete rest[goalId];
+          return rest;
+        });
+      }
+    }
+  };
 
   const handleLoadMore = async () => {
     if (
@@ -1117,7 +1190,10 @@ export function RoadmapsHubView({
                 role="alert"
                 title={t('roadmap.hub.goalsLoadErrorTitle')}
                 retryAfterSeconds={goalsLoadError.retryAfterSeconds}
-                onRetry={() => setGoalsReloadTick((prev) => prev + 1)}
+                onRetry={() => {
+                  setGoalsFetchState(null);
+                  setGoalsReloadTick((prev) => prev + 1);
+                }}
                 className="w-full"
               >
                 {goalsLoadError.message}
@@ -1228,13 +1304,21 @@ export function RoadmapsHubView({
               )}
 
               <RoadmapGenerateHandoff
-                key={selectedEmptyGoal?.id ?? 'unselected-goal'}
+                key={activeEmptyGoalId ?? 'unselected-goal'}
                 accessToken={accessToken}
                 careerGoalId={selectedEmptyGoal?.id ?? ''}
                 targetLevel={selectedEmptyGoal?.target_level ?? 'junior'}
                 levelConfirmed={Boolean(selectedEmptyGoal)}
                 featureEnabled={featureEnabled}
-                disabled={!selectedEmptyGoal}
+                disabled={
+                  !selectedEmptyGoal ||
+                  Boolean(inFlightEmptyGoals[selectedEmptyGoal.id])
+                }
+                initialJob={
+                  activeEmptyGoalId
+                    ? (emptyJobsByGoal[activeEmptyGoalId] ?? null)
+                    : null
+                }
                 buttonSize="lg"
                 buttonLabel={t('roadmap.generate.primaryOnboardingCta')}
                 profileRecoveryHref="/onboarding"
@@ -1251,8 +1335,18 @@ export function RoadmapsHubView({
                     {t('roadmap.hub.manageGoalsCta')}
                   </Link>
                 }
-                onRefreshGoal={() => setGoalsReloadTick((prev) => prev + 1)}
+                onGenerateRoadmap={handleEmptyGenerateRoadmap}
+                onJobStatusChange={(nextJob) => {
+                  if (activeEmptyGoalId) {
+                    updateEmptyGoalJob(activeEmptyGoalId, nextJob);
+                  }
+                }}
+                onRefreshGoal={() => {
+                  setGoalsFetchState(null);
+                  setGoalsReloadTick((prev) => prev + 1);
+                }}
                 onReconcileExistingRoadmap={() => {
+                  setGoalsFetchState(null);
                   setReloadTick((prev) => prev + 1);
                   setGoalsReloadTick((prev) => prev + 1);
                 }}

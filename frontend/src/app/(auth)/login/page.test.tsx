@@ -54,6 +54,7 @@ vi.mock('@/components/auth/login-form', () => ({
     initialResetLogin,
     initialChannel,
     clearSavedLogin,
+    nextPath,
   }: {
     initialError?: string;
     successMessage?: string;
@@ -63,6 +64,7 @@ vi.mock('@/components/auth/login-form', () => ({
     initialResetLogin?: unknown;
     initialChannel?: string;
     clearSavedLogin?: boolean;
+    nextPath?: string;
   }) => {
     mockLoginForm({
       initialError,
@@ -73,6 +75,7 @@ vi.mock('@/components/auth/login-form', () => ({
       initialResetLogin,
       initialChannel,
       clearSavedLogin,
+      ...(nextPath !== undefined ? { nextPath } : {}),
     });
     return (
       <div data-testid="login-form">
@@ -456,5 +459,89 @@ describe('LoginPage Server Component', () => {
         initialChannel: 'email',
       }),
     );
+  });
+
+  it('forwards validated next return paths for job recovery, redirects authenticated learners there, and rejects unsafe or admin next paths', async () => {
+    const clarifyNext = '/onboarding/clarify?goalId=goal-1&jobId=job-1';
+
+    // Unauthenticated user gets safe nextPath passed into LoginForm
+    mockGetSession.mockResolvedValueOnce({ data: { session: null } });
+    render(
+      await LoginPage({
+        searchParams: Promise.resolve({ next: clarifyNext }),
+      }),
+    );
+    expect(mockLoginForm).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nextPath: clarifyNext }),
+    );
+
+    // Malicious/open-redirect next param is stripped
+    mockGetSession.mockResolvedValueOnce({ data: { session: null } });
+    render(
+      await LoginPage({
+        searchParams: Promise.resolve({ next: 'https://evil.example/phish' }),
+      }),
+    );
+    expect(mockLoginForm.mock.calls.at(-1)?.[0]).not.toHaveProperty('nextPath');
+
+    // Already-authenticated learner redirects straight back to the validated job URL
+    mockGetSession.mockResolvedValueOnce({
+      data: {
+        session: {
+          access_token: 'valid-token',
+          refresh_token: 'valid-refresh',
+        },
+      },
+    });
+    mockGetCurrentUserState.mockResolvedValueOnce({
+      user: {
+        id: '11111111-1111-4111-8111-111111111111',
+        email: 'test@example.com',
+        phone: null,
+        role: 'USER',
+        status: 'active',
+        verified_contact: true,
+        linked_providers: ['email'],
+      },
+      profile_complete: true,
+      focus_roadmap_id: null,
+      effective_access: {},
+      can_delete_account: true,
+    });
+    await expect(
+      LoginPage({
+        searchParams: Promise.resolve({ next: clarifyNext }),
+      }),
+    ).rejects.toThrow(`NEXT_REDIRECT:${clarifyNext}`);
+
+    // Already-authenticated admin still redirects strictly to /admin
+    mockGetSession.mockResolvedValueOnce({
+      data: {
+        session: {
+          access_token: 'admin-token',
+          refresh_token: 'admin-refresh',
+        },
+      },
+    });
+    mockGetCurrentUserState.mockResolvedValueOnce({
+      user: {
+        id: '99999999-9999-4999-8999-999999999999',
+        email: 'admin@mentor.com',
+        phone: null,
+        role: 'ADMIN',
+        status: 'active',
+        verified_contact: true,
+        linked_providers: ['email'],
+      },
+      profile_complete: false,
+      focus_roadmap_id: null,
+      effective_access: {},
+      can_delete_account: true,
+    });
+    await expect(
+      LoginPage({
+        searchParams: Promise.resolve({ next: clarifyNext }),
+      }),
+    ).rejects.toThrow('NEXT_REDIRECT:/admin');
   });
 });

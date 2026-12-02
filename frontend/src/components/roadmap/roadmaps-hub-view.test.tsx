@@ -13,8 +13,11 @@ import {
   archiveRoadmap,
   focusRoadmap,
   generateRoadmap,
+  getJobStatus,
   listCareerGoals,
   listRoadmaps,
+  type CareerGoalResponse,
+  type JobAcceptedDTO,
   type JobStatusDTO,
   type RoadmapSummaryDTO,
 } from '@/lib/api/client';
@@ -42,6 +45,7 @@ vi.mock('@/lib/api/client', async () => {
     focusRoadmap: vi.fn(),
     archiveRoadmap: vi.fn(),
     generateRoadmap: vi.fn(),
+    getJobStatus: vi.fn(),
   };
 });
 
@@ -753,6 +757,310 @@ describe('RoadmapsHubView', () => {
     expect(await screen.findByText('Draft Frontend')).toBeInTheDocument();
     expect(screen.queryByText('Locked Backend')).not.toBeInTheDocument();
     expect(vi.mocked(listRoadmaps)).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves goal-bound accepted jobs across goal selection changes and filter switches without issuing duplicate EP-R01 POSTs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const goalA: CareerGoalResponse = {
+      id: 'goal-hub-a',
+      goal_text: 'Backend engineering',
+      status: 'confirmed',
+      clarification_round: 0,
+      clarification_question: null,
+      proposed_role: {
+        canonical_role_id: 'role-backend',
+        name: 'Backend Development',
+      },
+      alternative_roles: [],
+      suggested_level: 'mid',
+      target_level: 'mid',
+      roadmap_id: null,
+      created_at: '2026-11-20T00:00:00.000Z',
+    };
+    const goalB: CareerGoalResponse = {
+      id: 'goal-hub-b',
+      goal_text: 'Data engineering',
+      status: 'confirmed',
+      clarification_round: 0,
+      clarification_question: null,
+      proposed_role: {
+        canonical_role_id: 'role-data',
+        name: 'Data Engineering',
+      },
+      alternative_roles: [],
+      suggested_level: 'senior',
+      target_level: 'senior',
+      roadmap_id: null,
+      created_at: '2026-11-20T00:05:00.000Z',
+    };
+
+    vi.mocked(listCareerGoals).mockResolvedValue({
+      items: [goalA, goalB],
+      meta: { limit: 100, next_cursor: null },
+    });
+    vi.mocked(listRoadmaps).mockResolvedValue({
+      items: [],
+      meta: { limit: 20, next_cursor: null },
+    });
+    vi.mocked(generateRoadmap).mockResolvedValueOnce({
+      job_id: 'job-goal-a',
+      kind: 'roadmap_generate',
+      status: 'queued',
+      poll_url: '/api/v1/jobs/job-goal-a',
+      retry_after_seconds: 5,
+    });
+    vi.mocked(getJobStatus).mockResolvedValueOnce({
+      job_id: 'job-goal-a',
+      kind: 'roadmap_generate',
+      status: 'succeeded',
+      result_ref: { type: 'roadmap', id: 'roadmap-goal-a' },
+      error: null,
+      retryable: false,
+      created_at: '2026-11-20T00:00:00.000Z',
+      finished_at: '2026-11-20T00:00:05.000Z',
+    });
+
+    render(
+      <RoadmapsHubView
+        accessToken="token-1"
+        initialPage={{ items: [], meta: { limit: 20, next_cursor: null } }}
+      />,
+    );
+
+    const group = await screen.findByRole('radiogroup', {
+      name: /confirmed career goals ready for roadmap generation/i,
+    });
+    const radios = within(group).getAllByRole('radio');
+    expect(radios).toHaveLength(2);
+
+    // Select Goal A and start generation -> 202 accepted
+    fireEvent.click(radios[0]);
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(vi.mocked(generateRoadmap)).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText('Generating your roadmap draft'),
+    ).toBeInTheDocument();
+
+    // Switch to Goal B while Goal A's job is queued -> Goal B MUST NOT inherit Goal A's job
+    fireEvent.click(radios[1]);
+    expect(
+      screen.queryByText('Generating your roadmap draft'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+    ).toBeEnabled();
+
+    // Switch back to Goal A -> resumes Goal A's accepted job WITHOUT another POST
+    fireEvent.click(radios[0]);
+    expect(
+      screen.getByText('Generating your roadmap draft'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+    ).toBeDisabled();
+    expect(vi.mocked(generateRoadmap)).toHaveBeenCalledTimes(1);
+
+    // Switch filter away from All to Draft and back to All -> still resumes Goal A's job without another POST
+    fireEvent.click(screen.getByRole('tab', { name: /^Draft/i }));
+    expect(
+      await screen.findByText('No draft roadmaps found'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /^All/i }));
+    expect(
+      await screen.findByText('Generating your roadmap draft'),
+    ).toBeInTheDocument();
+    expect(vi.mocked(generateRoadmap)).toHaveBeenCalledTimes(1);
+
+    // Poll completes for Goal A's preserved job -> navigates to Goal A's draft
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+      await Promise.resolve();
+    });
+    expect(vi.mocked(getJobStatus)).toHaveBeenCalledWith(
+      'token-1',
+      'job-goal-a',
+      expect.any(Object),
+    );
+    expect(mockReplace).toHaveBeenCalledWith('/roadmaps/roadmap-goal-a/draft');
+    expect(vi.mocked(generateRoadmap)).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains a mid-flight accepted job for Goal A when switching to Goal B before 202 resolves without attaching it to Goal B', async () => {
+    const goalA: CareerGoalResponse = {
+      id: 'goal-inflight-a',
+      goal_text: 'Backend engineering',
+      status: 'confirmed',
+      clarification_round: 0,
+      clarification_question: null,
+      proposed_role: {
+        canonical_role_id: 'role-backend',
+        name: 'Backend Development',
+      },
+      alternative_roles: [],
+      suggested_level: 'mid',
+      target_level: 'mid',
+      roadmap_id: null,
+      created_at: '2026-11-20T00:00:00.000Z',
+    };
+    const goalB: CareerGoalResponse = {
+      id: 'goal-inflight-b',
+      goal_text: 'Data engineering',
+      status: 'confirmed',
+      clarification_round: 0,
+      clarification_question: null,
+      proposed_role: {
+        canonical_role_id: 'role-data',
+        name: 'Data Engineering',
+      },
+      alternative_roles: [],
+      suggested_level: 'senior',
+      target_level: 'senior',
+      roadmap_id: null,
+      created_at: '2026-11-20T00:05:00.000Z',
+    };
+
+    let resolveGenerate!: (job: JobAcceptedDTO) => void;
+    vi.mocked(generateRoadmap).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveGenerate = resolve;
+        }),
+    );
+    vi.mocked(listCareerGoals).mockResolvedValue({
+      items: [goalA, goalB],
+      meta: { limit: 100, next_cursor: null },
+    });
+
+    render(
+      <RoadmapsHubView
+        accessToken="token-1"
+        initialPage={{ items: [], meta: { limit: 20, next_cursor: null } }}
+      />,
+    );
+
+    const group = await screen.findByRole('radiogroup', {
+      name: /confirmed career goals ready for roadmap generation/i,
+    });
+    const radios = within(group).getAllByRole('radio');
+
+    // Start Goal A POST, then immediately select Goal B before 202 resolves
+    fireEvent.click(radios[0]);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+    );
+    fireEvent.click(radios[1]);
+
+    await act(async () => {
+      resolveGenerate({
+        job_id: 'job-inflight-a',
+        kind: 'roadmap_generate',
+        status: 'queued',
+        poll_url: '/api/v1/jobs/job-inflight-a',
+        retry_after_seconds: 5,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Goal B stays clean and unaffected by Goal A's accepted job
+    expect(
+      screen.queryByText('Generating your roadmap draft'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+    ).toBeEnabled();
+
+    // Returning to Goal A shows Goal A's accepted job without a second POST
+    fireEvent.click(radios[0]);
+    expect(
+      screen.getByText('Generating your roadmap draft'),
+    ).toBeInTheDocument();
+    expect(vi.mocked(generateRoadmap)).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears stale confirmed goals while All reloads so discontinued goals are never offered mid-flight', async () => {
+    const staleGoal: CareerGoalResponse = {
+      id: 'goal-stale-1',
+      goal_text: 'Backend engineering',
+      status: 'confirmed',
+      clarification_round: 0,
+      clarification_question: null,
+      proposed_role: {
+        canonical_role_id: 'role-backend',
+        name: 'Backend Development',
+      },
+      alternative_roles: [],
+      suggested_level: 'mid',
+      target_level: 'mid',
+      roadmap_id: null,
+      created_at: '2026-11-20T00:00:00.000Z',
+    };
+
+    let resolveReloadGoals!: (value: {
+      items: CareerGoalResponse[];
+      meta: { limit: number; next_cursor: string | null };
+    }) => void;
+    vi.mocked(listCareerGoals)
+      .mockResolvedValueOnce({
+        items: [staleGoal],
+        meta: { limit: 100, next_cursor: null },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveReloadGoals = resolve;
+          }),
+      );
+    vi.mocked(listRoadmaps).mockResolvedValue({
+      items: [],
+      meta: { limit: 20, next_cursor: null },
+    });
+
+    render(
+      <RoadmapsHubView
+        accessToken="token-1"
+        initialPage={{ items: [], meta: { limit: 20, next_cursor: null } }}
+      />,
+    );
+
+    expect(await screen.findByText('Backend Development')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+    ).toBeInTheDocument();
+
+    // Switch to Draft, then switch back to All while EP-C02 reload is pending
+    fireEvent.click(screen.getByRole('tab', { name: /^Draft/i }));
+    expect(
+      await screen.findByText('No draft roadmaps found'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /^All/i }));
+
+    // Stale confirmed goal MUST NOT be rendered while fresh confirmed goals are loading
+    expect(screen.queryByText('Backend Development')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Generate My Roadmap Now' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true');
+
+    // Resolve fresh EP-C02 with empty list (goal was discontinued in another session)
+    await act(async () => {
+      resolveReloadGoals({
+        items: [],
+        meta: { limit: 100, next_cursor: null },
+      });
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText('No roadmaps yet')).toBeInTheDocument();
+    expect(screen.queryByText('Backend Development')).not.toBeInTheDocument();
   });
 });
 
