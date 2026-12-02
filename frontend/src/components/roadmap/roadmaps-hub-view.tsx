@@ -414,10 +414,15 @@ export function RoadmapsHubView({
   const [ineligibleEmptyGoals, setIneligibleEmptyGoals] = useState<
     Record<string, boolean>
   >({});
-  const [emptyConflictNotice, setEmptyConflictNotice] = useState<{
-    goalId: string;
-    error: ApiErrorSource;
-  } | null>(null);
+  const [emptyConflictNoticesByGoal, setEmptyConflictNoticesByGoal] = useState<
+    Record<string, { error: ApiErrorSource; ownedByHandoff: boolean }>
+  >({});
+  const [lastConflictGoalId, setLastConflictGoalId] = useState<string | null>(
+    null,
+  );
+  const [prevActiveEmptyGoalId, setPrevActiveEmptyGoalId] = useState<
+    string | null
+  >(null);
   const [savedCounts, setSavedCounts] = useState<SavedCountsState>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [actionErrorSource, setActionErrorSource] =
@@ -562,7 +567,8 @@ export function RoadmapsHubView({
     if (nextId === 'all' || filter === 'all') {
       goalsRequestGenRef.current += 1;
       setGoalsFetchState(null);
-      setEmptyConflictNotice(null);
+      setEmptyConflictNoticesByGoal({});
+      setLastConflictGoalId(null);
       setIneligibleEmptyGoals({});
       if (nextId === 'all') {
         setGoalsReloadTick((prev) => prev + 1);
@@ -717,6 +723,26 @@ export function RoadmapsHubView({
         null);
   const activeEmptyGoalId = selectedEmptyGoal?.id ?? null;
 
+  if (prevActiveEmptyGoalId !== activeEmptyGoalId) {
+    const leavingGoalId = prevActiveEmptyGoalId;
+    setPrevActiveEmptyGoalId(activeEmptyGoalId);
+    if (
+      leavingGoalId &&
+      emptyConflictNoticesByGoal[leavingGoalId]?.ownedByHandoff
+    ) {
+      setEmptyConflictNoticesByGoal((prev) => {
+        const entry = prev[leavingGoalId];
+        if (!entry || !entry.ownedByHandoff) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [leavingGoalId]: { ...entry, ownedByHandoff: false },
+        };
+      });
+    }
+  }
+
   const updateEmptyGoalJob = (
     goalId: string,
     nextJob: JobAcceptedDTO | JobStatusDTO | null,
@@ -745,8 +771,20 @@ export function RoadmapsHubView({
     idempotencyKey: string,
   ): Promise<JobAcceptedDTO> => {
     const goalId = body.career_goal_id;
-    setEmptyConflictNotice((prev) =>
-      prev && prev.goalId === goalId ? null : prev,
+    setEmptyConflictNoticesByGoal((prev) => {
+      if (!(goalId in prev)) {
+        return prev;
+      }
+      const rest = { ...prev };
+      delete rest[goalId];
+      return rest;
+    });
+    setLastConflictGoalId((prev) =>
+      prev &&
+      (prev === goalId ||
+        !unlinkedConfirmedGoals.some((goal) => goal.id === prev))
+        ? null
+        : prev,
     );
     setInFlightEmptyGoals((prev) => ({ ...prev, [goalId]: true }));
     try {
@@ -996,10 +1034,25 @@ export function RoadmapsHubView({
     }
   };
 
-  const resolvedEmptyConflict =
-    emptyConflictNotice && activeEmptyGoalId !== emptyConflictNotice.goalId
-      ? resolveApiError(emptyConflictNotice.error, { locale, messages })
+  const activeGoalConflictNotice = activeEmptyGoalId
+    ? (emptyConflictNoticesByGoal[activeEmptyGoalId] ?? null)
+    : null;
+  const removedConflictNotice =
+    lastConflictGoalId &&
+    !unlinkedConfirmedGoals.some((goal) => goal.id === lastConflictGoalId) &&
+    (selectedEmptyGoalId === null ||
+      selectedEmptyGoalId === lastConflictGoalId)
+      ? (emptyConflictNoticesByGoal[lastConflictGoalId] ?? null)
       : null;
+  const visibleEmptyConflictSource: ApiErrorSource | null =
+    activeGoalConflictNotice
+      ? activeGoalConflictNotice.ownedByHandoff
+        ? null
+        : activeGoalConflictNotice.error
+      : (removedConflictNotice?.error ?? null);
+  const resolvedEmptyConflict = visibleEmptyConflictSource
+    ? resolveApiError(visibleEmptyConflictSource, { locale, messages })
+    : null;
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -1377,15 +1430,22 @@ export function RoadmapsHubView({
                       [activeEmptyGoalId]: true,
                     }));
                     if (err !== undefined) {
-                      setEmptyConflictNotice({
-                        goalId: activeEmptyGoalId,
-                        error: rawApiError(err),
-                      });
+                      setEmptyConflictNoticesByGoal((prev) => ({
+                        ...prev,
+                        [activeEmptyGoalId]: {
+                          error: rawApiError(err),
+                          ownedByHandoff: true,
+                        },
+                      }));
+                      setLastConflictGoalId(activeEmptyGoalId);
                     }
                   }
                   setGoalsRefreshTick((prev) => prev + 1);
                 }}
                 onReconcileExistingRoadmap={() => {
+                  setEmptyConflictNoticesByGoal({});
+                  setLastConflictGoalId(null);
+                  setIneligibleEmptyGoals({});
                   setGoalsFetchState(null);
                   setReloadTick((prev) => prev + 1);
                   setGoalsReloadTick((prev) => prev + 1);

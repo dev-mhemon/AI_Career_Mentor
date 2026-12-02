@@ -1,6 +1,10 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { withSingleSessionRefresh } from '@/lib/auth/actions';
+import {
+  sanitizeLoginNextPath,
+  sanitizeLoginRedirectUrl,
+} from '@/lib/auth/next-path';
 import { getAppSessionStateResult } from '@/lib/auth/user';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import {
@@ -33,14 +37,18 @@ const ALLOWED_OPERATIONS: ReadonlySet<M05OperationName> = new Set([
   'getJobStatus',
 ]);
 
+const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
+
 function isNextRedirect(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
+  if (typeof err !== 'object' || err === null) return false;
+  if (
     'digest' in err &&
     typeof (err as { digest: unknown }).digest === 'string' &&
     (err as { digest: string }).digest.startsWith('NEXT_REDIRECT')
-  );
+  ) {
+    return true;
+  }
+  return err instanceof Error && err.message === 'NEXT_REDIRECT';
 }
 
 function readSingleParam(value: string | string[] | undefined): string | null {
@@ -48,6 +56,44 @@ function readSingleParam(value: string | string[] | undefined): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Builds and validates a safe `/login?next=/onboarding/clarify?...` redirect destination
+ * preserving `goalId` and optional `jobId` for R17 job recovery across session expiration.
+ */
+function buildSafeClarifyLoginRedirect(
+  goalId: string,
+  jobId?: string | null,
+): string {
+  const trimmedGoalId = goalId.trim();
+  if (!trimmedGoalId || CONTROL_CHAR_RE.test(trimmedGoalId)) {
+    return '/login';
+  }
+  const trimmedJobId = typeof jobId === 'string' ? jobId.trim() : '';
+  const hasSafeJobId =
+    trimmedJobId.length > 0 && !CONTROL_CHAR_RE.test(trimmedJobId);
+
+  if (hasSafeJobId) {
+    const withJobParams = new URLSearchParams();
+    withJobParams.set('goalId', trimmedGoalId);
+    withJobParams.set('jobId', trimmedJobId);
+    const safeWithJob = sanitizeLoginNextPath(
+      `/onboarding/clarify?${withJobParams.toString()}`,
+    );
+    if (safeWithJob) {
+      return `/login?next=${encodeURIComponent(safeWithJob)}`;
+    }
+  }
+
+  const goalOnlyParams = new URLSearchParams();
+  goalOnlyParams.set('goalId', trimmedGoalId);
+  const safeGoalOnly = sanitizeLoginNextPath(
+    `/onboarding/clarify?${goalOnlyParams.toString()}`,
+  );
+  return safeGoalOnly
+    ? `/login?next=${encodeURIComponent(safeGoalOnly)}`
+    : '/login';
 }
 
 async function runOperation<K extends M05OperationName>(
@@ -64,6 +110,7 @@ async function runOperation<K extends M05OperationName>(
       messages,
     );
   }
+  const safeLoginRedirectPath = sanitizeLoginRedirectUrl(loginRedirectPath);
   try {
     const supabase = await createSupabaseServerClient(
       readOnly ? { readOnly: true } : undefined,
@@ -71,26 +118,20 @@ async function runOperation<K extends M05OperationName>(
     const {
       data: { session },
     } = await supabase.auth.getSession();
-    if (!session?.access_token) redirect(loginRedirectPath);
+    if (!session?.access_token) redirect(safeLoginRedirectPath);
     const data = readOnly
       ? await dispatchM05Operation(session.access_token, op, input)
-      : await withSingleSessionRefresh(supabase, session, (token) =>
-          dispatchM05Operation(token, op, input),
+      : await withSingleSessionRefresh(
+          supabase,
+          session,
+          (token) => dispatchM05Operation(token, op, input),
+          { loginRedirectPath: safeLoginRedirectPath },
         );
     return { ok: true, data };
   } catch (err) {
     if (isNextRedirect(err)) throw err;
     return toActionFailure(err, locale, messages);
   }
-}
-
-/** Server Action bridge keeping the Bearer access token strictly on the server. */
-async function invoke<K extends M05OperationName>(
-  op: K,
-  input: M05OperationInput<K>,
-): Promise<ActionResult<M05OperationOutput<K>>> {
-  'use server';
-  return runOperation(op, input, false);
 }
 
 export interface OnboardingClarifyPageProps {
@@ -118,12 +159,9 @@ export default async function OnboardingClarifyPage({
   if (!goalId) {
     redirect('/onboarding');
   }
+  const resolvedGoalId: string = goalId;
 
-  const returnParams = new URLSearchParams();
-  returnParams.set('goalId', goalId);
-  if (jobId) returnParams.set('jobId', jobId);
-  const clarifyReturnUrl = `/onboarding/clarify?${returnParams.toString()}`;
-  const loginRedirectUrl = `/login?next=${encodeURIComponent(clarifyReturnUrl)}`;
+  const loginRedirectUrl = buildSafeClarifyLoginRedirect(resolvedGoalId, jobId);
 
   const sessionResult = await getAppSessionStateResult();
   if (sessionResult.status === 'unauthenticated') {
@@ -210,6 +248,25 @@ export default async function OnboardingClarifyPage({
     state.effective_access.roadmap_generator ??
     state.effective_access.roadmap_generation ??
     true;
+
+  /** Server Action bridge keeping the Bearer access token on the server while preserving `goalId`/`jobId` on sign-in redirects. */
+  async function invoke<K extends M05OperationName>(
+    op: K,
+    input: M05OperationInput<K>,
+  ): Promise<ActionResult<M05OperationOutput<K>>> {
+    'use server';
+    const actionJobId =
+      op === 'getJobStatus'
+        ? (readSingleParam((input as M05OperationInput<'getJobStatus'>).jobId) ??
+          jobId)
+        : jobId;
+    return runOperation(
+      op,
+      input,
+      false,
+      buildSafeClarifyLoginRedirect(resolvedGoalId, actionJobId),
+    );
+  }
 
   return (
     <main className="mx-auto w-full max-w-3xl px-4 py-8 sm:py-10">

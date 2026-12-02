@@ -19,7 +19,7 @@ const MAX_NEXT_PATH_LENGTH = 512;
  * `/onboarding/clarify?goalId=...&jobId=...` for R17 job polling recovery after 401).
  */
 export function sanitizeLoginNextPath(raw: unknown): string | null {
-  if (typeof raw !== 'string') {
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) {
     return null;
   }
   const trimmed = raw.trim();
@@ -28,8 +28,7 @@ export function sanitizeLoginNextPath(raw: unknown): string | null {
     trimmed.length > MAX_NEXT_PATH_LENGTH ||
     !trimmed.startsWith('/') ||
     trimmed.startsWith('//') ||
-    trimmed.includes('\\') ||
-    CONTROL_CHAR_RE.test(trimmed)
+    trimmed.includes('\\')
   ) {
     return null;
   }
@@ -49,5 +48,33 @@ export function sanitizeLoginNextPath(raw: unknown): string | null {
     return `${pathname}${search}`;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Validates a `/login` redirect target, preserving an optional `?next=` query parameter
+ * only when `next` passes `sanitizeLoginNextPath`. Falls back to `'/login'`.
+ */
+export function sanitizeLoginRedirectUrl(raw: unknown): string {
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) {
+    return '/login';
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '/login') {
+    return '/login';
+  }
+  if (!trimmed.startsWith('/login?') || trimmed.includes('\\')) {
+    return '/login';
+  }
+
+  try {
+    const parsed = new URL(trimmed, 'http://localhost');
+    if (parsed.origin !== 'http://localhost' || parsed.pathname !== '/login') {
+      return '/login';
+    }
+    const safeNext = sanitizeLoginNextPath(parsed.searchParams.get('next'));
+    return safeNext ? `/login?next=${encodeURIComponent(safeNext)}` : '/login';
+  } catch {
+    return '/login';
   }
 }

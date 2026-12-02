@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sanitizeLoginNextPath } from './next-path';
+import { sanitizeLoginNextPath, sanitizeLoginRedirectUrl } from './next-path';
 
 describe('sanitizeLoginNextPath', () => {
   it('accepts allowlisted same-origin learner routes and preserves safe query strings', () => {
@@ -30,5 +30,30 @@ describe('sanitizeLoginNextPath', () => {
     expect(
       sanitizeLoginNextPath('/onboarding/clarify?goalId=1\r\nSet-Cookie:a=1'),
     ).toBeNull();
+  });
+});
+
+describe('sanitizeLoginRedirectUrl', () => {
+  it('preserves validated /login?next=... destinations and falls back to /login for unsafe URLs', () => {
+    const clarifyNext = '/onboarding/clarify?goalId=goal-1&jobId=job-1';
+    expect(sanitizeLoginRedirectUrl('/login')).toBe('/login');
+    expect(
+      sanitizeLoginRedirectUrl(`/login?next=${encodeURIComponent(clarifyNext)}`),
+    ).toBe(`/login?next=${encodeURIComponent(clarifyNext)}`);
+    expect(sanitizeLoginRedirectUrl(undefined)).toBe('/login');
+    expect(sanitizeLoginRedirectUrl('https://evil.example/login')).toBe('/login');
+    expect(sanitizeLoginRedirectUrl('/dashboard')).toBe('/login');
+    expect(
+      sanitizeLoginRedirectUrl('/login?next=https%3A%2F%2Fevil.example%2Fsteal'),
+    ).toBe('/login');
+    expect(sanitizeLoginRedirectUrl('/login?next=%2Fadmin')).toBe('/login');
+    expect(sanitizeLoginRedirectUrl('/login?next=%2Froadmaps\r\n')).toBe(
+      '/login',
+    );
+    expect(
+      sanitizeLoginRedirectUrl(
+        '/login?next=%2Froadmaps%0D%0ASet-Cookie%3Aa%3D1',
+      ),
+    ).toBe('/login');
   });
 });

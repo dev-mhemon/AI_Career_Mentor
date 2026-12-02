@@ -1146,6 +1146,129 @@ describe('RoadmapsHubView', () => {
       screen.queryByRole('button', { name: 'Generate My Roadmap Now' }),
     ).not.toBeInTheDocument();
   });
+
+  it('preserves goal A conflict feedback across Goal A -> Goal B -> Goal A reselection while refresh is pending without leaking stale errors onto Goal B', async () => {
+    const goalA: CareerGoalResponse = {
+      id: 'goal-conflict-a',
+      goal_text: 'Backend engineering',
+      status: 'confirmed',
+      clarification_round: 0,
+      clarification_question: null,
+      proposed_role: {
+        canonical_role_id: 'role-backend',
+        name: 'Backend Development',
+      },
+      alternative_roles: [],
+      suggested_level: 'mid',
+      target_level: 'mid',
+      roadmap_id: null,
+      created_at: '2026-11-20T00:00:00.000Z',
+    };
+    const goalB: CareerGoalResponse = {
+      id: 'goal-healthy-b',
+      goal_text: 'Data engineering',
+      status: 'confirmed',
+      clarification_round: 0,
+      clarification_question: null,
+      proposed_role: {
+        canonical_role_id: 'role-data',
+        name: 'Data Engineering',
+      },
+      alternative_roles: [],
+      suggested_level: 'senior',
+      target_level: 'senior',
+      roadmap_id: null,
+      created_at: '2026-11-20T00:05:00.000Z',
+    };
+
+    let resolveRefresh!: (value: {
+      items: CareerGoalResponse[];
+      meta: { limit: number; next_cursor: string | null };
+    }) => void;
+    vi.mocked(listCareerGoals)
+      .mockResolvedValueOnce({
+        items: [goalA, goalB],
+        meta: { limit: 100, next_cursor: null },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRefresh = resolve;
+          }),
+      );
+    vi.mocked(generateRoadmap).mockRejectedValueOnce(
+      new ApiError(409, 'Goal was discontinued', 'INVALID_STATE_TRANSITION'),
+    );
+
+    render(
+      <RoadmapsHubView
+        accessToken="token-1"
+        initialPage={{ items: [], meta: { limit: 20, next_cursor: null } }}
+      />,
+    );
+
+    const group = await screen.findByRole('radiogroup', {
+      name: /confirmed career goals ready for roadmap generation/i,
+    });
+    const radios = within(group).getAllByRole('radio');
+
+    // Select Goal A and trigger 409 conflict while EP-C02 refresh remains pending
+    fireEvent.click(radios[0]);
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Inline conflict alert shown strictly once; Goal A CTA disabled
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /not allowed in the roadmap’s current state|not allowed in the current state/i,
+    );
+    expect(
+      screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+    ).toBeDisabled();
+
+    // Switch to unrelated Goal B while refresh is pending -> Goal B stays clean and enabled
+    fireEvent.click(radios[1]);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+    ).toBeEnabled();
+
+    // Reselect rejected Goal A while refresh is STILL pending -> conflict explanation & Review & Confirm Goal MUST reappear, CTA remains disabled
+    fireEvent.click(radios[0]);
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /not allowed in the roadmap’s current state|not allowed in the current state/i,
+    );
+    expect(
+      screen.getByRole('link', { name: 'Review & Confirm Goal' }),
+    ).toHaveAttribute('href', '/career-profile');
+    expect(
+      screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+    ).toBeDisabled();
+
+    // When refresh removes Goal A while Goal A is selected, notice stays visible explaining why Goal A disappeared
+    await act(async () => {
+      resolveRefresh({
+        items: [goalB],
+        meta: { limit: 100, next_cursor: null },
+      });
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /not allowed in the roadmap’s current state|not allowed in the current state/i,
+    );
+    expect(
+      screen.getByRole('link', { name: 'Review & Confirm Goal' }),
+    ).toHaveAttribute('href', '/career-profile');
+    expect(
+      screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+    ).toBeEnabled();
+  });
 });
 
 describe('RoadmapGenerateHandoff', () => {

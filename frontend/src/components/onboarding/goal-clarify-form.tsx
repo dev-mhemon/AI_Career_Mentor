@@ -37,6 +37,8 @@ import { toneToAlertVariant } from '@/components/ui/multi-step-form-wrapper';
 import {
   RoadmapGenerateHandoff,
   buildOnboardingClarifyUrl,
+  isDefinitiveJobUnavailableSource,
+  isValidInitialRoadmapJob,
   validateRoadmapJobResult,
 } from '@/components/roadmap/roadmap-generate-handoff';
 import { useI18n } from '@/lib/i18n';
@@ -792,10 +794,23 @@ export function GoalClarifyForm({
       'result_ref' in initialJob
         ? validateRoadmapJobResult(initialJob)
         : null;
+    const hasActiveResumedJob = Boolean(
+      isValidInitialRoadmapJob(initialJob) &&
+        (initialJob.status === 'queued' || initialJob.status === 'preparing'),
+    );
+    const hasRecoverableInitialJobReadError = Boolean(
+      !initialJob &&
+        typeof initialJobId === 'string' &&
+        initialJobId.trim().length > 0 &&
+        initialJobError &&
+        !isDefinitiveJobUnavailableSource(initialJobError),
+    );
     const shouldResumeDraftHandoff = Boolean(
-      resumedSucceededDraft?.ok &&
+      (resumedSucceededDraft?.ok &&
         (!goal.roadmap_id ||
-          goal.roadmap_id === resumedSucceededDraft.roadmapId),
+          goal.roadmap_id === resumedSucceededDraft.roadmapId)) ||
+        hasActiveResumedJob ||
+        hasRecoverableInitialJobReadError,
     );
 
     const skipToDashboardLink = (

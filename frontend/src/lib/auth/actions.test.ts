@@ -2930,6 +2930,54 @@ describe('Auth Actions', () => {
       expect(mockSignOut).not.toHaveBeenCalled();
       expect(redirect).toHaveBeenCalledWith('/login');
     });
+
+    it('redirects to validated loginRedirectPath when session refresh fails and sanitizes unsafe targets to /login', async () => {
+      const mockSupabase = {
+        auth: {
+          setSession: mockSetSession,
+          signOut: mockSignOut,
+        },
+      };
+
+      const clarifyNext = encodeURIComponent(
+        '/onboarding/clarify?goalId=goal-1&jobId=job-1',
+      );
+      const expectedRedirect = `/login?next=${clarifyNext}`;
+
+      vi.mocked(refreshSession).mockRejectedValueOnce(
+        new UnauthorizedError('Refresh token revoked'),
+      );
+      const operation = vi
+        .fn()
+        .mockRejectedValueOnce(new UnauthorizedError('Access token expired'));
+
+      await withSingleSessionRefresh(
+        mockSupabase,
+        {
+          access_token: 'expired-access-token',
+          refresh_token: 'revoked-refresh-token',
+        },
+        operation,
+        { loginRedirectPath: expectedRedirect },
+      );
+
+      expect(refreshSession).toHaveBeenCalledTimes(1);
+      expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
+      expect(redirect).toHaveBeenCalledWith(expectedRedirect);
+
+      vi.clearAllMocks();
+      await withSingleSessionRefresh(
+        mockSupabase,
+        {
+          access_token: 'expired-access-token',
+          refresh_token: '',
+        },
+        vi.fn().mockRejectedValueOnce(new UnauthorizedError('Expired')),
+        { loginRedirectPath: 'https://evil.example/phish' },
+      );
+      expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
+      expect(redirect).toHaveBeenCalledWith('/login');
+    });
   });
 
   describe('Account Deletion Actions (EP-X01 / EP-X02)', () => {

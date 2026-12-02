@@ -46,7 +46,10 @@ import {
 } from '@/lib/auth/remember-login';
 import type { TranslateFn } from '@/lib/i18n';
 import { getServerTranslations } from '@/lib/i18n/server';
-import { sanitizeLoginNextPath } from '@/lib/auth/next-path';
+import {
+  sanitizeLoginNextPath,
+  sanitizeLoginRedirectUrl,
+} from '@/lib/auth/next-path';
 
 /**
  * Server Actions for authentication flows.
@@ -417,6 +420,17 @@ function coalesceRefreshSession(
 }
 
 /**
+ * Optional configuration for `withSingleSessionRefresh`.
+ */
+export interface SingleSessionRefreshOptions {
+  /**
+   * Optional `/login` redirect destination (such as `/login?next=...`) used when session refresh
+   * cannot recover authentication. Sanitized via `sanitizeLoginRedirectUrl`; defaults to `'/login'`.
+   */
+  loginRedirectPath?: string;
+}
+
+/**
  * Wraps an authenticated backend API call with at-most-one token refresh via EP-A07 (`POST /auth/refresh`)
  * when the initial call fails with HTTP 401 (`UnauthorizedError`).
  *
@@ -427,13 +441,17 @@ function coalesceRefreshSession(
  *   `session.refresh_token` in place so sequential calls sharing the same session reference reuse rotated tokens,
  *   and retries `operation` once with the new access token.
  * - If `refresh_token` is missing, `refreshSession` fails, `setSession` fails, or the retried call
- *   still throws HTTP 401, calls `safeSignOut(supabase)` and redirects to `/login` with zero infinite retry loops.
+ *   still throws HTTP 401, calls `safeSignOut(supabase)` and redirects to the validated login URL
+ *   (`options.loginRedirectPath` or `'/login'`) with zero infinite retry loops.
  */
 export async function withSingleSessionRefresh<T>(
   supabase: RefreshableSupabaseClient,
   session: RefreshableSession,
   operation: (accessToken: string) => Promise<T>,
+  options?: SingleSessionRefreshOptions,
 ): Promise<T> {
+  const loginRedirectUrl = sanitizeLoginRedirectUrl(options?.loginRedirectPath);
+
   try {
     return await operation(session.access_token);
   } catch (firstErr) {
@@ -445,7 +463,7 @@ export async function withSingleSessionRefresh<T>(
       typeof session.refresh_token === 'string' ? session.refresh_token.trim() : '';
     if (!refreshToken) {
       await safeSignOut(supabase);
-      return redirect('/login') as never;
+      return redirect(loginRedirectUrl) as never;
     }
 
     const signOutIfNotRotated = async () => {
@@ -459,12 +477,12 @@ export async function withSingleSessionRefresh<T>(
       refreshed = await coalesceRefreshSession(refreshToken);
     } catch {
       await signOutIfNotRotated();
-      return redirect('/login') as never;
+      return redirect(loginRedirectUrl) as never;
     }
 
     if (!refreshed?.access_token || !refreshed?.refresh_token) {
       await signOutIfNotRotated();
-      return redirect('/login') as never;
+      return redirect(loginRedirectUrl) as never;
     }
 
     if (supabase.auth.setSession) {
@@ -485,7 +503,7 @@ export async function withSingleSessionRefresh<T>(
       }
       if (setSessionFailed) {
         await signOutIfNotRotated();
-        return redirect('/login') as never;
+        return redirect(loginRedirectUrl) as never;
       }
     }
 
@@ -497,7 +515,7 @@ export async function withSingleSessionRefresh<T>(
     } catch (retryErr) {
       if (isUnauthorizedApiError(retryErr)) {
         await safeSignOut(supabase);
-        return redirect('/login') as never;
+        return redirect(loginRedirectUrl) as never;
       }
       throw retryErr;
     }

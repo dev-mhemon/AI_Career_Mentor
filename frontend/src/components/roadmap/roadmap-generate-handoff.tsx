@@ -79,7 +79,7 @@ export function validateRoadmapJobResult(
   return { ok: true, roadmapId };
 }
 
-function isValidInitialRoadmapJob(
+export function isValidInitialRoadmapJob(
   job: JobAcceptedDTO | JobStatusDTO | null | undefined,
 ): job is JobAcceptedDTO | JobStatusDTO {
   if (!job || typeof job.job_id !== 'string' || !job.job_id.trim()) {
@@ -93,6 +93,42 @@ function isValidInitialRoadmapJob(
     return false;
   }
   return true;
+}
+
+/**
+ * Classifies whether a job status read failure definitively establishes that the job
+ * cannot be polled (`EP-J01`: `404 JOB_NOT_FOUND`, `400 INVALID_FORMAT`, or `403`).
+ * Any other failure (e.g. `401`, `409`, `422`, `429`, `5xx`, network error) is treated as
+ * unresolved so the accepted job identity is preserved and duplicate `EP-R01` POSTs stay blocked.
+ */
+export function isDefinitiveJobUnavailableApiError(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    (err.code === 'JOB_NOT_FOUND' ||
+      err.statusCode === 404 ||
+      err.statusCode === 400 ||
+      err.statusCode === 403)
+  );
+}
+
+/**
+ * Classifies an `ApiErrorSource` (raw or server-mapped) using the same definitive-unavailable
+ * contract as live `EP-J01` reads (`JOB_NOT_FOUND`, `404`, `400`, `403`).
+ */
+export function isDefinitiveJobUnavailableSource(
+  source: ApiErrorSource | null | undefined,
+): boolean {
+  if (!source) return false;
+  if (source.kind === 'raw') {
+    return isDefinitiveJobUnavailableApiError(source.error);
+  }
+  const { code, status } = source.error;
+  return (
+    code === 'JOB_NOT_FOUND' ||
+    status === 404 ||
+    status === 400 ||
+    status === 403
+  );
 }
 
 function isNonRetryableFailedJob(
@@ -189,7 +225,7 @@ type HandoffErrorSource =
   | { kind: 'missing_id' }
   | { kind: 'invalid_result' }
   | { kind: 'job_unavailable'; detail?: ApiErrorSource }
-  | { kind: 'job_read_retryable'; detail: ApiErrorSource };
+  | { kind: 'job_read_error'; detail: ApiErrorSource };
 
 const DETERMINISTIC_HTTP_STATUSES = new Set([400, 403, 404, 409, 422]);
 
@@ -241,18 +277,18 @@ export function RoadmapGenerateHandoff({
     typeof initialJobId === 'string' && initialJobId.trim().length > 0
       ? initialJobId.trim()
       : null;
-  const isRetryableInitialReadFailure = Boolean(
+  const hasUnresolvedInitialJobReadError = Boolean(
     !validInitialJob &&
       !initialJobHasWrongKind &&
       trimmedInitialJobId &&
       initialJobError &&
-      resolveApiError(initialJobError, { locale, messages })?.retryable,
+      !isDefinitiveJobUnavailableSource(initialJobError),
   );
 
   const [submitting, setSubmitting] = useState(false);
   const [navigatingToDraft, setNavigatingToDraft] = useState(false);
   const [pendingResumeJobId, setPendingResumeJobId] = useState<string | null>(
-    () => (isRetryableInitialReadFailure ? trimmedInitialJobId : null),
+    () => (hasUnresolvedInitialJobReadError ? trimmedInitialJobId : null),
   );
   const [retryingJobRead, setRetryingJobRead] = useState(false);
   const [localJobState, setLocalJobState] = useState<{
@@ -283,8 +319,8 @@ export function RoadmapGenerateHandoff({
       if (initialJobHasWrongKind) {
         return { kind: 'job_unavailable' };
       }
-      if (isRetryableInitialReadFailure && initialJobError) {
-        return { kind: 'job_read_retryable', detail: initialJobError };
+      if (hasUnresolvedInitialJobReadError && initialJobError) {
+        return { kind: 'job_read_error', detail: initialJobError };
       }
       if (initialJobError) {
         return { kind: 'job_unavailable', detail: initialJobError };
@@ -403,7 +439,7 @@ export function RoadmapGenerateHandoff({
               retryable: false,
               requiresSignIn: false,
             }
-          : errorSource.kind === 'job_read_retryable'
+          : errorSource.kind === 'job_read_error'
             ? resolveApiError(errorSource.detail, { locale, messages })
             : errorSource.kind === 'job_unavailable'
               ? {
@@ -476,18 +512,12 @@ export function RoadmapGenerateHandoff({
       if (!isMountedRef.current || controller.signal.aborted) {
         return;
       }
-      if (
-        err instanceof ApiError &&
-        (err.code === 'JOB_NOT_FOUND' ||
-          err.statusCode === 404 ||
-          err.statusCode === 400 ||
-          err.statusCode === 403)
-      ) {
+      if (isDefinitiveJobUnavailableApiError(err)) {
         setPendingResumeJobId(null);
         setErrorSource({ kind: 'job_unavailable', detail: rawApiError(err) });
       } else {
         setErrorSource({
-          kind: 'job_read_retryable',
+          kind: 'job_read_error',
           detail: rawApiError(err),
         });
         setErrorResetKey((prev) => prev + 1);
@@ -631,13 +661,7 @@ export function RoadmapGenerateHandoff({
 
   const handleJobPollError = (err: unknown) => {
     if (!isMountedRef.current) return;
-    if (
-      err instanceof ApiError &&
-      (err.code === 'JOB_NOT_FOUND' ||
-        err.statusCode === 404 ||
-        err.statusCode === 400 ||
-        err.statusCode === 403)
-    ) {
+    if (isDefinitiveJobUnavailableApiError(err)) {
       setJobTerminated(true);
       setLocalJobState({
         job: null,
@@ -689,10 +713,41 @@ export function RoadmapGenerateHandoff({
     const code = mappedError.code;
     if (errorSource && 'kind' in errorSource && errorSource.kind === 'job_unavailable') {
       alertTitle = t('onboarding.clarify.jobUnavailableTitle');
-      alertAction = {
-        label: t('onboarding.clarify.openRoadmaps'),
-        href: '/roadmaps',
-      };
+      alertAction = effectiveRoadmapId
+        ? {
+            label: t('roadmap.generate.openExistingRoadmapLink'),
+            href: `/roadmaps/${encodeURIComponent(effectiveRoadmapId)}`,
+          }
+        : {
+            label: t('onboarding.clarify.openRoadmaps'),
+            href: '/roadmaps',
+          };
+    } else if (
+      errorSource &&
+      'kind' in errorSource &&
+      errorSource.kind === 'job_read_error'
+    ) {
+      if (mappedError.requiresSignIn) {
+        const returnUrl = careerGoalId.trim()
+          ? buildOnboardingClarifyUrl(
+              careerGoalId,
+              acceptedJob?.job_id ?? pendingResumeJobId,
+            )
+          : null;
+        alertAction = {
+          label: t('ai.loading.signIn'),
+          href:
+            signInHref ??
+            (returnUrl
+              ? `/login?next=${encodeURIComponent(returnUrl)}`
+              : '/login'),
+        };
+      } else if (effectiveRoadmapId) {
+        alertAction = {
+          label: t('roadmap.generate.openExistingRoadmapLink'),
+          href: `/roadmaps/${encodeURIComponent(effectiveRoadmapId)}`,
+        };
+      }
     } else if (code === 'PROFILE_INCOMPLETE') {
       const rawFields = Object.keys(mappedError.fieldErrors);
       if (rawFields.length > 0) {
@@ -811,7 +866,7 @@ export function RoadmapGenerateHandoff({
           retryAfterSeconds={mappedError.retryAfterSeconds}
           resetKey={errorResetKey}
           onRetry={
-            mappedError.retryable && pendingResumeJobId
+            pendingResumeJobId && !mappedError.requiresSignIn
               ? !retryingJobRead
                 ? () => void retryInitialJobRead()
                 : undefined
@@ -839,7 +894,9 @@ export function RoadmapGenerateHandoff({
           pollJobStatus={wrappedPollJobStatus}
           onJobTerminal={handleJobTerminal}
           onJobPollError={handleJobPollError}
-          onRetryJob={() => void startGeneration(false)}
+          onRetryJob={
+            effectiveRoadmapId ? undefined : () => void startGeneration(false)
+          }
           signInHref={jobSignInRecoveryHref}
           onSignInRecovery={onSignInRecovery}
         />

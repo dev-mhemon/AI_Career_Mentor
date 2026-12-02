@@ -13,14 +13,20 @@ const {
   mockGetAppSessionStateResult,
   mockGetSession,
   mockDispatchM05Operation,
+  mockWithSingleSessionRefresh,
   mockGoalClarifyForm,
 } = vi.hoisted(() => ({
   mockRedirect: vi.fn((path: string): never => {
-    throw new Error(`NEXT_REDIRECT:${path}`);
+    const err = new Error(`NEXT_REDIRECT:${path}`) as Error & {
+      digest: string;
+    };
+    err.digest = `NEXT_REDIRECT;replace;${path};307;`;
+    throw err;
   }),
   mockGetAppSessionStateResult: vi.fn(),
   mockGetSession: vi.fn(),
   mockDispatchM05Operation: vi.fn(),
+  mockWithSingleSessionRefresh: vi.fn(),
   mockGoalClarifyForm: vi.fn(),
 }));
 
@@ -48,7 +54,7 @@ vi.mock('@/lib/auth/user', () => ({
 }));
 
 vi.mock('@/lib/auth/actions', () => ({
-  withSingleSessionRefresh: vi.fn(),
+  withSingleSessionRefresh: mockWithSingleSessionRefresh,
 }));
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -302,5 +308,111 @@ describe('OnboardingClarifyPage RSC (/onboarding/clarify — R17 reload & recove
     expect(screen.getByTestId('goal-clarify-form')).toHaveTextContent(
       `Goal:${GOAL_ID}|Job:none|JobErr:yes`,
     );
+  });
+
+  it('preserves goalId and polled jobId in /login?next=... when live polling loses the session token', async () => {
+    mockDispatchM05Operation.mockResolvedValueOnce(CONFIRMED_GOAL);
+
+    // Page initially rendered WITHOUT jobId in searchParams (job is accepted live on client)
+    const tree = await OnboardingClarifyPage({
+      searchParams: Promise.resolve({ goalId: GOAL_ID }),
+    });
+    render(tree);
+
+    const passedProps = mockGoalClarifyForm.mock
+      .calls[0][0] as GoalClarifyFormProps;
+
+    // Session cookie/token disappears before live EP-J01 poll fires
+    mockGetSession.mockResolvedValueOnce({ data: { session: null } });
+
+    const expectedNext = encodeURIComponent(
+      `/onboarding/clarify?goalId=${GOAL_ID}&jobId=${JOB_ID}`,
+    );
+    await expect(
+      passedProps.invoke('getJobStatus', { jobId: JOB_ID }),
+    ).rejects.toThrow(`NEXT_REDIRECT:/login?next=${expectedNext}`);
+    expect(mockRedirect).toHaveBeenCalledWith(`/login?next=${expectedNext}`);
+    expect(mockDispatchM05Operation).not.toHaveBeenCalledWith(
+      expect.anything(),
+      'generateRoadmap',
+      expect.anything(),
+    );
+  });
+
+  it('passes validated clarify return URL with goalId and jobId to withSingleSessionRefresh during live polling and propagates refresh-failure redirect', async () => {
+    mockDispatchM05Operation.mockResolvedValueOnce(CONFIRMED_GOAL);
+
+    const tree = await OnboardingClarifyPage({
+      searchParams: Promise.resolve({ goalId: GOAL_ID }),
+    });
+    render(tree);
+
+    const passedProps = mockGoalClarifyForm.mock
+      .calls[0][0] as GoalClarifyFormProps;
+
+    const expectedNext = encodeURIComponent(
+      `/onboarding/clarify?goalId=${GOAL_ID}&jobId=${JOB_ID}`,
+    );
+    const expectedLoginRedirect = `/login?next=${expectedNext}`;
+
+    mockWithSingleSessionRefresh.mockImplementationOnce(
+      async (
+        _supabase: unknown,
+        _session: unknown,
+        _op: unknown,
+        options?: { loginRedirectPath?: string },
+      ) => {
+        mockRedirect(options?.loginRedirectPath ?? '/login');
+      },
+    );
+
+    await expect(
+      passedProps.invoke('getJobStatus', { jobId: JOB_ID }),
+    ).rejects.toThrow(`NEXT_REDIRECT:${expectedLoginRedirect}`);
+    expect(mockWithSingleSessionRefresh).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ access_token: 'tok-123' }),
+      expect.any(Function),
+      { loginRedirectPath: expectedLoginRedirect },
+    );
+    expect(mockDispatchM05Operation).not.toHaveBeenCalledWith(
+      expect.anything(),
+      'generateRoadmap',
+      expect.anything(),
+    );
+  });
+
+  it('sanitizes unsafe or oversized jobId/goalId values when building the login redirect path', async () => {
+    mockGetAppSessionStateResult.mockResolvedValueOnce({
+      status: 'unauthenticated',
+      data: null,
+    });
+    await expect(
+      OnboardingClarifyPage({
+        searchParams: Promise.resolve({
+          goalId: `${GOAL_ID}\r\nX-Injected:1`,
+          jobId: JOB_ID,
+        }),
+      }),
+    ).rejects.toThrow('NEXT_REDIRECT:/login');
+    expect(mockRedirect).toHaveBeenCalledWith('/login');
+
+    mockDispatchM05Operation.mockResolvedValueOnce(CONFIRMED_GOAL);
+    const tree = await OnboardingClarifyPage({
+      searchParams: Promise.resolve({ goalId: GOAL_ID }),
+    });
+    render(tree);
+    const passedProps = mockGoalClarifyForm.mock.calls.at(
+      -1,
+    )?.[0] as GoalClarifyFormProps;
+
+    mockGetSession.mockResolvedValueOnce({ data: { session: null } });
+    const oversizedJobId = 'j'.repeat(600);
+    const expectedGoalOnlyRedirect = `/login?next=${encodeURIComponent(
+      `/onboarding/clarify?goalId=${GOAL_ID}`,
+    )}`;
+    await expect(
+      passedProps.invoke('getJobStatus', { jobId: oversizedJobId }),
+    ).rejects.toThrow(`NEXT_REDIRECT:${expectedGoalOnlyRedirect}`);
   });
 });
