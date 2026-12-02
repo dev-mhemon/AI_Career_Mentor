@@ -263,8 +263,12 @@ export const en = {
         'There is no open draft for this roadmap. View the current locked version instead.',
       PROFILE_INCOMPLETE:
         'Complete your profile and confirm a career goal before generating a roadmap.',
+      GOAL_NOT_CONFIRMED:
+        'Confirm your career goal and target level before generating a roadmap.',
       LEVEL_NOT_CONFIRMED:
         'Confirm your target career level (Junior, Mid, or Senior) before generating a roadmap.',
+      ROADMAP_EXISTS_FOR_GOAL:
+        'A roadmap already exists for this career goal. Open the existing roadmap instead of creating a duplicate.',
       FEATURE_DISABLED:
         'Roadmap generation is currently unavailable. Your existing roadmaps, versions, and progress remain accessible.',
       RATE_LIMIT_EXCEEDED:
@@ -1060,13 +1064,35 @@ export const en = {
       roleOptionsAria: 'Career role options',
       noMatchingRoleAlert:
         'We could not find a matching role for this goal. Go back and reword it.',
+      targetLevelLabel: 'Target career level',
+      targetLevelPlaceholder: 'Select level',
+      targetLevelError: 'Select your target career level before confirming.',
+      targetLevelHint:
+        'Review or adjust the target career level for your roadmap before confirming.',
+      suggestedLevelBadge: 'AI suggested: {level}',
       confirmRoleButton: 'Confirm Role',
       confirmingButton: 'Confirming...',
       confirmedHeading: 'Goal confirmed',
+      confirmedRoleLabel: 'Confirmed role',
+      confirmedLevelLabel: 'Target level',
       confirmedBodyWithRole:
         '“{goal}” is confirmed as {role}. Generate your personalized roadmap draft now, or manage your goals in Career Profile.',
+      confirmedBodyWithRoleAndLevel:
+        '“{goal}” is confirmed as {role} ({level}). Generate your personalized roadmap now or skip to your dashboard.',
+      confirmedBodyWithLevelOnly:
+        '“{goal}” is confirmed at the {level} level. Generate your personalized roadmap now or skip to your dashboard.',
       confirmedBodyWithoutRole:
         '“{goal}” is confirmed. Generate your personalized roadmap draft now, or manage your goals in Career Profile.',
+      skipToDashboard: 'Skip to Dashboard',
+      existingRoadmapTitle: 'Roadmap already exists for this goal',
+      existingRoadmapBody:
+        'A roadmap is already linked to this confirmed career goal. Open it directly instead of generating a duplicate.',
+      openExistingRoadmap: 'Open Existing Roadmap',
+      openRoadmaps: 'Open Roadmaps',
+      resumingJobNotice: 'Resuming your in-progress roadmap generation.',
+      jobUnavailableTitle: 'Generation task unavailable',
+      jobUnavailableMessage:
+        'We could not verify or resume this roadmap generation task. Your confirmed career goal is preserved — you can start a fresh generation below or open Roadmaps.',
       goToCareerProfile: 'Go to Career Profile',
       discontinuedHeading: 'Goal discontinued',
       discontinuedBody:

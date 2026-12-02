@@ -6,8 +6,10 @@ import { useRouter } from 'next/navigation';
 import {
   archiveRoadmap,
   focusRoadmap,
+  listCareerGoals,
   listRoadmaps,
   type ArchiveRoadmapResponseDTO,
+  type CareerGoalResponse,
   type CareerLevel,
   type FocusSwitchResponseDTO,
   type RoadmapListResponseDTO,
@@ -22,6 +24,7 @@ import {
 import { formatNumber, useI18n, type TranslateFn } from '@/lib/i18n';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { CareerCard, CareerCardGroup } from '@/components/ui/career-card';
 import { cn } from '@/components/ui/cn';
 import {
   CheckCircleIcon,
@@ -32,6 +35,7 @@ import {
 import { Modal } from '@/components/ui/modal';
 import { Toast } from '@/components/ui/toast';
 import { HoursPromptModal } from '@/components/learning/hours-prompt-modal';
+import { RoadmapGenerateHandoff } from './roadmap-generate-handoff';
 
 function roadmapSortBucket(roadmap: RoadmapSummaryDTO): number {
   if (roadmap.status !== 'archived' && roadmap.is_focus) return 0;
@@ -183,9 +187,22 @@ export interface RoadmapsHubViewProps {
   featureEnabled?: boolean;
   preferredDailyHours?: number | null;
   initialPage?: RoadmapListResponseDTO;
+  initialConfirmedGoals?: CareerGoalResponse[];
 }
 
 type HubFilter = 'all' | RoadmapStatus;
+
+type ConfirmedGoalsFetchState =
+  | {
+      key: string;
+      status: 'loaded';
+      goals: CareerGoalResponse[];
+    }
+  | {
+      key: string;
+      status: 'error';
+      error: ApiErrorSource;
+    };
 
 type HubFetchState =
   | {
@@ -353,6 +370,7 @@ export function RoadmapsHubView({
   featureEnabled = true,
   preferredDailyHours = null,
   initialPage,
+  initialConfirmedGoals,
 }: RoadmapsHubViewProps) {
   const { locale, messages, t } = useI18n();
   const router = useRouter();
@@ -364,11 +382,18 @@ export function RoadmapsHubView({
     archived: null,
   });
   const requestGenRef = useRef(0);
+  const goalsRequestGenRef = useRef(0);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
 
   const [filter, setFilter] = useState<HubFilter>('all');
   const [reloadTick, setReloadTick] = useState(0);
+  const [goalsReloadTick, setGoalsReloadTick] = useState(0);
   const [fetchState, setFetchState] = useState<HubFetchState | null>(null);
+  const [goalsFetchState, setGoalsFetchState] =
+    useState<ConfirmedGoalsFetchState | null>(null);
+  const [selectedEmptyGoalId, setSelectedEmptyGoalId] = useState<string | null>(
+    null,
+  );
   const [savedCounts, setSavedCounts] = useState<SavedCountsState>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [actionErrorSource, setActionErrorSource] =
@@ -551,6 +576,118 @@ export function RoadmapsHubView({
     activeState?.status === 'error'
       ? resolveApiError(activeState.error, { locale, messages })
       : null;
+
+  const shouldLoadConfirmedGoals =
+    filter === 'all' && activeState?.status === 'loaded' && items.length === 0;
+  const goalsKey = `${accessToken}:${reloadTick}:${goalsReloadTick}`;
+  const seededGoals =
+    initialConfirmedGoals && reloadTick === 0 && goalsReloadTick === 0
+      ? initialConfirmedGoals
+      : null;
+
+  useEffect(() => {
+    if (!shouldLoadConfirmedGoals || seededGoals) {
+      return;
+    }
+
+    let active = true;
+    const goalsGen = ++goalsRequestGenRef.current;
+    const controller = new AbortController();
+
+    async function loadAllConfirmedGoals() {
+      const collected: CareerGoalResponse[] = [];
+      let cursor: string | undefined;
+      const seenCursors = new Set<string>();
+      for (let page = 0; page < 5; page += 1) {
+        const res = await listCareerGoals(
+          accessToken,
+          {
+            status: 'confirmed',
+            limit: 100,
+            ...(cursor ? { cursor } : {}),
+          },
+          { signal: controller.signal },
+        );
+        if (
+          !active ||
+          controller.signal.aborted ||
+          goalsGen !== goalsRequestGenRef.current
+        ) {
+          return;
+        }
+        collected.push(...res.items);
+        const next = res.meta?.next_cursor;
+        if (!next || seenCursors.has(next)) {
+          break;
+        }
+        seenCursors.add(next);
+        cursor = next;
+      }
+      if (
+        !active ||
+        controller.signal.aborted ||
+        goalsGen !== goalsRequestGenRef.current
+      ) {
+        return;
+      }
+      setGoalsFetchState({
+        key: goalsKey,
+        status: 'loaded',
+        goals: collected,
+      });
+    }
+
+    void loadAllConfirmedGoals().catch((err) => {
+      if (
+        !active ||
+        controller.signal.aborted ||
+        goalsGen !== goalsRequestGenRef.current
+      ) {
+        return;
+      }
+      setGoalsFetchState({
+        key: goalsKey,
+        status: 'error',
+        error: rawApiError(err),
+      });
+    });
+
+    return () => {
+      active = false;
+      goalsRequestGenRef.current += 1;
+      controller.abort();
+    };
+  }, [accessToken, goalsKey, seededGoals, shouldLoadConfirmedGoals]);
+
+  const activeGoalsState =
+    goalsFetchState && goalsFetchState.key === goalsKey
+      ? goalsFetchState
+      : seededGoals
+        ? {
+            key: goalsKey,
+            status: 'loaded' as const,
+            goals: seededGoals,
+          }
+        : null;
+
+  const goalsLoading = shouldLoadConfirmedGoals && activeGoalsState === null;
+  const goalsLoadError =
+    activeGoalsState?.status === 'error'
+      ? resolveApiError(activeGoalsState.error, { locale, messages })
+      : null;
+  const confirmedGoals =
+    activeGoalsState?.status === 'loaded' ? activeGoalsState.goals : [];
+  const unlinkedConfirmedGoals = confirmedGoals.filter(
+    (goal): goal is CareerGoalResponse & { target_level: CareerLevel } =>
+      goal.status === 'confirmed' &&
+      goal.roadmap_id === null &&
+      goal.target_level !== null,
+  );
+  const selectedEmptyGoal =
+    unlinkedConfirmedGoals.length === 1
+      ? unlinkedConfirmedGoals[0]
+      : (unlinkedConfirmedGoals.find((g) => g.id === selectedEmptyGoalId) ??
+        null);
 
   const handleLoadMore = async () => {
     if (
@@ -936,30 +1073,221 @@ export function RoadmapsHubView({
             {loadError.message}
           </Alert>
         ) : items.length === 0 ? (
-          <div className="flex flex-col items-start gap-3 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs">
-            <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-default bg-surface-subtle text-text-brand">
-              <CompassIcon className="h-5 w-5" aria-hidden="true" />
-            </span>
-            <h2 className="text-heading-sm font-semibold text-text-primary">
-              {filter === 'all'
-                ? t('roadmap.hub.emptyAllTitle')
-                : filter === 'locked'
+          filter !== 'all' ? (
+            <div className="flex flex-col items-start gap-3 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs">
+              <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-default bg-surface-subtle text-text-brand">
+                <CompassIcon className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <h2 className="text-heading-sm font-semibold text-text-primary">
+                {filter === 'locked'
                   ? t('roadmap.hub.emptyLockedTitle')
                   : filter === 'draft'
                     ? t('roadmap.hub.emptyDraftTitle')
                     : t('roadmap.hub.emptyArchivedTitle')}
-            </h2>
-            <p className="text-body-sm text-text-secondary">
-              {filter === 'all'
-                ? t('roadmap.hub.emptyAllDescription')
-                : t('roadmap.hub.emptyFilteredDescription')}
-            </p>
-            {filter === 'all' && (
-              <Link href="/career-profile" className={primaryLinkClass}>
+              </h2>
+              <p className="text-body-sm text-text-secondary">
+                {t('roadmap.hub.emptyFilteredDescription')}
+              </p>
+            </div>
+          ) : goalsLoading ? (
+            <div
+              aria-busy="true"
+              aria-live="polite"
+              role="status"
+              className="flex flex-col gap-3 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs"
+            >
+              <span className="sr-only">{t('roadmap.hub.loadingGoalsSr')}</span>
+              <div
+                aria-hidden="true"
+                className="h-5 w-1/3 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none"
+              />
+              <div
+                aria-hidden="true"
+                className="h-4 w-2/3 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none"
+              />
+              <div
+                aria-hidden="true"
+                className="h-11 w-48 rounded bg-skeleton-base motion-safe:animate-pulse motion-reduce:animate-none"
+              />
+            </div>
+          ) : goalsLoadError ? (
+            <div className="flex flex-col items-start gap-4 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs">
+              <Alert
+                variant="error_retryable"
+                role="alert"
+                title={t('roadmap.hub.goalsLoadErrorTitle')}
+                retryAfterSeconds={goalsLoadError.retryAfterSeconds}
+                onRetry={() => setGoalsReloadTick((prev) => prev + 1)}
+                className="w-full"
+              >
+                {goalsLoadError.message}
+              </Alert>
+              <Link
+                href="/career-profile"
+                className={cn(secondaryLinkClass, 'min-h-11')}
+              >
                 {t('roadmap.hub.manageGoalsCta')}
               </Link>
-            )}
-          </div>
+            </div>
+          ) : unlinkedConfirmedGoals.length > 0 ? (
+            <div
+              data-testid="hub-confirmed-goals-empty-state"
+              className="flex flex-col gap-5 rounded-xl border border-teal-200/80 bg-surface-raised p-6 shadow-xs dark:border-teal-800/70"
+            >
+              <div className="flex items-start gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-teal-200/80 bg-teal-50/70 text-text-brand dark:border-teal-800 dark:bg-teal-950/50">
+                  <CompassIcon className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-heading-sm font-semibold text-text-primary">
+                    {t('roadmap.hub.emptyConfirmedTitle')}
+                  </h2>
+                  <p className="mt-1 text-body-sm text-text-secondary">
+                    {unlinkedConfirmedGoals.length === 1
+                      ? t('roadmap.hub.emptyConfirmedSingleDescription')
+                      : t('roadmap.hub.emptyConfirmedMultiDescription')}
+                  </p>
+                </div>
+              </div>
+
+              {unlinkedConfirmedGoals.length === 1 ? (
+                <div className="flex flex-col gap-2 rounded-xl border border-border-default bg-surface-subtle/60 p-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      dir="auto"
+                      className="text-heading-sm font-semibold text-text-primary"
+                    >
+                      {unlinkedConfirmedGoals[0].proposed_role?.name ??
+                        unlinkedConfirmedGoals[0].goal_text}
+                    </span>
+                    <span className="inline-flex items-center rounded-full border border-border-default bg-surface-default px-2.5 py-0.5 text-caption font-medium text-text-secondary">
+                      {t('roadmap.hub.goalLevelBadge', {
+                        level: t(
+                          LEVEL_LABEL_KEYS[
+                            unlinkedConfirmedGoals[0].target_level
+                          ],
+                        ),
+                      })}
+                    </span>
+                  </div>
+                  {unlinkedConfirmedGoals[0].proposed_role?.name &&
+                    unlinkedConfirmedGoals[0].proposed_role.name.toLowerCase() !==
+                      unlinkedConfirmedGoals[0].goal_text.toLowerCase() && (
+                      <p
+                        dir="auto"
+                        className="text-body-sm text-text-secondary"
+                      >
+                        {unlinkedConfirmedGoals[0].goal_text}
+                      </p>
+                    )}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <CareerCardGroup
+                    label={t('roadmap.hub.selectGoalGroupAria')}
+                    className="grid grid-cols-1 gap-3 md:grid-cols-2"
+                  >
+                    {unlinkedConfirmedGoals.map((goal) => {
+                      const roleTitle =
+                        goal.proposed_role?.name ?? goal.goal_text;
+                      const showOriginalText =
+                        Boolean(goal.proposed_role?.name) &&
+                        goal.proposed_role?.name.toLowerCase() !==
+                          goal.goal_text.toLowerCase();
+                      return (
+                        <CareerCard
+                          key={goal.id}
+                          title={roleTitle}
+                          level={goal.target_level}
+                          status="confirmed"
+                          selected={selectedEmptyGoalId === goal.id}
+                          onSelect={() => setSelectedEmptyGoalId(goal.id)}
+                          className="min-h-[112px]"
+                        >
+                          {showOriginalText ? (
+                            <span
+                              dir="auto"
+                              className="mt-1 block text-caption text-text-muted"
+                            >
+                              {goal.goal_text}
+                            </span>
+                          ) : null}
+                        </CareerCard>
+                      );
+                    })}
+                  </CareerCardGroup>
+                  {!selectedEmptyGoal && (
+                    <p
+                      role="status"
+                      className="text-body-sm font-medium text-text-secondary"
+                    >
+                      {t('roadmap.hub.selectGoalPrompt')}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <RoadmapGenerateHandoff
+                key={selectedEmptyGoal?.id ?? 'unselected-goal'}
+                accessToken={accessToken}
+                careerGoalId={selectedEmptyGoal?.id ?? ''}
+                targetLevel={selectedEmptyGoal?.target_level ?? 'junior'}
+                levelConfirmed={Boolean(selectedEmptyGoal)}
+                featureEnabled={featureEnabled}
+                disabled={!selectedEmptyGoal}
+                buttonSize="lg"
+                buttonLabel={t('roadmap.generate.primaryOnboardingCta')}
+                profileRecoveryHref="/onboarding"
+                manageRoadmapsHref="/career-profile"
+                goalRecoveryHref="/career-profile"
+                secondaryAction={
+                  <Link
+                    href="/career-profile"
+                    className={cn(
+                      secondaryLinkClass,
+                      'min-h-11 w-full sm:w-auto',
+                    )}
+                  >
+                    {t('roadmap.hub.manageGoalsCta')}
+                  </Link>
+                }
+                onRefreshGoal={() => setGoalsReloadTick((prev) => prev + 1)}
+                onReconcileExistingRoadmap={() => {
+                  setReloadTick((prev) => prev + 1);
+                  setGoalsReloadTick((prev) => prev + 1);
+                }}
+              />
+            </div>
+          ) : (
+            <div className="flex flex-col items-start gap-3 rounded-xl border border-border-default bg-surface-raised p-6 shadow-xs">
+              <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-default bg-surface-subtle text-text-brand">
+                <CompassIcon className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <h2 className="text-heading-sm font-semibold text-text-primary">
+                {t('roadmap.hub.emptyAllTitle')}
+              </h2>
+              <p className="text-body-sm text-text-secondary">
+                {t('roadmap.hub.emptyAllDescription')}
+              </p>
+              <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+                <Link
+                  href="/career-profile"
+                  className={cn(primaryLinkClass, 'min-h-11 w-full sm:w-auto')}
+                >
+                  {t('roadmap.hub.manageGoalsCta')}
+                </Link>
+                <Link
+                  href="/onboarding"
+                  className={cn(
+                    secondaryLinkClass,
+                    'min-h-11 w-full sm:w-auto',
+                  )}
+                >
+                  {t('roadmap.hub.startOnboardingCta')}
+                </Link>
+              </div>
+            </div>
+          )
         ) : (
           <>
             <ul className="grid grid-cols-1 gap-4 md:grid-cols-2">

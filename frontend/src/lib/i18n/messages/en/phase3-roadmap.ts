@@ -145,6 +145,19 @@ export const enRoadmap = {
       emptyArchivedTitle: 'No archived roadmaps found',
       emptyAllDescription:
         'Complete your profile and confirm a career goal to generate your first personalized roadmap draft.',
+      emptyConfirmedTitle: 'Ready to build your roadmap',
+      emptyConfirmedSingleDescription:
+        'Your career goal is confirmed. Generate your personalized draft roadmap now.',
+      emptyConfirmedMultiDescription:
+        'Select one of your confirmed career goals below to generate its personalized draft roadmap.',
+      selectGoalGroupAria:
+        'Confirmed career goals ready for roadmap generation',
+      selectGoalPrompt:
+        'Select a confirmed career goal above before starting roadmap generation.',
+      loadingGoalsSr: 'Checking your confirmed career goals...',
+      goalsLoadErrorTitle: 'Could not check confirmed career goals',
+      goalLevelBadge: 'Target: {level}',
+      startOnboardingCta: 'Set Up Career Goal',
       emptyFilteredDescription:
         'Switch status tabs to view roadmaps in another stage.',
       viewArchive: 'View Archive',
@@ -176,6 +189,7 @@ export const enRoadmap = {
     },
     generate: {
       buttonLabel: 'Generate Roadmap Draft',
+      primaryOnboardingCta: 'Generate My Roadmap Now',
       startingLoading: 'Starting generation...',
       loadingTitle: 'Generating your roadmap draft',
       pausedTitle: 'Roadmap generation paused',
@@ -183,6 +197,26 @@ export const enRoadmap = {
         'New roadmap generation is currently disabled. Your existing roadmaps, versions, and learning progress remain accessible.',
       missingIdError:
         'Your roadmap was generated, but its identifier was missing. Open Roadmaps to view it.',
+      invalidResultError:
+        'Your roadmap generation result could not be verified. Open Roadmaps to check your status or try again.',
+      jobUnavailableError:
+        'This roadmap generation task is no longer available or cannot be verified. Your confirmed career goal is preserved.',
+      completeProfileLink: 'Complete Profile',
+      missingProfileFieldsPrefix: 'Missing profile details: {fields}.',
+      manageRoadmapsLink: 'Manage Roadmaps',
+      manageGoalsLink: 'Manage Goals',
+      reviewGoalLink: 'Review & Confirm Goal',
+      openExistingRoadmapLink: 'Open Existing Roadmap',
+      startFreshAttempt: 'Start Fresh Generation',
+      missingFieldLabels: {
+        current_role: 'Current role',
+        experience_level: 'Experience level',
+        existing_skills: 'Skills',
+        learning_preference: 'Learning preference',
+        preferred_daily_hours: 'Daily study hours',
+        timezone: 'Timezone',
+        active_career_goal: 'Confirmed career goal',
+      },
     },
     draft: {
       loadingSr: 'Loading roadmap draft...',

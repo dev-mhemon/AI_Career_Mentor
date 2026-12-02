@@ -961,6 +961,7 @@ export function createCareerGoal(
 export async function listCareerGoals(
   accessToken: string,
   query: ListCareerGoalsQuery = {},
+  options?: AuthStateRequestOptions,
 ): Promise<CareerGoalListResponse> {
   const params = new URLSearchParams();
   if (query.status) params.set('status', query.status);
@@ -970,6 +971,12 @@ export async function listCareerGoals(
   const { data, meta } = await apiFetchEnvelope<CareerGoalResponse[]>(
     `/career/goals${qs ? `?${qs}` : ''}`,
     accessToken,
+    {
+      ...(options?.timeoutMs !== undefined
+        ? { timeoutMs: options.timeoutMs }
+        : {}),
+      ...(options?.signal ? { signal: options.signal } : {}),
+    },
   );
   const m = meta as Partial<PageMetaDTO> | null;
   if (

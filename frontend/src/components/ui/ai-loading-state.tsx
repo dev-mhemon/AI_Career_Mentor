@@ -39,6 +39,10 @@ export interface AILoadingStateProps {
   pollJobStatus?: (jobId: string, signal: AbortSignal) => Promise<JobStatusDTO>;
   /** Invoked once when polling transitions to `succeeded` with a non-null `result_ref`. */
   onJobSucceeded?: (resultRef: JobResultRefDTO, status: JobStatusDTO) => void;
+  /** Invoked when polling reaches any terminal server status (`succeeded` or `failed`), including missing `result_ref`. */
+  onJobTerminal?: (status: JobStatusDTO) => void;
+  /** Invoked when a poll request fails (e.g., `404 JOB_NOT_FOUND` or transient network failure). */
+  onJobPollError?: (error: unknown) => void;
   /** Invoked when the learner activates Retry on `failed_retryable`. */
   onRetryJob?: () => void;
   /** Number of skeleton lines in `full_section_skeleton` variant to prevent layout shift. */
@@ -98,6 +102,8 @@ export function AILoadingState({
   accessToken,
   pollJobStatus,
   onJobSucceeded,
+  onJobTerminal,
+  onJobPollError,
   onRetryJob,
   skeletonCount = 3,
   className,
@@ -109,11 +115,15 @@ export function AILoadingState({
   );
 
   const onJobSucceededRef = useRef(onJobSucceeded);
+  const onJobTerminalRef = useRef(onJobTerminal);
+  const onJobPollErrorRef = useRef(onJobPollError);
   const pollJobStatusRef = useRef(pollJobStatus);
   const jobRef = useRef(job);
 
   useEffect(() => {
     onJobSucceededRef.current = onJobSucceeded;
+    onJobTerminalRef.current = onJobTerminal;
+    onJobPollErrorRef.current = onJobPollError;
     pollJobStatusRef.current = pollJobStatus;
     jobRef.current = job;
   });
@@ -137,14 +147,14 @@ export function AILoadingState({
 
   const isServerTerminal =
     effectiveRawStatus === 'succeeded' || effectiveRawStatus === 'failed';
-  const activePollFailure =
+  const resolvedPollFailure =
     !isServerTerminal &&
     pollFailure &&
     pollFailure.jobId === job.job_id &&
     pollFailure.accessToken === accessToken
-      ? (resolveApiError(pollFailure.error, { locale, messages })?.message ??
-        null)
+      ? resolveApiError(pollFailure.error, { locale, messages })
       : null;
+  const activePollFailure = resolvedPollFailure?.message ?? null;
 
   const uiState: AILoadingUIState = activePollFailure
     ? 'failed_retryable'
@@ -203,12 +213,14 @@ export function AILoadingState({
         });
 
         if (nextStatus.status === 'succeeded') {
+          onJobTerminalRef.current?.(nextStatus);
           if (nextStatus.result_ref) {
             onJobSucceededRef.current?.(nextStatus.result_ref, nextStatus);
           }
           return;
         }
         if (nextStatus.status === 'failed') {
+          onJobTerminalRef.current?.(nextStatus);
           return;
         }
         timerId = setTimeout(() => {
@@ -227,6 +239,7 @@ export function AILoadingState({
           accessToken,
           error: rawApiError(error),
         });
+        onJobPollErrorRef.current?.(error);
       }
     };
 
@@ -272,11 +285,14 @@ export function AILoadingState({
     /your information has been saved/i.test(statusText) ||
     statusText.includes(savedReassuranceText);
 
-  const isPollRecovery = Boolean(activePollFailure);
+  const isPollRecovery = Boolean(
+    resolvedPollFailure && resolvedPollFailure.retryable,
+  );
   const canRetry =
     uiState === 'failed_retryable' &&
     (isPollRecovery ||
-      (Boolean(onRetryJob) &&
+      (!activePollFailure &&
+        Boolean(onRetryJob) &&
         (effectiveRetryable || Boolean(effectiveError?.retryable))));
 
   const handleRetry = () => {
