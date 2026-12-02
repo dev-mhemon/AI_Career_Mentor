@@ -3,12 +3,14 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import type { ReactNode } from 'react';
 import {
   ApiError,
+  NetworkError,
   type CareerGoalResponse,
   type GoalStatus,
   type ProfileResponse,
 } from '@/lib/api/client';
 import {
   mapApiError,
+  mappedApiErrorSource,
   toActionFailure,
   type M05Invoke,
 } from '@/lib/api/error-mapper';
@@ -2118,6 +2120,577 @@ describe('Screen 14 — CareerProfileView', () => {
       });
       expect(
         screen.getByRole('region', { name: 'Review and confirm career goal' }),
+      ).toBeInTheDocument();
+    });
+
+    it('preserves goalId on transient HTTP 500 or network recovery failure and restores Step 2 with persisted selections on Retry', async () => {
+      const recoveredGoal = goal(
+        UUID_AWAITING,
+        'awaiting_confirmation',
+        'Backend developer',
+        {
+          proposed_role: { canonical_role_id: 'r-be', name: 'Backend Development' },
+          alternative_roles: [
+            {
+              canonical_role_id: 'r-fs',
+              name: 'Full-Stack Development',
+              rationale: null,
+            },
+          ],
+          suggested_level: 'junior',
+        },
+      );
+
+      // Seed previously selected role & level before transient refresh failure
+      window.sessionStorage.setItem(
+        'mentor_pending_goal_roles:u-retry-recover',
+        JSON.stringify({ [UUID_AWAITING]: 'r-fs' }),
+      );
+      window.sessionStorage.setItem(
+        'mentor_pending_goal_levels:u-retry-recover',
+        JSON.stringify({ [UUID_AWAITING]: 'senior' }),
+      );
+      window.history.replaceState(
+        null,
+        '',
+        `/career-profile?goalId=${UUID_AWAITING}`,
+      );
+
+      let attempt = 0;
+      const invoke = makeInvoke((op, input) => {
+        if (op === 'getCareerGoal') {
+          expect(input).toEqual({ id: UUID_AWAITING });
+          attempt += 1;
+          if (attempt === 1) {
+            return toActionFailure(new NetworkError(), 'en', en);
+          }
+          return { ok: true, data: recoveredGoal };
+        }
+        return { ok: true, data: {} };
+      });
+
+      const initialServerErr = mappedApiErrorSource(
+        mapApiError(new ApiError(500, 'Server down', 'INTERNAL_ERROR'), {
+          locale: 'en',
+          messages: en,
+        }),
+      );
+
+      render(
+        <CareerProfileView
+          initialGoals={[recoveredGoal]}
+          initialClarifyingGoal={null}
+          initialRecoveryGoalId={UUID_AWAITING}
+          initialRecoveryError={initialServerErr}
+          shouldCleanGoalIdParam={false}
+          profile={PROFILE}
+          userId="u-retry-recover"
+          invoke={invoke}
+        />,
+      );
+
+      // Transient HTTP 500 preserves ?goalId= and renders retryable alert
+      expect(window.location.search).toBe(`?goalId=${UUID_AWAITING}`);
+      expect(screen.getByRole('alert')).toHaveTextContent(en.errors.serverError);
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+
+      // First retry hits transient NetworkError -> MUST still keep ?goalId= and update alert
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await waitFor(() =>
+        expect(screen.getByRole('alert')).toHaveTextContent(en.errors.network),
+      );
+      expect(window.location.search).toBe(`?goalId=${UUID_AWAITING}`);
+
+      // Second retry succeeds -> opens Step 2 with persisted role & level, clears alert, keeps ?goalId=
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      const region = await screen.findByRole('region', {
+        name: 'Review and confirm career goal',
+      });
+      expect(within(region).getByText('Step 2 of 2')).toBeInTheDocument();
+      expect(
+        within(region).getByRole('radio', { name: /Full-Stack Development/i }),
+      ).toHaveAttribute('aria-checked', 'true');
+      expect(
+        within(region).getByLabelText(/target career level/i),
+      ).toHaveValue('senior');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(window.location.search).toBe(`?goalId=${UUID_AWAITING}`);
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    it('cleans goalId if a recovery retry receives a definitive 404 or if the user cancels recovery', async () => {
+      window.history.replaceState(
+        null,
+        '',
+        `/career-profile?goalId=${UUID_AWAITING}`,
+      );
+      const invoke = makeInvoke((op) => {
+        if (op === 'getCareerGoal') {
+          return toActionFailure(
+            new ApiError(404, 'Not found', 'RESOURCE_NOT_FOUND'),
+            'en',
+            en,
+          );
+        }
+        return { ok: true, data: {} };
+      });
+      const initialNetErr = mappedApiErrorSource(
+        mapApiError(new NetworkError(), { locale: 'en', messages: en }),
+      );
+
+      const first = render(
+        <CareerProfileView
+          initialGoals={[]}
+          initialClarifyingGoal={null}
+          initialRecoveryGoalId={UUID_AWAITING}
+          initialRecoveryError={initialNetErr}
+          shouldCleanGoalIdParam={false}
+          profile={PROFILE}
+          userId="u-retry-404"
+          invoke={invoke}
+        />,
+      );
+
+      expect(window.location.search).toBe(`?goalId=${UUID_AWAITING}`);
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(window.location.search).toBe(''));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      first.unmount();
+
+      // Cancel action on transient recovery error also dismisses alert and cleans ?goalId=
+      window.history.replaceState(
+        null,
+        '',
+        `/career-profile?goalId=${UUID_AWAITING}`,
+      );
+      render(
+        <CareerProfileView
+          initialGoals={[]}
+          initialClarifyingGoal={null}
+          initialRecoveryGoalId={UUID_AWAITING}
+          initialRecoveryError={initialNetErr}
+          shouldCleanGoalIdParam={false}
+          profile={PROFILE}
+          userId="u-retry-cancel"
+          invoke={invoke}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(window.location.search).toBe('');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('ignores a stale popstate history lookup that resolves after the user opens a different goal', async () => {
+      const UUID_NONLOCAL = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      const localGoal = goal(
+        UUID_AWAITING,
+        'awaiting_confirmation',
+        'Local Backend Goal',
+        {
+          proposed_role: { canonical_role_id: 'r-be', name: 'Backend Development' },
+          suggested_level: 'mid',
+        },
+      );
+      const nonlocalGoal = goal(
+        UUID_NONLOCAL,
+        'awaiting_confirmation',
+        'Stale History Cloud Goal',
+        {
+          proposed_role: { canonical_role_id: 'r-cloud', name: 'Cloud Engineering' },
+          suggested_level: 'senior',
+        },
+      );
+
+      let resolveStaleLookup!: (value: {
+        ok: true;
+        data: CareerGoalResponse;
+      }) => void;
+      const invoke = makeInvoke((op, input) => {
+        if (op === 'getCareerGoal') {
+          expect(input).toEqual({ id: UUID_NONLOCAL });
+          return new Promise((resolve) => {
+            resolveStaleLookup = resolve;
+          });
+        }
+        return { ok: true, data: {} };
+      });
+
+      render(
+        <CareerProfileView
+          initialGoals={[localGoal]}
+          profile={PROFILE}
+          userId="u-popstate-open"
+          invoke={invoke}
+        />,
+      );
+
+      // 1. Browser Back/Forward lands on a nonlocal goal -> starts async EP-C03 lookup
+      window.history.replaceState(
+        null,
+        '',
+        `/career-profile?goalId=${UUID_NONLOCAL}`,
+      );
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      await waitFor(() => expect(typeof resolveStaleLookup).toBe('function'));
+
+      // 2. Before history lookup returns, user explicitly opens localGoal
+      const localRow = screen.getByText('Local Backend Goal').closest('li')!;
+      fireEvent.click(
+        within(localRow).getByRole('button', { name: 'Review & confirm' }),
+      );
+      expect(window.location.search).toBe(`?goalId=${UUID_AWAITING}`);
+      const openRegion = screen.getByRole('region', {
+        name: 'Review and confirm career goal',
+      });
+      expect(
+        within(openRegion).getByRole('radio', { name: /Backend Development/i }),
+      ).toBeInTheDocument();
+
+      // 3. Stale history lookup resolves -> MUST NOT replace the panel or desync the URL
+      await act(async () => {
+        resolveStaleLookup({ ok: true, data: nonlocalGoal });
+      });
+
+      const stillOpenRegion = screen.getByRole('region', {
+        name: 'Review and confirm career goal',
+      });
+      expect(
+        within(stillOpenRegion).getByRole('radio', { name: /Backend Development/i }),
+      ).toBeInTheDocument();
+      expect(
+        within(stillOpenRegion).queryByRole('radio', { name: /Cloud Engineering/i }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe(`?goalId=${UUID_AWAITING}`);
+    });
+
+    it('ignores a stale popstate history lookup that resolves after user-initiated panel close paths (onBack, confirm, edit, discontinue, Add goal)', async () => {
+      const UUID_NONLOCAL = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+      const localGoal = goal(
+        UUID_AWAITING,
+        'awaiting_confirmation',
+        'Local Editable Goal',
+        {
+          proposed_role: { canonical_role_id: 'r-be', name: 'Backend Development' },
+          suggested_level: 'mid',
+        },
+      );
+      const nonlocalGoal = goal(
+        UUID_NONLOCAL,
+        'awaiting_confirmation',
+        'Stale History Security Goal',
+        {
+          proposed_role: { canonical_role_id: 'r-sec', name: 'Security Engineering' },
+          suggested_level: 'senior',
+        },
+      );
+
+      const pendingResolvers: Array<
+        (value: { ok: true; data: CareerGoalResponse }) => void
+      > = [];
+      const invoke = makeInvoke((op, input) => {
+        if (op === 'getCareerGoal') {
+          return new Promise((resolve) => {
+            pendingResolvers.push(resolve);
+          });
+        }
+        if (op === 'confirmCareerGoal') {
+          return {
+            ok: true,
+            data: { ...localGoal, status: 'confirmed', target_level: 'mid' },
+          };
+        }
+        if (op === 'updateCareerGoal') {
+          const payload = input as { id: string; body: { goal_text: string } };
+          return {
+            ok: true,
+            data: { ...localGoal, goal_text: payload.body.goal_text },
+          };
+        }
+        if (op === 'deleteCareerGoal') {
+          return {
+            ok: true,
+            data: {
+              id: localGoal.id,
+              status: 'discontinued',
+              archived_roadmap_id: null,
+              new_focus_roadmap_id: null,
+            },
+          };
+        }
+        if (op === 'listCareerGoals') {
+          return {
+            ok: true,
+            data: {
+              items: [{ ...localGoal, status: 'discontinued' }],
+              meta: { limit: 100, next_cursor: null },
+            },
+          };
+        }
+        return { ok: true, data: {} };
+      });
+
+      const triggerNonlocalPopstate = async () => {
+        const beforeCount = pendingResolvers.length;
+        window.history.replaceState(
+          null,
+          '',
+          `/career-profile?goalId=${UUID_NONLOCAL}`,
+        );
+        act(() => {
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        });
+        await waitFor(() =>
+          expect(pendingResolvers.length).toBe(beforeCount + 1),
+        );
+        return pendingResolvers[pendingResolvers.length - 1]!;
+      };
+
+      // Path A: onBack close invalidates pending history fetch
+      const rA = render(
+        <CareerProfileView
+          initialGoals={[localGoal]}
+          profile={PROFILE}
+          userId="u-close-back"
+          invoke={invoke}
+        />,
+      );
+      fireEvent.click(
+        within(screen.getByText('Local Editable Goal').closest('li')!).getByRole(
+          'button',
+          { name: 'Review & confirm' },
+        ),
+      );
+      const resolveAfterBack = await triggerNonlocalPopstate();
+      fireEvent.click(screen.getByRole('button', { name: /back to goal/i }));
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+      await act(async () => {
+        resolveAfterBack({ ok: true, data: nonlocalGoal });
+      });
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+      rA.unmount();
+
+      // Path B: confirmation success invalidates pending history fetch
+      const rB = render(
+        <CareerProfileView
+          initialGoals={[localGoal]}
+          profile={PROFILE}
+          userId="u-close-confirm"
+          invoke={invoke}
+        />,
+      );
+      fireEvent.click(
+        within(screen.getByText('Local Editable Goal').closest('li')!).getByRole(
+          'button',
+          { name: 'Review & confirm' },
+        ),
+      );
+      const resolveAfterConfirm = await triggerNonlocalPopstate();
+      fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(window.location.search).toBe('');
+      await act(async () => {
+        resolveAfterConfirm({ ok: true, data: nonlocalGoal });
+      });
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+      rB.unmount();
+
+      // Path C: edit goal close path invalidates pending history fetch
+      const rC = render(
+        <CareerProfileView
+          initialGoals={[localGoal]}
+          profile={PROFILE}
+          userId="u-close-edit"
+          invoke={invoke}
+        />,
+      );
+      const editRow = screen.getByText('Local Editable Goal').closest('li')!;
+      fireEvent.click(
+        within(editRow).getByRole('button', { name: 'Review & confirm' }),
+      );
+      fireEvent.click(within(editRow).getByRole('button', { name: 'Edit goal text' }));
+      fireEvent.change(within(editRow).getByRole('textbox'), {
+        target: { value: 'Updated Backend Goal' },
+      });
+      const resolveAfterEdit = await triggerNonlocalPopstate();
+      fireEvent.click(within(editRow).getByRole('button', { name: /save/i }));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(window.location.search).toBe('');
+      await act(async () => {
+        resolveAfterEdit({ ok: true, data: nonlocalGoal });
+      });
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+      rC.unmount();
+
+      // Path D: discontinue goal close path invalidates pending history fetch
+      const rD = render(
+        <CareerProfileView
+          initialGoals={[localGoal]}
+          profile={PROFILE}
+          userId="u-close-discontinue"
+          invoke={invoke}
+        />,
+      );
+      const discRow = screen.getByText('Local Editable Goal').closest('li')!;
+      fireEvent.click(
+        within(discRow).getByRole('button', { name: 'Review & confirm' }),
+      );
+      fireEvent.click(
+        within(discRow).getByRole('button', { name: /discontinue goal/i }),
+      );
+      const resolveAfterDiscontinue = await triggerNonlocalPopstate();
+      fireEvent.click(
+        within(screen.getByRole('dialog')).getByRole('button', {
+          name: 'Discontinue goal',
+        }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(window.location.search).toBe('');
+      await act(async () => {
+        resolveAfterDiscontinue({ ok: true, data: nonlocalGoal });
+      });
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+      rD.unmount();
+
+      // Path E: clicking "Add a career goal" invalidates pending history fetch
+      render(
+        <CareerProfileView
+          initialGoals={[localGoal]}
+          profile={PROFILE}
+          userId="u-close-add"
+          invoke={invoke}
+        />,
+      );
+      const resolveAfterAdd = await triggerNonlocalPopstate();
+      fireEvent.click(screen.getByRole('button', { name: 'Add a career goal' }));
+      expect(
+        screen.getByRole('region', { name: /add a career goal/i }),
+      ).toBeInTheDocument();
+      expect(window.location.search).toBe('');
+      await act(async () => {
+        resolveAfterAdd({ ok: true, data: nonlocalGoal });
+      });
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+    });
+
+    it('still opens a nonlocal goal and handles back/forward normally on popstate when no intervening user action occurred', async () => {
+      const UUID_NONLOCAL = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+      const localGoal = goal(
+        UUID_AWAITING,
+        'awaiting_confirmation',
+        'Local Goal',
+        {
+          proposed_role: { canonical_role_id: 'r-be', name: 'Backend Development' },
+          suggested_level: 'mid',
+        },
+      );
+      const nonlocalGoal = goal(
+        UUID_NONLOCAL,
+        'awaiting_confirmation',
+        'Remote Paginated Goal',
+        {
+          proposed_role: { canonical_role_id: 'r-ml', name: 'ML Engineering' },
+          suggested_level: 'senior',
+        },
+      );
+
+      let resolveLookup!: (value: { ok: true; data: CareerGoalResponse }) => void;
+      const invoke = makeInvoke((op, input) => {
+        if (op === 'getCareerGoal') {
+          expect(input).toEqual({ id: UUID_NONLOCAL });
+          return new Promise((resolve) => {
+            resolveLookup = resolve;
+          });
+        }
+        return { ok: true, data: {} };
+      });
+
+      render(
+        <CareerProfileView
+          initialGoals={[localGoal]}
+          profile={PROFILE}
+          userId="u-popstate-normal"
+          invoke={invoke}
+        />,
+      );
+
+      // Forward to nonlocal goal -> deferred fetch resolves -> opens panel cleanly
+      window.history.replaceState(
+        null,
+        '',
+        `/career-profile?goalId=${UUID_NONLOCAL}`,
+      );
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      await waitFor(() => expect(typeof resolveLookup).toBe('function'));
+      await act(async () => {
+        resolveLookup({ ok: true, data: nonlocalGoal });
+      });
+
+      const region = await screen.findByRole('region', {
+        name: 'Review and confirm career goal',
+      });
+      expect(
+        within(region).getByRole('radio', { name: /ML Engineering/i }),
+      ).toBeInTheDocument();
+
+      // Back to /career-profile -> closes panel
+      window.history.replaceState(null, '', '/career-profile');
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+
+      // Forward to local goal -> reopens local goal synchronously
+      window.history.replaceState(
+        null,
+        '',
+        `/career-profile?goalId=${UUID_AWAITING}`,
+      );
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      const localRegion = screen.getByRole('region', {
+        name: 'Review and confirm career goal',
+      });
+      expect(
+        within(localRegion).getByRole('radio', { name: /Backend Development/i }),
       ).toBeInTheDocument();
     });
   });

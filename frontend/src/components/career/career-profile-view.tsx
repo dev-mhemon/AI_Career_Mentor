@@ -70,6 +70,34 @@ function isEditableGoalStatus(status: GoalStatus): boolean {
 }
 
 /**
+ * Classifies whether an `EP-C03` read failure definitively indicates the goal is
+ * unavailable (invalid, missing, or foreign), versus a transient failure (network
+ * error, HTTP 5xx, rate limit) where `?goalId=` should be retained for retry.
+ */
+function isDefinitiveGoalUnavailableError(error: {
+  status: number | null;
+  code?: string;
+}): boolean {
+  return (
+    error.code === 'RESOURCE_NOT_FOUND' ||
+    error.status === 404 ||
+    error.status === 403 ||
+    error.status === 400 ||
+    error.status === 422
+  );
+}
+
+function readCurrentUrlGoalId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const id = new URLSearchParams(window.location.search).get('goalId')?.trim();
+    return id && id.length > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Synchronizes strictly the `goalId` query parameter into the browser URL without adding
  * goal text, personal data, or tokens, while preserving Next.js App Router history state.
  */
@@ -338,6 +366,10 @@ export interface CareerProfileViewProps {
   initialNextCursor?: string | null;
   /** Eligible `clarifying` or `awaiting_confirmation` goal recovered server-side from `?goalId=<uuid>` (EP-C03). */
   initialClarifyingGoal?: CareerGoalResponse | null;
+  /** Valid `?goalId=<uuid>` whose server-side EP-C03 lookup failed transiently and can be retried. */
+  initialRecoveryGoalId?: string | null;
+  /** Serializable transient EP-C03 failure source associated with `initialRecoveryGoalId`. */
+  initialRecoveryError?: ApiErrorSource | null;
   /** True when the incoming URL carried an invalid, foreign, missing, or non-editable `goalId` that should be cleaned. */
   shouldCleanGoalIdParam?: boolean;
   profile: ProfileResponse | null;
@@ -355,6 +387,8 @@ export function CareerProfileView({
   initialGoals,
   initialNextCursor = null,
   initialClarifyingGoal = null,
+  initialRecoveryGoalId = null,
+  initialRecoveryError = null,
   shouldCleanGoalIdParam = false,
   profile: initialProfile,
   goalsError,
@@ -372,11 +406,15 @@ export function CareerProfileView({
     profile: ProfileResponse | null;
     nextCursor: string | null;
     clarifyingGoal: CareerGoalResponse | null;
+    recoveryGoalId: string | null;
+    recoveryError: ApiErrorSource | null;
   }>(() => ({
     goals: initialGoals,
     profile: initialProfile,
     nextCursor: initialNextCursor,
     clarifyingGoal: initialRecoverableGoal,
+    recoveryGoalId: initialRecoveryGoalId,
+    recoveryError: initialRecoveryError,
   }));
   const [goals, setGoals] = useState<CareerGoalResponse[]>(initialGoals);
   const [profile, setProfile] = useState<ProfileResponse | null>(initialProfile);
@@ -405,6 +443,21 @@ export function CareerProfileView({
   const selectedTargetLevelsRef = useRef<Record<string, CareerLevel>>({});
   const popstateRequestSeqRef = useRef(0);
   const skipNextUrlCloseSyncRef = useRef(false);
+  const mountedRef = useRef(true);
+  const retryingRecoveryRef = useRef(false);
+  const prevInitialClarifyingEffectRef = useRef<CareerGoalResponse | null>(
+    initialRecoverableGoal,
+  );
+  const [recoveryFailure, setRecoveryFailure] = useState<{
+    goalId: string;
+    errorSource: ApiErrorSource;
+  } | null>(() =>
+    initialRecoveryGoalId && initialRecoveryError && !initialRecoverableGoal
+      ? { goalId: initialRecoveryGoalId, errorSource: initialRecoveryError }
+      : null,
+  );
+  const recoveryFailureRef = useRef(recoveryFailure);
+  const [retryingRecovery, setRetryingRecovery] = useState(false);
   const [selectedTargetLevels, setSelectedTargetLevels] = useState<
     Record<string, CareerLevel>
   >({});
@@ -437,7 +490,9 @@ export function CareerProfileView({
     syncedInitialProps.goals !== initialGoals ||
     syncedInitialProps.profile !== initialProfile ||
     syncedInitialProps.nextCursor !== initialNextCursor ||
-    syncedInitialProps.clarifyingGoal !== initialRecoverableGoal
+    syncedInitialProps.clarifyingGoal !== initialRecoverableGoal ||
+    syncedInitialProps.recoveryGoalId !== initialRecoveryGoalId ||
+    syncedInitialProps.recoveryError !== initialRecoveryError
   ) {
     const goalsPropChanged =
       syncedInitialProps.goals !== initialGoals &&
@@ -453,13 +508,39 @@ export function CareerProfileView({
       (prevSyncedClarifying !== null &&
         initialRecoverableGoal !== null &&
         hasGoalSnapshotChanged(prevSyncedClarifying, initialRecoverableGoal));
+    const recoveryPropChanged =
+      syncedInitialProps.recoveryGoalId !== initialRecoveryGoalId ||
+      syncedInitialProps.recoveryError !== initialRecoveryError;
 
     setSyncedInitialProps({
       goals: initialGoals,
       profile: initialProfile,
       nextCursor: initialNextCursor,
       clarifyingGoal: initialRecoverableGoal,
+      recoveryGoalId: initialRecoveryGoalId,
+      recoveryError: initialRecoveryError,
     });
+
+    if (initialRecoverableGoal !== null) {
+      if (recoveryFailure !== null) {
+        setRecoveryFailure(null);
+      }
+      if (retryingRecovery) {
+        setRetryingRecovery(false);
+      }
+    } else if (recoveryPropChanged) {
+      if (initialRecoveryGoalId && initialRecoveryError && clarifyingGoal === null) {
+        setRecoveryFailure({
+          goalId: initialRecoveryGoalId,
+          errorSource: initialRecoveryError,
+        });
+      } else {
+        setRecoveryFailure(null);
+      }
+      if (retryingRecovery) {
+        setRetryingRecovery(false);
+      }
+    }
 
     if (
       clarifyingPropChanged &&
@@ -585,7 +666,29 @@ export function CareerProfileView({
   }, [rscGoalRevisions]);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const prev = prevInitialClarifyingEffectRef.current;
+    const changed =
+      (prev === null) !== (initialRecoverableGoal === null) ||
+      (prev !== null &&
+        initialRecoverableGoal !== null &&
+        hasGoalSnapshotChanged(prev, initialRecoverableGoal));
+    if (changed) {
+      prevInitialClarifyingEffectRef.current = initialRecoverableGoal;
+      popstateRequestSeqRef.current += 1;
+      retryingRecoveryRef.current = false;
+    }
+  }, [initialRecoverableGoal]);
+
+  useEffect(() => {
     clarifyingGoalRef.current = clarifyingGoal;
+    recoveryFailureRef.current = recoveryFailure;
     goalsRef.current = goals;
     invokeRef.current = invoke;
     userIdRef.current = userId;
@@ -594,7 +697,11 @@ export function CareerProfileView({
 
   // Clean invalid, foreign, missing, or already-confirmed `?goalId=` query parameters safely.
   useEffect(() => {
-    if (shouldCleanGoalIdParam && !clarifyingGoalRef.current) {
+    if (
+      shouldCleanGoalIdParam &&
+      !clarifyingGoalRef.current &&
+      !recoveryFailureRef.current
+    ) {
       syncCareerProfileGoalIdUrl(null, 'replace');
     }
   }, [shouldCleanGoalIdParam]);
@@ -625,8 +732,11 @@ export function CareerProfileView({
         new URLSearchParams(window.location.search).get('goalId')?.trim() ?? '';
       popstateRequestSeqRef.current += 1;
       const reqSeq = popstateRequestSeqRef.current;
+      retryingRecoveryRef.current = false;
+      setRetryingRecovery(false);
 
       if (!nextGoalId) {
+        setRecoveryFailure(null);
         if (clarifyingGoalRef.current !== null) {
           skipNextUrlCloseSyncRef.current = true;
           setClarifyingGoal(null);
@@ -635,11 +745,13 @@ export function CareerProfileView({
       }
 
       if (clarifyingGoalRef.current?.goal.id === nextGoalId) {
+        setRecoveryFailure(null);
         return;
       }
 
       const localMatch = goalsRef.current.find((g) => g.id === nextGoalId);
       if (localMatch) {
+        setRecoveryFailure(null);
         if (isEditableGoalStatus(localMatch.status)) {
           activeAddSessionIdRef.current = null;
           setInlineAddSessionId(null);
@@ -666,6 +778,7 @@ export function CareerProfileView({
       }
 
       if (!UUID_RE.test(nextGoalId)) {
+        setRecoveryFailure(null);
         setClarifyingGoal(null);
         syncCareerProfileGoalIdUrl(null, 'replace');
         return;
@@ -678,6 +791,7 @@ export function CareerProfileView({
           });
           if (!active || popstateRequestSeqRef.current !== reqSeq) return;
           if (res.ok && isEditableGoalStatus(res.data.status)) {
+            setRecoveryFailure(null);
             activeAddSessionIdRef.current = null;
             setInlineAddSessionId(null);
             const explicitLocalLevel =
@@ -695,14 +809,33 @@ export function CareerProfileView({
               targetLevel: explicitLocalLevel ?? res.data.target_level ?? null,
               hasExplicitTargetLevel: explicitLocalLevel !== null,
             });
+          } else if (
+            !res.ok &&
+            !isDefinitiveGoalUnavailableError(res.error)
+          ) {
+            if (clarifyingGoalRef.current !== null) {
+              skipNextUrlCloseSyncRef.current = true;
+            }
+            setClarifyingGoal(null);
+            setRecoveryFailure({
+              goalId: nextGoalId,
+              errorSource: mappedApiErrorSource(res.error),
+            });
           } else {
+            setRecoveryFailure(null);
             setClarifyingGoal(null);
             syncCareerProfileGoalIdUrl(null, 'replace');
           }
-        } catch {
+        } catch (err) {
           if (!active || popstateRequestSeqRef.current !== reqSeq) return;
+          if (clarifyingGoalRef.current !== null) {
+            skipNextUrlCloseSyncRef.current = true;
+          }
           setClarifyingGoal(null);
-          syncCareerProfileGoalIdUrl(null, 'replace');
+          setRecoveryFailure({
+            goalId: nextGoalId,
+            errorSource: rawApiError(err),
+          });
         }
       })();
     };
@@ -737,7 +870,89 @@ export function CareerProfileView({
   const [pending, setPending] = useState(false);
   const [errorSource, setErrorSource] = useState<ApiErrorSource | null>(null);
   const error = resolveApiError(errorSource, { locale, messages });
+  const recoveryError = resolveApiError(recoveryFailure?.errorSource, {
+    locale,
+    messages,
+  });
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
+
+  function invalidatePendingHistoryRequests() {
+    popstateRequestSeqRef.current += 1;
+    retryingRecoveryRef.current = false;
+    setRetryingRecovery(false);
+  }
+
+  function dismissRecoveryFailure() {
+    invalidatePendingHistoryRequests();
+    setRecoveryFailure(null);
+    syncCareerProfileGoalIdUrl(null, 'replace');
+  }
+
+  async function retryRecoverGoal(targetGoalId: string) {
+    if (retryingRecoveryRef.current) return;
+    popstateRequestSeqRef.current += 1;
+    const reqSeq = popstateRequestSeqRef.current;
+    retryingRecoveryRef.current = true;
+    setRetryingRecovery(true);
+
+    try {
+      const res = await invokeRef.current('getCareerGoal', {
+        id: targetGoalId,
+      });
+      if (!mountedRef.current || popstateRequestSeqRef.current !== reqSeq) return;
+      retryingRecoveryRef.current = false;
+      setRetryingRecovery(false);
+
+      if (res.ok && isEditableGoalStatus(res.data.status)) {
+        const recoveredGoal = res.data;
+        setRecoveryFailure(null);
+        setGoals((prev) =>
+          prev.some((item) => item.id === recoveredGoal.id)
+            ? prev.map((item) =>
+                item.id === recoveredGoal.id ? recoveredGoal : item,
+              )
+            : prev,
+        );
+        const explicitLocalLevel =
+          selectedTargetLevelsRef.current[recoveredGoal.id] ??
+          readPendingGoalTargetLevels(userIdRef.current)[recoveredGoal.id] ??
+          null;
+        openClarifyingGoal(
+          recoveredGoal,
+          explicitLocalLevel ?? recoveredGoal.target_level ?? null,
+          explicitLocalLevel !== null,
+          'replace',
+        );
+      } else if (res.ok) {
+        const settledGoal = res.data;
+        setRecoveryFailure(null);
+        setGoals((prev) =>
+          prev.some((item) => item.id === settledGoal.id)
+            ? prev.map((item) =>
+                item.id === settledGoal.id ? settledGoal : item,
+              )
+            : prev,
+        );
+        syncCareerProfileGoalIdUrl(null, 'replace');
+      } else if (isDefinitiveGoalUnavailableError(res.error)) {
+        setRecoveryFailure(null);
+        syncCareerProfileGoalIdUrl(null, 'replace');
+      } else {
+        setRecoveryFailure({
+          goalId: targetGoalId,
+          errorSource: mappedApiErrorSource(res.error),
+        });
+      }
+    } catch (err) {
+      if (!mountedRef.current || popstateRequestSeqRef.current !== reqSeq) return;
+      retryingRecoveryRef.current = false;
+      setRetryingRecovery(false);
+      setRecoveryFailure({
+        goalId: targetGoalId,
+        errorSource: rawApiError(err),
+      });
+    }
+  }
 
   function showSuccessToast(message: string) {
     setToast((prev) => ({ id: (prev?.id ?? 0) + 1, message }));
@@ -812,6 +1027,8 @@ export function CareerProfileView({
     urlSync: 'push' | 'replace' | 'none' = 'push',
   ) {
     activeAddSessionIdRef.current = null;
+    invalidatePendingHistoryRequests();
+    setRecoveryFailure(null);
     clarifyingInstanceRef.current += 1;
     setClarifyingGoal({
       instanceId: clarifyingInstanceRef.current,
@@ -874,10 +1091,16 @@ export function CareerProfileView({
       return next;
     });
     const wasOpenGoal = clarifyingGoalRef.current?.goal.id === confirmedGoal.id;
+    const wasRecoveryTarget =
+      recoveryFailureRef.current?.goalId === confirmedGoal.id;
+    invalidatePendingHistoryRequests();
+    if (wasRecoveryTarget) {
+      setRecoveryFailure(null);
+    }
     setClarifyingGoal((prev) =>
       prev && prev.goal.id === confirmedGoal.id ? null : prev,
     );
-    if (wasOpenGoal) {
+    if (wasOpenGoal || wasRecoveryTarget) {
       syncCareerProfileGoalIdUrl(null, 'replace');
     }
     showSuccessToast(t('careerGoals.toasts.goalConfirmed'));
@@ -932,6 +1155,17 @@ export function CareerProfileView({
     }
     bumpGoalRevision(goal.id);
     clearPendingGoalRole(goal.id, userId);
+    const affectsUrlGoal =
+      clarifyingGoalRef.current?.goal.id === goal.id ||
+      recoveryFailureRef.current?.goalId === goal.id ||
+      readCurrentUrlGoalId() === goal.id;
+    if (affectsUrlGoal) {
+      invalidatePendingHistoryRequests();
+      if (recoveryFailureRef.current?.goalId === goal.id) {
+        setRecoveryFailure(null);
+      }
+      syncCareerProfileGoalIdUrl(null, 'replace');
+    }
     setGoals((prev) => prev.map((g) => (g.id === goal.id ? result.data : g)));
     setClarifyingGoal((prev) => (prev?.goal.id === goal.id ? null : prev));
     setEditingId(null);
@@ -961,6 +1195,17 @@ export function CareerProfileView({
     bumpGoalRevision(target.id);
     clearPendingGoalTargetLevel(target.id, userId);
     clearPendingGoalRole(target.id, userId);
+    const affectsUrlGoal =
+      clarifyingGoalRef.current?.goal.id === target.id ||
+      recoveryFailureRef.current?.goalId === target.id ||
+      readCurrentUrlGoalId() === target.id;
+    if (affectsUrlGoal) {
+      invalidatePendingHistoryRequests();
+      if (recoveryFailureRef.current?.goalId === target.id) {
+        setRecoveryFailure(null);
+      }
+      syncCareerProfileGoalIdUrl(null, 'replace');
+    }
     const snapshotLocalRevisions = new Map(goalMutationRevisionsRef.current);
     const snapshotRscRevisions = { ...rscGoalRevisionsRef.current };
     let refreshed: Awaited<ReturnType<typeof invoke<'listCareerGoals'>>> | null = null;
@@ -1024,9 +1269,11 @@ export function CareerProfileView({
         );
         if (!refreshedMatch || !isEditableGoalStatus(refreshedMatch.status)) {
           bumpGoalRevision(openPanel.goal.id);
+          invalidatePendingHistoryRequests();
           setClarifyingGoal((prev) =>
             prev && prev.instanceId === openPanel.instanceId ? null : prev,
           );
+          syncCareerProfileGoalIdUrl(null, 'replace');
         } else if (hasGoalSnapshotChanged(openPanel.goal, refreshedMatch)) {
           const nextRevision = bumpGoalRevision(refreshedMatch.id);
           clarifyingInstanceRef.current += 1;
@@ -1072,7 +1319,14 @@ export function CareerProfileView({
         prev.map((g) => (g.id === target.id ? { ...g, status: 'discontinued' } : g)),
       );
       if (editingId === target.id) setEditingId(null);
+      const wasOpenGoal = clarifyingGoalRef.current?.goal.id === target.id;
+      if (wasOpenGoal) {
+        invalidatePendingHistoryRequests();
+      }
       setClarifyingGoal((prev) => (prev?.goal.id === target.id ? null : prev));
+      if (wasOpenGoal) {
+        syncCareerProfileGoalIdUrl(null, 'replace');
+      }
       setSelectedTargetLevels((prev) => {
         if (!(target.id in prev)) return prev;
         const next = { ...prev };
@@ -1186,7 +1440,10 @@ export function CareerProfileView({
               disabled={pending}
               onClick={() => {
                 clearGoalDraft(userId, 'inline');
+                invalidatePendingHistoryRequests();
+                setRecoveryFailure(null);
                 setClarifyingGoal(null);
+                syncCareerProfileGoalIdUrl(null, 'replace');
                 if (isAddingGoal) {
                   closeAddGoalModal();
                 } else {
@@ -1254,7 +1511,7 @@ export function CareerProfileView({
         {/* Left Column: Primary Focus — Career Goals */}
         <section
           aria-labelledby="goals-heading"
-          aria-busy={pending ? 'true' : undefined}
+          aria-busy={pending || retryingRecovery ? 'true' : undefined}
           className="flex min-w-0 flex-col gap-5"
         >
           <div className="flex min-h-[32px] flex-wrap items-center justify-between gap-3">
@@ -1331,6 +1588,23 @@ export function CareerProfileView({
             </section>
           )}
 
+          {!clarifyingGoal && recoveryFailure && recoveryError && (
+            <Alert
+              variant={toneToAlertVariant(recoveryError.tone)}
+              role="alert"
+              retryAfterSeconds={recoveryError.retryAfterSeconds}
+              onRetry={() => {
+                void retryRecoverGoal(recoveryFailure.goalId);
+              }}
+              action={{
+                label: t('careerGoals.cancel'),
+                onClick: dismissRecoveryFailure,
+              }}
+            >
+              {recoveryError.message}
+            </Alert>
+          )}
+
           {clarifyingGoal && (
             <section
               aria-label={t('careerGoals.reviewConfirmRegionAria')}
@@ -1351,6 +1625,8 @@ export function CareerProfileView({
                 userId={userId}
                 invoke={invoke}
                 onBack={() => {
+                  invalidatePendingHistoryRequests();
+                  setRecoveryFailure(null);
                   setClarifyingGoal(null);
                   syncCareerProfileGoalIdUrl(null, 'replace');
                 }}

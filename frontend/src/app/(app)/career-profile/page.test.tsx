@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import type { CareerGoalResponse, ProfileResponse } from '@/lib/api/client';
 import type { CareerProfileViewProps } from '@/components/career/career-profile-view';
-import { ApiError } from '@/lib/api/client';
+import { ApiError, NetworkError } from '@/lib/api/client';
 
 const {
   mockRedirect,
@@ -56,7 +56,9 @@ vi.mock('@/components/career/career-profile-view', () => ({
     return (
       <div data-testid="career-profile-view">
         Recovered:{props.initialClarifyingGoal?.id ?? 'none'}|Clean:
-        {String(Boolean(props.shouldCleanGoalIdParam))}
+        {String(Boolean(props.shouldCleanGoalIdParam))}|RecoveryGoal:
+        {props.initialRecoveryGoalId ?? 'none'}|HasRecoveryErr:
+        {String(Boolean(props.initialRecoveryError))}
       </div>
     );
   },
@@ -263,6 +265,29 @@ describe('CareerProfilePage RSC (/career-profile?goalId= recovery)', () => {
     );
     r2.unmount();
 
+    // 2b. Forbidden foreign goal (403 from EP-C03) -> cleans goalId without exposing resource info
+    mockDispatchM05Operation.mockImplementation(async (_token, op) => {
+      if (op === 'listCareerGoals') {
+        return {
+          items: [confirmedGoal],
+          meta: { limit: 100, next_cursor: null },
+        };
+      }
+      if (op === 'getProfile') return PROFILE;
+      if (op === 'getCareerGoal') {
+        throw new ApiError(403, 'Forbidden', 'FORBIDDEN');
+      }
+      throw new Error(`Unexpected op ${op}`);
+    });
+    const forbiddenTree = await CareerProfilePage({
+      searchParams: Promise.resolve({ goalId: SECOND_UUID }),
+    });
+    const r2b = render(forbiddenTree);
+    expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
+      'Recovered:none|Clean:true|RecoveryGoal:none|HasRecoveryErr:false',
+    );
+    r2b.unmount();
+
     // 3. Already-confirmed goal -> falls back to normal list and cleans goalId
     mockDispatchM05Operation.mockImplementation(async (_token, op) => {
       if (op === 'listCareerGoals') {
@@ -280,8 +305,67 @@ describe('CareerProfilePage RSC (/career-profile?goalId= recovery)', () => {
     });
     render(confirmedTree);
     expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
-      'Recovered:none|Clean:true',
+      'Recovered:none|Clean:true|RecoveryGoal:none|HasRecoveryErr:false',
     );
+  });
+
+  it('preserves goalId and passes a retryable recovery error on transient network failure and HTTP 500', async () => {
+    const pendingGoal = makeGoal(VALID_UUID, 'awaiting_confirmation');
+
+    // 1. Network failure during EP-C03 lookup -> MUST NOT clean goalId
+    mockDispatchM05Operation.mockImplementation(async (_token, op) => {
+      if (op === 'listCareerGoals') {
+        return { items: [pendingGoal], meta: { limit: 100, next_cursor: null } };
+      }
+      if (op === 'getProfile') return PROFILE;
+      if (op === 'getCareerGoal') {
+        throw new NetworkError();
+      }
+      throw new Error(`Unexpected op ${op}`);
+    });
+    const networkTree = await CareerProfilePage({
+      searchParams: Promise.resolve({ goalId: VALID_UUID }),
+    });
+    const rNet = render(networkTree);
+    expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
+      `Recovered:none|Clean:false|RecoveryGoal:${VALID_UUID}|HasRecoveryErr:true`,
+    );
+    const netProps = mockCareerProfileView.mock.lastCall?.[0] as CareerProfileViewProps;
+    expect(netProps.shouldCleanGoalIdParam).toBe(false);
+    expect(netProps.initialRecoveryGoalId).toBe(VALID_UUID);
+    expect(netProps.initialRecoveryError?.kind).toBe('mapped');
+    if (netProps.initialRecoveryError?.kind === 'mapped') {
+      expect(netProps.initialRecoveryError.error.status).toBeNull();
+      expect(netProps.initialRecoveryError.error.retryable).toBe(true);
+    }
+    rNet.unmount();
+
+    // 2. HTTP 500 during EP-C03 lookup -> MUST NOT clean goalId
+    mockDispatchM05Operation.mockImplementation(async (_token, op) => {
+      if (op === 'listCareerGoals') {
+        return { items: [pendingGoal], meta: { limit: 100, next_cursor: null } };
+      }
+      if (op === 'getProfile') return PROFILE;
+      if (op === 'getCareerGoal') {
+        throw new ApiError(500, 'Internal server error', 'INTERNAL_ERROR', 'req-500');
+      }
+      throw new Error(`Unexpected op ${op}`);
+    });
+    const serverErrTree = await CareerProfilePage({
+      searchParams: Promise.resolve({ goalId: VALID_UUID }),
+    });
+    render(serverErrTree);
+    expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
+      `Recovered:none|Clean:false|RecoveryGoal:${VALID_UUID}|HasRecoveryErr:true`,
+    );
+    const errProps = mockCareerProfileView.mock.lastCall?.[0] as CareerProfileViewProps;
+    expect(errProps.shouldCleanGoalIdParam).toBe(false);
+    expect(errProps.initialRecoveryGoalId).toBe(VALID_UUID);
+    expect(errProps.initialRecoveryError?.kind).toBe('mapped');
+    if (errProps.initialRecoveryError?.kind === 'mapped') {
+      expect(errProps.initialRecoveryError.error.status).toBe(500);
+      expect(errProps.initialRecoveryError.error.retryable).toBe(true);
+    }
   });
 
   it('enforces unauthenticated and suspended guards', async () => {

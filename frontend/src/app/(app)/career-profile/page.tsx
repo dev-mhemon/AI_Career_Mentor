@@ -10,7 +10,13 @@ import {
   type M05OperationName,
   type M05OperationOutput,
 } from '@/lib/api/client';
-import { toActionFailure, type ActionResult } from '@/lib/api/error-mapper';
+import {
+  mappedApiErrorSource,
+  toActionFailure,
+  type ActionResult,
+  type ApiErrorSource,
+  type MappedError,
+} from '@/lib/api/error-mapper';
 import { getServerTranslations } from '@/lib/i18n/server';
 import { CareerProfileView } from '@/components/career/career-profile-view';
 import { AppShellSync } from '@/components/ui/app-shell-context';
@@ -92,6 +98,24 @@ function isRecoverableGoalStatus(status: CareerGoalResponse['status']): boolean 
   return status === 'clarifying' || status === 'awaiting_confirmation';
 }
 
+/**
+ * Classifies whether a server-side `EP-C03` read failure definitively establishes that
+ * the requested `goalId` is unavailable (invalid, missing, or foreign), versus a
+ * transient failure (network error, HTTP 5xx, rate limit) where `?goalId=` must be
+ * preserved for retry/recovery.
+ */
+function isDefinitiveGoalUnavailableError(
+  error: Pick<MappedError, 'status' | 'code'>,
+): boolean {
+  return (
+    error.code === 'RESOURCE_NOT_FOUND' ||
+    error.status === 404 ||
+    error.status === 403 ||
+    error.status === 400 ||
+    error.status === 422
+  );
+}
+
 function readSingleParam(value: string | string[] | undefined): string {
   if (typeof value === 'string') return value.trim();
   if (Array.isArray(value) && typeof value[0] === 'string') {
@@ -142,12 +166,27 @@ export default async function CareerProfilePage({
     redirect('/login');
   }
 
+  const isTransientRecoveryFailure =
+    requestedGoalId !== null &&
+    recoveredGoalResult !== null &&
+    !recoveredGoalResult.ok &&
+    !isDefinitiveGoalUnavailableError(recoveredGoalResult.error);
+
   const initialClarifyingGoal: CareerGoalResponse | null =
     recoveredGoalResult?.ok && isRecoverableGoalStatus(recoveredGoalResult.data.status)
       ? recoveredGoalResult.data
       : null;
+  const initialRecoveryGoalId: string | null = isTransientRecoveryFailure
+    ? requestedGoalId
+    : null;
+  const initialRecoveryError: ApiErrorSource | null =
+    isTransientRecoveryFailure && recoveredGoalResult !== null && !recoveredGoalResult.ok
+      ? mappedApiErrorSource(recoveredGoalResult.error)
+      : null;
   const shouldCleanGoalIdParam =
-    hasGoalIdParam && initialClarifyingGoal === null;
+    hasGoalIdParam &&
+    initialClarifyingGoal === null &&
+    !isTransientRecoveryFailure;
 
   const baseGoals = goalsResult.ok ? goalsResult.data.items : [];
   const initialGoals =
@@ -172,6 +211,8 @@ export default async function CareerProfilePage({
           initialGoals={initialGoals}
           initialNextCursor={goalsResult.ok ? goalsResult.data.meta.next_cursor : null}
           initialClarifyingGoal={initialClarifyingGoal}
+          initialRecoveryGoalId={initialRecoveryGoalId}
+          initialRecoveryError={initialRecoveryError}
           shouldCleanGoalIdParam={shouldCleanGoalIdParam}
           goalsError={goalsResult.ok ? null : goalsResult.error.message}
           profile={resolvedProfile}
