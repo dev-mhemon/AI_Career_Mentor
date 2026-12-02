@@ -212,7 +212,7 @@ describe('OnboardingPage RSC (100% Lock + Smart Resume) & OnboardingLayout', () 
     await expect(OnboardingPage()).rejects.toThrow('NEXT_REDIRECT:/settings');
   });
 
-  it('renders distraction-free OnboardingLayout with brand logo and Go to Dashboard link, and NO Sidebar', async () => {
+  it('renders distraction-free OnboardingLayout with brand logo, ThemeToggle, LanguageSwitcher, and NO redundant header Go to Dashboard button or Sidebar', async () => {
     mockRequireFastSessionShell.mockResolvedValue({
       unauthenticated: false,
       variant: 'authenticated',
@@ -228,10 +228,9 @@ describe('OnboardingPage RSC (100% Lock + Smart Resume) & OnboardingLayout', () 
     render(tree);
 
     expect(screen.getByText('AI Career Mentor')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Go to Dashboard' })).toHaveAttribute(
-      'href',
-      '/dashboard',
-    );
+    expect(
+      screen.queryByRole('link', { name: /go to dashboard/i }),
+    ).not.toBeInTheDocument();
     expect(screen.getByText('Wizard Body')).toBeInTheDocument();
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
   });

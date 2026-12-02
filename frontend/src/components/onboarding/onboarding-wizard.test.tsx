@@ -261,11 +261,12 @@ describe('OnboardingWizard (unified multi-step state machine)', () => {
       expect(window.location.pathname).toBe('/onboarding/clarify');
       expect(window.location.search).toBe(`?goalId=${GOAL_ID}`);
 
-      // Primary and secondary handoff actions present
+      // Primary and single secondary handoff actions present
       const generateBtn = screen.getByRole('button', { name: 'Generate My Roadmap Now' });
-      const skipLink = screen.getByRole('link', { name: 'Skip to Dashboard' });
+      const dashboardLinks = screen.getAllByRole('link', { name: 'Go to Dashboard' });
       expect(generateBtn).toBeEnabled();
-      expect(skipLink).toHaveAttribute('href', '/dashboard');
+      expect(dashboardLinks).toHaveLength(1);
+      expect(dashboardLinks[0]).toHaveAttribute('href', '/dashboard');
 
       // Initiate EP-R01 -> 202 updates URL to goalId + jobId -> polls EP-J01 -> router.replace to draft
       await act(async () => {

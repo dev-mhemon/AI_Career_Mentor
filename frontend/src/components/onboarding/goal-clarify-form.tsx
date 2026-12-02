@@ -899,7 +899,7 @@ export function GoalClarifyForm({
         href="/dashboard"
         className="inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-border-default bg-surface-default px-4 py-2.5 text-label-lg font-medium text-text-primary transition-colors duration-(--duration-fast) ease-standard hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:w-auto"
       >
-        {t('onboarding.clarify.skipToDashboard')}
+        {t('onboarding.common.goToDashboard')}
       </Link>
     );
 

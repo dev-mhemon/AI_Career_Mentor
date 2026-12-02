@@ -1321,9 +1321,11 @@ describe('Screen 11 — GoalClarifyForm', () => {
       const generateBtn = screen.getByRole('button', {
         name: 'Generate My Roadmap Now',
       });
-      expect(
-        screen.getByRole('link', { name: 'Skip to Dashboard' }),
-      ).toHaveAttribute('href', '/dashboard');
+      const dashboardLinks = screen.getAllByRole('link', {
+        name: 'Go to Dashboard',
+      });
+      expect(dashboardLinks).toHaveLength(1);
+      expect(dashboardLinks[0]).toHaveAttribute('href', '/dashboard');
       await act(async () => {
         fireEvent.click(generateBtn);
         await Promise.resolve();
