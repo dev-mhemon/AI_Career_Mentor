@@ -39,6 +39,7 @@ import {
   GOAL_TEXT_MIN,
   GoalSetupForm,
   clearGoalDraft,
+  clearPendingGoalRole,
   clearPendingGoalTargetLevel,
   readPendingGoalTargetLevels,
   validateBoundedText,
@@ -61,8 +62,43 @@ const STATUS_ORDER: readonly GoalStatus[] = [
   'discontinued',
 ];
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function isEditableGoalStatus(status: GoalStatus): boolean {
   return status === 'clarifying' || status === 'awaiting_confirmation';
+}
+
+/**
+ * Synchronizes strictly the `goalId` query parameter into the browser URL without adding
+ * goal text, personal data, or tokens, while preserving Next.js App Router history state.
+ */
+export function syncCareerProfileGoalIdUrl(
+  goalId: string | null,
+  mode: 'push' | 'replace' = 'replace',
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const pathname = window.location.pathname || '/career-profile';
+    const params = new URLSearchParams(window.location.search);
+    if (goalId && goalId.trim().length > 0) {
+      params.set('goalId', goalId.trim());
+    } else {
+      if (!params.has('goalId')) return;
+      params.delete('goalId');
+    }
+    const qs = params.toString();
+    const nextUrl = qs ? `${pathname}?${qs}` : pathname;
+    const currentUrl = `${pathname}${window.location.search}`;
+    if (currentUrl === nextUrl) return;
+    if (mode === 'push') {
+      window.history.pushState(window.history.state, '', nextUrl);
+    } else {
+      window.history.replaceState(window.history.state, '', nextUrl);
+    }
+  } catch {
+    // Restricted browser history contexts should never break confirmation flow.
+  }
 }
 
 function hasGoalSnapshotChanged(
@@ -300,6 +336,10 @@ function InlineGoalStepHeader({ currentStep }: { currentStep: 1 | 2 }) {
 export interface CareerProfileViewProps {
   initialGoals: CareerGoalResponse[];
   initialNextCursor?: string | null;
+  /** Eligible `clarifying` or `awaiting_confirmation` goal recovered server-side from `?goalId=<uuid>` (EP-C03). */
+  initialClarifyingGoal?: CareerGoalResponse | null;
+  /** True when the incoming URL carried an invalid, foreign, missing, or non-editable `goalId` that should be cleaned. */
+  shouldCleanGoalIdParam?: boolean;
   profile: ProfileResponse | null;
   goalsError?: string | null;
   profileError?: string | null;
@@ -314,6 +354,8 @@ export interface CareerProfileViewProps {
 export function CareerProfileView({
   initialGoals,
   initialNextCursor = null,
+  initialClarifyingGoal = null,
+  shouldCleanGoalIdParam = false,
   profile: initialProfile,
   goalsError,
   profileError,
@@ -321,14 +363,20 @@ export function CareerProfileView({
   invoke,
 }: CareerProfileViewProps) {
   const { locale, messages, t } = useI18n();
+  const initialRecoverableGoal =
+    initialClarifyingGoal && isEditableGoalStatus(initialClarifyingGoal.status)
+      ? initialClarifyingGoal
+      : null;
   const [syncedInitialProps, setSyncedInitialProps] = useState<{
     goals: CareerGoalResponse[];
     profile: ProfileResponse | null;
     nextCursor: string | null;
+    clarifyingGoal: CareerGoalResponse | null;
   }>(() => ({
     goals: initialGoals,
     profile: initialProfile,
     nextCursor: initialNextCursor,
+    clarifyingGoal: initialRecoverableGoal,
   }));
   const [goals, setGoals] = useState<CareerGoalResponse[]>(initialGoals);
   const [profile, setProfile] = useState<ProfileResponse | null>(initialProfile);
@@ -347,10 +395,16 @@ export function CareerProfileView({
   const inlineAddSessionRef = useRef(0);
   const activeAddSessionIdRef = useRef<number | null>(null);
   const learningSettingsAppliedSessionRef = useRef(0);
-  const clarifyingInstanceRef = useRef(0);
+  const clarifyingInstanceRef = useRef(initialRecoverableGoal ? 1 : 0);
   const goalMutationRevisionsRef = useRef(new Map<string, number>());
   const snapshotGenerationRef = useRef(0);
   const rscGoalRevisionsRef = useRef<Record<string, number>>({});
+  const goalsRef = useRef<CareerGoalResponse[]>(goals);
+  const invokeRef = useRef(invoke);
+  const userIdRef = useRef(userId);
+  const selectedTargetLevelsRef = useRef<Record<string, CareerLevel>>({});
+  const popstateRequestSeqRef = useRef(0);
+  const skipNextUrlCloseSyncRef = useRef(false);
   const [selectedTargetLevels, setSelectedTargetLevels] = useState<
     Record<string, CareerLevel>
   >({});
@@ -361,14 +415,29 @@ export function CareerProfileView({
     goal: CareerGoalResponse;
     targetLevel: CareerLevel | null;
     hasExplicitTargetLevel: boolean;
-  } | null>(null);
+  } | null>(() =>
+    initialRecoverableGoal
+      ? {
+          instanceId: 1,
+          resetSeq: 0,
+          goalRevision: 0,
+          goal: initialRecoverableGoal,
+          targetLevel: initialRecoverableGoal.target_level ?? null,
+          hasExplicitTargetLevel: false,
+        }
+      : null,
+  );
   const clarifyingGoalRef = useRef(clarifyingGoal);
+  const prevClarifyingGoalIdRef = useRef<string | null>(
+    clarifyingGoal?.goal.id ?? null,
+  );
   const goalsHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   if (
     syncedInitialProps.goals !== initialGoals ||
     syncedInitialProps.profile !== initialProfile ||
-    syncedInitialProps.nextCursor !== initialNextCursor
+    syncedInitialProps.nextCursor !== initialNextCursor ||
+    syncedInitialProps.clarifyingGoal !== initialRecoverableGoal
   ) {
     const goalsPropChanged =
       syncedInitialProps.goals !== initialGoals &&
@@ -378,12 +447,52 @@ export function CareerProfileView({
     const profilePropChanged =
       syncedInitialProps.profile !== initialProfile &&
       hasProfileSnapshotChanged(syncedInitialProps.profile, initialProfile);
+    const prevSyncedClarifying = syncedInitialProps.clarifyingGoal;
+    const clarifyingPropChanged =
+      (prevSyncedClarifying === null) !== (initialRecoverableGoal === null) ||
+      (prevSyncedClarifying !== null &&
+        initialRecoverableGoal !== null &&
+        hasGoalSnapshotChanged(prevSyncedClarifying, initialRecoverableGoal));
 
     setSyncedInitialProps({
       goals: initialGoals,
       profile: initialProfile,
       nextCursor: initialNextCursor,
+      clarifyingGoal: initialRecoverableGoal,
     });
+
+    if (
+      clarifyingPropChanged &&
+      initialRecoverableGoal !== null &&
+      (clarifyingGoal === null ||
+        clarifyingGoal.goal.id !== initialRecoverableGoal.id ||
+        hasGoalSnapshotChanged(clarifyingGoal.goal, initialRecoverableGoal))
+    ) {
+      const nextRev =
+        (rscGoalRevisions[initialRecoverableGoal.id] ?? 0) +
+        (clarifyingGoal?.goal.id === initialRecoverableGoal.id ? 1 : 0);
+      setClarifyingGoal({
+        instanceId:
+          clarifyingGoal?.goal.id === initialRecoverableGoal.id
+            ? clarifyingGoal.instanceId
+            : (clarifyingGoal?.instanceId ?? 0) + 1,
+        resetSeq:
+          clarifyingGoal?.goal.id === initialRecoverableGoal.id
+            ? clarifyingGoal.resetSeq + 1
+            : 0,
+        goalRevision: nextRev,
+        goal: initialRecoverableGoal,
+        targetLevel: initialRecoverableGoal.target_level ?? null,
+        hasExplicitTargetLevel: false,
+      });
+    } else if (
+      clarifyingPropChanged &&
+      prevSyncedClarifying !== null &&
+      initialRecoverableGoal === null &&
+      clarifyingGoal !== null
+    ) {
+      setClarifyingGoal(null);
+    }
 
     if (goalsPropChanged) {
       const currentById = new Map(goals.map((g) => [g.id, g]));
@@ -401,7 +510,7 @@ export function CareerProfileView({
         }
       }
 
-      if (clarifyingGoal !== null) {
+      if (!clarifyingPropChanged && clarifyingGoal !== null) {
         const refreshedClarifying = incomingById.get(clarifyingGoal.goal.id);
         if (
           !refreshedClarifying ||
@@ -477,7 +586,133 @@ export function CareerProfileView({
 
   useEffect(() => {
     clarifyingGoalRef.current = clarifyingGoal;
+    goalsRef.current = goals;
+    invokeRef.current = invoke;
+    userIdRef.current = userId;
+    selectedTargetLevelsRef.current = selectedTargetLevels;
+  });
+
+  // Clean invalid, foreign, missing, or already-confirmed `?goalId=` query parameters safely.
+  useEffect(() => {
+    if (shouldCleanGoalIdParam && !clarifyingGoalRef.current) {
+      syncCareerProfileGoalIdUrl(null, 'replace');
+    }
+  }, [shouldCleanGoalIdParam]);
+
+  // Remove `?goalId=` whenever an open confirmation panel closes (unless triggered by browser back/forward).
+  useEffect(() => {
+    const prevId = prevClarifyingGoalIdRef.current;
+    const currentId = clarifyingGoal?.goal.id ?? null;
+    prevClarifyingGoalIdRef.current = currentId;
+    if (prevId !== null && currentId === null) {
+      if (skipNextUrlCloseSyncRef.current) {
+        skipNextUrlCloseSyncRef.current = false;
+        return;
+      }
+      syncCareerProfileGoalIdUrl(null, 'replace');
+    } else if (skipNextUrlCloseSyncRef.current) {
+      skipNextUrlCloseSyncRef.current = false;
+    }
   }, [clarifyingGoal]);
+
+  // Keep open confirmation panel consistent across browser back/forward navigation.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let active = true;
+
+    const handlePopState = () => {
+      const nextGoalId =
+        new URLSearchParams(window.location.search).get('goalId')?.trim() ?? '';
+      popstateRequestSeqRef.current += 1;
+      const reqSeq = popstateRequestSeqRef.current;
+
+      if (!nextGoalId) {
+        if (clarifyingGoalRef.current !== null) {
+          skipNextUrlCloseSyncRef.current = true;
+          setClarifyingGoal(null);
+        }
+        return;
+      }
+
+      if (clarifyingGoalRef.current?.goal.id === nextGoalId) {
+        return;
+      }
+
+      const localMatch = goalsRef.current.find((g) => g.id === nextGoalId);
+      if (localMatch) {
+        if (isEditableGoalStatus(localMatch.status)) {
+          activeAddSessionIdRef.current = null;
+          setInlineAddSessionId(null);
+          const explicitLocalLevel =
+            selectedTargetLevelsRef.current[localMatch.id] ??
+            readPendingGoalTargetLevels(userIdRef.current)[localMatch.id] ??
+            null;
+          clarifyingInstanceRef.current += 1;
+          setClarifyingGoal({
+            instanceId: clarifyingInstanceRef.current,
+            resetSeq: 0,
+            goalRevision:
+              (goalMutationRevisionsRef.current.get(localMatch.id) ?? 0) +
+              (rscGoalRevisionsRef.current[localMatch.id] ?? 0),
+            goal: localMatch,
+            targetLevel: explicitLocalLevel ?? localMatch.target_level ?? null,
+            hasExplicitTargetLevel: explicitLocalLevel !== null,
+          });
+        } else {
+          setClarifyingGoal(null);
+          syncCareerProfileGoalIdUrl(null, 'replace');
+        }
+        return;
+      }
+
+      if (!UUID_RE.test(nextGoalId)) {
+        setClarifyingGoal(null);
+        syncCareerProfileGoalIdUrl(null, 'replace');
+        return;
+      }
+
+      void (async () => {
+        try {
+          const res = await invokeRef.current('getCareerGoal', {
+            id: nextGoalId,
+          });
+          if (!active || popstateRequestSeqRef.current !== reqSeq) return;
+          if (res.ok && isEditableGoalStatus(res.data.status)) {
+            activeAddSessionIdRef.current = null;
+            setInlineAddSessionId(null);
+            const explicitLocalLevel =
+              selectedTargetLevelsRef.current[res.data.id] ??
+              readPendingGoalTargetLevels(userIdRef.current)[res.data.id] ??
+              null;
+            clarifyingInstanceRef.current += 1;
+            setClarifyingGoal({
+              instanceId: clarifyingInstanceRef.current,
+              resetSeq: 0,
+              goalRevision:
+                (goalMutationRevisionsRef.current.get(res.data.id) ?? 0) +
+                (rscGoalRevisionsRef.current[res.data.id] ?? 0),
+              goal: res.data,
+              targetLevel: explicitLocalLevel ?? res.data.target_level ?? null,
+              hasExplicitTargetLevel: explicitLocalLevel !== null,
+            });
+          } else {
+            setClarifyingGoal(null);
+            syncCareerProfileGoalIdUrl(null, 'replace');
+          }
+        } catch {
+          if (!active || popstateRequestSeqRef.current !== reqSeq) return;
+          setClarifyingGoal(null);
+          syncCareerProfileGoalIdUrl(null, 'replace');
+        }
+      })();
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      active = false;
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, []);
 
   const prevGoalsForPendingClearRef = useRef<CareerGoalResponse[]>(goals);
   useEffect(() => {
@@ -487,11 +722,13 @@ export function CareerProfileView({
     for (const g of goals) {
       if (!isEditableGoalStatus(g.status)) {
         clearPendingGoalTargetLevel(g.id, userId);
+        clearPendingGoalRole(g.id, userId);
       }
     }
     for (const prevGoal of prevGoals) {
       if (!currentById.has(prevGoal.id)) {
         clearPendingGoalTargetLevel(prevGoal.id, userId);
+        clearPendingGoalRole(prevGoal.id, userId);
       }
     }
   }, [goals, userId]);
@@ -572,6 +809,7 @@ export function CareerProfileView({
     goal: CareerGoalResponse,
     targetLevel: CareerLevel | null,
     hasExplicitTargetLevel: boolean,
+    urlSync: 'push' | 'replace' | 'none' = 'push',
   ) {
     activeAddSessionIdRef.current = null;
     clarifyingInstanceRef.current += 1;
@@ -583,6 +821,9 @@ export function CareerProfileView({
       targetLevel,
       hasExplicitTargetLevel,
     });
+    if (urlSync !== 'none') {
+      syncCareerProfileGoalIdUrl(goal.id, urlSync);
+    }
   }
 
   function handleClarifyGoalUpdated(
@@ -621,6 +862,7 @@ export function CareerProfileView({
     }
     bumpGoalRevision(confirmedGoal.id);
     clearPendingGoalTargetLevel(confirmedGoal.id, userId);
+    clearPendingGoalRole(confirmedGoal.id, userId);
     setGoals((prev) =>
       prev.map((g) => (g.id === confirmedGoal.id ? confirmedGoal : g)),
     );
@@ -631,9 +873,13 @@ export function CareerProfileView({
       delete next[confirmedGoal.id];
       return next;
     });
+    const wasOpenGoal = clarifyingGoalRef.current?.goal.id === confirmedGoal.id;
     setClarifyingGoal((prev) =>
       prev && prev.goal.id === confirmedGoal.id ? null : prev,
     );
+    if (wasOpenGoal) {
+      syncCareerProfileGoalIdUrl(null, 'replace');
+    }
     showSuccessToast(t('careerGoals.toasts.goalConfirmed'));
   }
 
@@ -685,6 +931,7 @@ export function CareerProfileView({
       return;
     }
     bumpGoalRevision(goal.id);
+    clearPendingGoalRole(goal.id, userId);
     setGoals((prev) => prev.map((g) => (g.id === goal.id ? result.data : g)));
     setClarifyingGoal((prev) => (prev?.goal.id === goal.id ? null : prev));
     setEditingId(null);
@@ -713,6 +960,7 @@ export function CareerProfileView({
     }
     bumpGoalRevision(target.id);
     clearPendingGoalTargetLevel(target.id, userId);
+    clearPendingGoalRole(target.id, userId);
     const snapshotLocalRevisions = new Map(goalMutationRevisionsRef.current);
     const snapshotRscRevisions = { ...rscGoalRevisionsRef.current };
     let refreshed: Awaited<ReturnType<typeof invoke<'listCareerGoals'>>> | null = null;
@@ -798,10 +1046,11 @@ export function CareerProfileView({
           );
         }
       }
-      // Clear non-editable persisted target levels outside the React state updater.
+      // Clear non-editable persisted target levels & roles outside the React state updater.
       for (const item of refreshedItems) {
         if (!hasAdvanced(item.id) && !isEditableGoalStatus(item.status)) {
           clearPendingGoalTargetLevel(item.id, userId);
+          clearPendingGoalRole(item.id, userId);
         }
       }
       setSelectedTargetLevels((prev) => {
@@ -1101,7 +1350,26 @@ export function CareerProfileView({
                 initialTargetLevelExplicit={clarifyingGoal.hasExplicitTargetLevel}
                 userId={userId}
                 invoke={invoke}
-                onBack={() => setClarifyingGoal(null)}
+                onBack={() => {
+                  setClarifyingGoal(null);
+                  syncCareerProfileGoalIdUrl(null, 'replace');
+                }}
+                onTargetLevelChange={(nextLevel) => {
+                  const targetGoalId = clarifyingGoal.goal.id;
+                  setSelectedTargetLevels((prev) => ({
+                    ...prev,
+                    [targetGoalId]: nextLevel,
+                  }));
+                  setClarifyingGoal((prev) =>
+                    prev && prev.goal.id === targetGoalId
+                      ? {
+                          ...prev,
+                          targetLevel: nextLevel,
+                          hasExplicitTargetLevel: true,
+                        }
+                      : prev,
+                  );
+                }}
                 onGoalUpdated={(updatedGoal) =>
                   handleClarifyGoalUpdated(
                     clarifyingGoal.goalRevision,

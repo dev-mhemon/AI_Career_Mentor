@@ -81,6 +81,7 @@ function makeInvoke(handler: (op: string, input: unknown) => unknown) {
 beforeEach(() => {
   vi.clearAllMocks();
   window.sessionStorage.clear();
+  window.history.replaceState(null, '', '/career-profile');
 });
 
 describe('Screen 14 — CareerProfileView', () => {
@@ -1855,5 +1856,269 @@ describe('Screen 14 — CareerProfileView', () => {
         body: { canonical_role_id: 'r-be', target_level: 'senior' },
       }),
     );
+  });
+
+  describe('URL-based confirmation state recovery across refresh and history navigation', () => {
+    const UUID_AWAITING = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const UUID_CLARIFYING = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+    it('synchronizes strictly goalId into URL when opening a pending goal, restores Step 2 + selected role + selected level on refresh, and clears URL + storage on confirmation', async () => {
+      const pendingGoal = goal(
+        UUID_AWAITING,
+        'awaiting_confirmation',
+        'Sensitive personal goal text',
+        {
+          proposed_role: { canonical_role_id: 'r-be', name: 'Backend Development' },
+          alternative_roles: [
+            {
+              canonical_role_id: 'r-fs',
+              name: 'Full-Stack Development',
+              rationale: null,
+            },
+          ],
+          suggested_level: 'junior',
+        },
+      );
+      const confirmedGoal: CareerGoalResponse = {
+        ...pendingGoal,
+        status: 'confirmed',
+        proposed_role: { canonical_role_id: 'r-fs', name: 'Full-Stack Development' },
+        target_level: 'senior',
+      };
+      const invoke = makeInvoke((op) => {
+        if (op === 'confirmCareerGoal') {
+          return { ok: true, data: confirmedGoal };
+        }
+        return { ok: true, data: {} };
+      });
+
+      const first = render(
+        <CareerProfileView
+          initialGoals={[pendingGoal]}
+          profile={PROFILE}
+          userId="u-url-recover"
+          invoke={invoke}
+        />,
+      );
+
+      // 1. Open confirmation panel -> syncs strictly ?goalId=<uuid> (never raw goal text)
+      const row = screen.getByText('Sensitive personal goal text').closest('li')!;
+      fireEvent.click(within(row).getByRole('button', { name: 'Review & confirm' }));
+      expect(window.location.pathname).toBe('/career-profile');
+      expect(window.location.search).toBe(`?goalId=${UUID_AWAITING}`);
+      expect(window.location.search).not.toContain('Sensitive');
+
+      // 2. Choose alternative role + override target level to Senior
+      const region = screen.getByRole('region', {
+        name: 'Review and confirm career goal',
+      });
+      expect(within(region).getByText('Step 2 of 2')).toBeInTheDocument();
+      fireEvent.click(
+        within(region).getByRole('radio', { name: /Full-Stack Development/i }),
+      );
+      fireEvent.change(within(region).getByLabelText(/target career level/i), {
+        target: { value: 'senior' },
+      });
+
+      // 3. Simulate full page reload where server recovers goal via EP-C03 and passes initialClarifyingGoal
+      first.unmount();
+      render(
+        <CareerProfileView
+          initialGoals={[pendingGoal]}
+          initialClarifyingGoal={pendingGoal}
+          profile={PROFILE}
+          userId="u-url-recover"
+          invoke={invoke}
+        />,
+      );
+
+      // Zero creation or AI mutations during reload recovery
+      expect(invoke).not.toHaveBeenCalled();
+
+      const reloadedRegion = screen.getByRole('region', {
+        name: 'Review and confirm career goal',
+      });
+      expect(within(reloadedRegion).getByText('Step 2 of 2')).toBeInTheDocument();
+      expect(
+        within(reloadedRegion).getByRole('radio', {
+          name: /Full-Stack Development/i,
+        }),
+      ).toHaveAttribute('aria-checked', 'true');
+      expect(
+        within(reloadedRegion).getByLabelText(/target career level/i),
+      ).toHaveValue('senior');
+
+      // 4. Confirm -> sends restored role & level, closes panel, strips ?goalId= from URL, clears persisted selections
+      fireEvent.click(
+        within(reloadedRegion).getByRole('button', { name: /^confirm role$/i }),
+      );
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith('confirmCareerGoal', {
+          id: UUID_AWAITING,
+          body: { canonical_role_id: 'r-fs', target_level: 'senior' },
+        }),
+      );
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+      expect(
+        window.sessionStorage.getItem('mentor_pending_goal_roles:u-url-recover'),
+      ).toBeNull();
+      expect(
+        window.sessionStorage.getItem('mentor_pending_goal_levels:u-url-recover'),
+      ).toBeNull();
+    });
+
+    it('synchronizes newly created goal ID into URL and restores clarifying state + cleans URL on Back/Cancel', async () => {
+      const createdClarifying = goal(
+        UUID_CLARIFYING,
+        'clarifying',
+        'Something with data',
+        {
+          clarification_round: 1,
+          clarification_question: 'Analytics or engineering?',
+        },
+      );
+      const invoke = makeInvoke((op) => {
+        if (op === 'updateLearningSettings') return { ok: true, data: PROFILE };
+        if (op === 'createCareerGoal') return { ok: true, data: createdClarifying };
+        return { ok: true, data: {} };
+      });
+
+      const first = render(
+        <CareerProfileView
+          initialGoals={[]}
+          profile={PROFILE}
+          userId="u-clarify-url"
+          invoke={invoke}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add a career goal' }));
+      fireEvent.change(screen.getByRole('combobox', { name: /career goal/i }), {
+        target: { value: 'Something with data' },
+      });
+      fireEvent.change(screen.getByLabelText(/preferred daily hours/i), {
+        target: { value: '2' },
+      });
+      fireEvent.change(screen.getByLabelText(/target career level/i), {
+        target: { value: 'mid' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /analyze goal/i }));
+
+      expect(
+        await screen.findByRole('region', {
+          name: 'Review and confirm career goal',
+        }),
+      ).toBeInTheDocument();
+      expect(window.location.search).toBe(`?goalId=${UUID_CLARIFYING}`);
+
+      // Simulate reload while in clarifying status
+      first.unmount();
+      render(
+        <CareerProfileView
+          initialGoals={[createdClarifying]}
+          initialClarifyingGoal={createdClarifying}
+          profile={PROFILE}
+          userId="u-clarify-url"
+          invoke={invoke}
+        />,
+      );
+
+      const reloadedRegion = screen.getByRole('region', {
+        name: 'Review and confirm career goal',
+      });
+      expect(within(reloadedRegion).getByText('Step 2 of 2')).toBeInTheDocument();
+      expect(
+        within(reloadedRegion).getByText('Analytics or engineering?'),
+      ).toBeInTheDocument();
+
+      // Back / Cancel closes form and removes ?goalId=
+      fireEvent.click(
+        within(reloadedRegion).getByRole('button', { name: /back to goal/i }),
+      );
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+    });
+
+    it('cleans invalid/stale goalId param, validates stale persisted role against server options, and stays consistent on popstate back/forward', async () => {
+      const pendingGoal = goal(
+        UUID_AWAITING,
+        'awaiting_confirmation',
+        'Backend developer',
+        {
+          proposed_role: { canonical_role_id: 'r-be', name: 'Backend Development' },
+          alternative_roles: [
+            { canonical_role_id: 'r-fs', name: 'Full-Stack Development', rationale: null },
+          ],
+          suggested_level: 'mid',
+        },
+      );
+
+      // Seed a stale role ID that is NOT in server role options
+      window.sessionStorage.setItem(
+        'mentor_pending_goal_roles:u-stale',
+        JSON.stringify({ [UUID_AWAITING]: 'r-removed-stale' }),
+      );
+      window.history.replaceState(null, '', '/career-profile?goalId=invalid-id');
+
+      const invoke = makeInvoke(() => ({ ok: true, data: {} }));
+      render(
+        <CareerProfileView
+          initialGoals={[pendingGoal]}
+          initialClarifyingGoal={null}
+          shouldCleanGoalIdParam={true}
+          profile={PROFILE}
+          userId="u-stale"
+          invoke={invoke}
+        />,
+      );
+
+      // Invalid goalId cleaned safely without opening panel
+      await waitFor(() => expect(window.location.search).toBe(''));
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+
+      // Open goal -> stale stored role ID rejected and cleared, defaults safely to proposed role
+      const row = screen.getByText('Backend developer').closest('li')!;
+      fireEvent.click(within(row).getByRole('button', { name: 'Review & confirm' }));
+      const region = screen.getByRole('region', {
+        name: 'Review and confirm career goal',
+      });
+      expect(
+        within(region).getByRole('radio', { name: /Backend Development/i }),
+      ).toHaveAttribute('aria-checked', 'true');
+      await waitFor(() =>
+        expect(
+          window.sessionStorage.getItem('mentor_pending_goal_roles:u-stale'),
+        ).toBeNull(),
+      );
+
+      // Browser Back (popstate without goalId) closes panel
+      window.history.replaceState(null, '', '/career-profile');
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+
+      // Browser Forward (popstate with valid editable goalId) reopens panel
+      window.history.replaceState(
+        null,
+        '',
+        `/career-profile?goalId=${UUID_AWAITING}`,
+      );
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      expect(
+        screen.getByRole('region', { name: 'Review and confirm career goal' }),
+      ).toBeInTheDocument();
+    });
   });
 });

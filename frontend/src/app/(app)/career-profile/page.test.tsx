@@ -1,0 +1,301 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import type { CareerGoalResponse, ProfileResponse } from '@/lib/api/client';
+import type { CareerProfileViewProps } from '@/components/career/career-profile-view';
+import { ApiError } from '@/lib/api/client';
+
+const {
+  mockRedirect,
+  mockGetAppUserResult,
+  mockGetSession,
+  mockDispatchM05Operation,
+  mockCareerProfileView,
+} = vi.hoisted(() => ({
+  mockRedirect: vi.fn((path: string): never => {
+    throw new Error(`NEXT_REDIRECT:${path}`);
+  }),
+  mockGetAppUserResult: vi.fn(),
+  mockGetSession: vi.fn(),
+  mockDispatchM05Operation: vi.fn(),
+  mockCareerProfileView: vi.fn(),
+}));
+
+vi.mock('next/navigation', () => ({
+  redirect: mockRedirect,
+}));
+
+vi.mock('@/lib/auth/user', () => ({
+  getAppUserResult: mockGetAppUserResult,
+}));
+
+vi.mock('@/lib/auth/actions', () => ({
+  withSingleSessionRefresh: vi.fn(),
+}));
+
+vi.mock('@/lib/supabase/server', () => ({
+  createSupabaseServerClient: vi.fn().mockResolvedValue({
+    auth: { getSession: mockGetSession },
+  }),
+}));
+
+vi.mock('@/lib/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/client')>();
+  return {
+    ...actual,
+    dispatchM05Operation: mockDispatchM05Operation,
+  };
+});
+
+vi.mock('@/components/ui/app-shell-context', () => ({
+  AppShellSync: () => null,
+}));
+
+vi.mock('@/components/career/career-profile-view', () => ({
+  CareerProfileView: (props: CareerProfileViewProps) => {
+    mockCareerProfileView(props);
+    return (
+      <div data-testid="career-profile-view">
+        Recovered:{props.initialClarifyingGoal?.id ?? 'none'}|Clean:
+        {String(Boolean(props.shouldCleanGoalIdParam))}
+      </div>
+    );
+  },
+}));
+
+import CareerProfilePage from './page';
+
+const VALID_UUID = '11111111-1111-4111-8111-111111111111';
+const SECOND_UUID = '22222222-2222-4222-8222-222222222222';
+
+const PROFILE: ProfileResponse = {
+  current_role: 'Student',
+  education: null,
+  experience_level: 'junior',
+  existing_skills: [],
+  existing_skills_none: true,
+  learning_preference: 'hands_on',
+  preferred_daily_hours: 2,
+  timezone: 'Asia/Dhaka',
+  timezone_detected: true,
+  active_career_goal_ids: [VALID_UUID],
+  profile_complete: false,
+  missing_fields: [],
+  updated_at: '2026-12-01T00:00:00.000Z',
+};
+
+function makeGoal(
+  id: string,
+  status: CareerGoalResponse['status'],
+): CareerGoalResponse {
+  return {
+    id,
+    goal_text: 'Backend developer',
+    status,
+    clarification_round: status === 'clarifying' ? 1 : 0,
+    clarification_question: status === 'clarifying' ? 'Which stack?' : null,
+    proposed_role:
+      status === 'clarifying'
+        ? null
+        : { canonical_role_id: 'r-backend', name: 'Backend Development' },
+    alternative_roles: [
+      {
+        canonical_role_id: 'r-fullstack',
+        name: 'Full-Stack Development',
+        rationale: null,
+      },
+    ],
+    suggested_level: 'junior',
+    target_level: status === 'confirmed' ? 'mid' : null,
+    roadmap_id: null,
+    created_at: '2026-12-01T00:00:00.000Z',
+  };
+}
+
+describe('CareerProfilePage RSC (/career-profile?goalId= recovery)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetAppUserResult.mockResolvedValue({
+      status: 'authenticated',
+      data: {
+        id: 'user-1',
+        email: 'learner@example.com',
+        phone: null,
+        role: 'USER',
+        status: 'active',
+        linked_providers: ['email'],
+        verified_contact: true,
+      },
+    });
+    mockGetSession.mockResolvedValue({
+      data: { session: { access_token: 'tok-valid' } },
+    });
+  });
+
+  it('loads goals and profile without calling EP-C03 when goalId query param is absent', async () => {
+    const goal = makeGoal(VALID_UUID, 'awaiting_confirmation');
+    mockDispatchM05Operation.mockImplementation(async (_token, op) => {
+      if (op === 'listCareerGoals') {
+        return { items: [goal], meta: { limit: 100, next_cursor: null } };
+      }
+      if (op === 'getProfile') return PROFILE;
+      throw new Error(`Unexpected op ${op}`);
+    });
+
+    const tree = await CareerProfilePage({ searchParams: Promise.resolve({}) });
+    render(tree);
+
+    expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
+      'Recovered:none|Clean:false',
+    );
+    expect(mockDispatchM05Operation).not.toHaveBeenCalledWith(
+      expect.anything(),
+      'getCareerGoal',
+      expect.anything(),
+    );
+  });
+
+  it('restores an awaiting_confirmation goal via authenticated read-only EP-C03 without any mutation calls', async () => {
+    const goal = makeGoal(VALID_UUID, 'awaiting_confirmation');
+    mockDispatchM05Operation.mockImplementation(async (_token, op, input) => {
+      if (op === 'listCareerGoals') {
+        return { items: [goal], meta: { limit: 100, next_cursor: null } };
+      }
+      if (op === 'getProfile') return PROFILE;
+      if (op === 'getCareerGoal') {
+        expect(input).toEqual({ id: VALID_UUID });
+        return goal;
+      }
+      throw new Error(`Unexpected op ${op}`);
+    });
+
+    const tree = await CareerProfilePage({
+      searchParams: Promise.resolve({ goalId: VALID_UUID }),
+    });
+    render(tree);
+
+    expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
+      `Recovered:${VALID_UUID}|Clean:false`,
+    );
+    expect(mockDispatchM05Operation).toHaveBeenCalledWith(
+      'tok-valid',
+      'getCareerGoal',
+      { id: VALID_UUID },
+    );
+    expect(mockDispatchM05Operation).not.toHaveBeenCalledWith(
+      expect.anything(),
+      'createCareerGoal',
+      expect.anything(),
+    );
+    expect(mockDispatchM05Operation).not.toHaveBeenCalledWith(
+      expect.anything(),
+      'generateRoadmap',
+      expect.anything(),
+    );
+  });
+
+  it('restores a clarifying goal via EP-C03 across refresh', async () => {
+    const clarifyingGoal = makeGoal(SECOND_UUID, 'clarifying');
+    mockDispatchM05Operation.mockImplementation(async (_token, op) => {
+      if (op === 'listCareerGoals') {
+        return {
+          items: [clarifyingGoal],
+          meta: { limit: 100, next_cursor: null },
+        };
+      }
+      if (op === 'getProfile') return PROFILE;
+      if (op === 'getCareerGoal') return clarifyingGoal;
+      throw new Error(`Unexpected op ${op}`);
+    });
+
+    const tree = await CareerProfilePage({
+      searchParams: Promise.resolve({ goalId: SECOND_UUID }),
+    });
+    render(tree);
+
+    expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
+      `Recovered:${SECOND_UUID}|Clean:false`,
+    );
+  });
+
+  it('falls back cleanly and marks URL cleanup when goalId is invalid UUID, missing/foreign (404), or already confirmed', async () => {
+    const confirmedGoal = makeGoal(VALID_UUID, 'confirmed');
+
+    // 1. Invalid UUID -> skips EP-C03 entirely
+    mockDispatchM05Operation.mockImplementation(async (_token, op) => {
+      if (op === 'listCareerGoals') {
+        return {
+          items: [confirmedGoal],
+          meta: { limit: 100, next_cursor: null },
+        };
+      }
+      if (op === 'getProfile') return PROFILE;
+      throw new Error(`Should not call ${op}`);
+    });
+    const invalidTree = await CareerProfilePage({
+      searchParams: Promise.resolve({ goalId: 'not-a-valid-uuid' }),
+    });
+    const r1 = render(invalidTree);
+    expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
+      'Recovered:none|Clean:true',
+    );
+    r1.unmount();
+
+    // 2. Foreign / missing goal (404 from EP-C03) -> falls back without exposing resource info
+    mockDispatchM05Operation.mockImplementation(async (_token, op) => {
+      if (op === 'listCareerGoals') {
+        return {
+          items: [confirmedGoal],
+          meta: { limit: 100, next_cursor: null },
+        };
+      }
+      if (op === 'getProfile') return PROFILE;
+      if (op === 'getCareerGoal') {
+        throw new ApiError(404, 'Not found', 'RESOURCE_NOT_FOUND');
+      }
+      throw new Error(`Unexpected op ${op}`);
+    });
+    const foreignTree = await CareerProfilePage({
+      searchParams: Promise.resolve({ goalId: SECOND_UUID }),
+    });
+    const r2 = render(foreignTree);
+    expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
+      'Recovered:none|Clean:true',
+    );
+    r2.unmount();
+
+    // 3. Already-confirmed goal -> falls back to normal list and cleans goalId
+    mockDispatchM05Operation.mockImplementation(async (_token, op) => {
+      if (op === 'listCareerGoals') {
+        return {
+          items: [confirmedGoal],
+          meta: { limit: 100, next_cursor: null },
+        };
+      }
+      if (op === 'getProfile') return PROFILE;
+      if (op === 'getCareerGoal') return confirmedGoal;
+      throw new Error(`Unexpected op ${op}`);
+    });
+    const confirmedTree = await CareerProfilePage({
+      searchParams: Promise.resolve({ goalId: VALID_UUID }),
+    });
+    render(confirmedTree);
+    expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
+      'Recovered:none|Clean:true',
+    );
+  });
+
+  it('enforces unauthenticated and suspended guards', async () => {
+    mockGetAppUserResult.mockResolvedValueOnce({ status: 'unauthenticated' });
+    await expect(
+      CareerProfilePage({ searchParams: Promise.resolve({ goalId: VALID_UUID }) }),
+    ).rejects.toThrow('NEXT_REDIRECT:/login');
+
+    mockGetAppUserResult.mockResolvedValueOnce({
+      status: 'authenticated',
+      data: { id: 'user-s', status: 'suspended', role: 'USER' },
+    });
+    await expect(
+      CareerProfilePage({ searchParams: Promise.resolve({ goalId: VALID_UUID }) }),
+    ).rejects.toThrow('NEXT_REDIRECT:/settings');
+  });
+});

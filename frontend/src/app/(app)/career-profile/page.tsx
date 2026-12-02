@@ -5,6 +5,7 @@ import { createSupabaseServerClient } from '@/lib/supabase/server';
 import {
   ApiError,
   dispatchM05Operation,
+  type CareerGoalResponse,
   type M05OperationInput,
   type M05OperationName,
   type M05OperationOutput,
@@ -84,26 +85,78 @@ async function invoke<K extends M05OperationName>(
   return runOperation(op, input, false);
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isRecoverableGoalStatus(status: CareerGoalResponse['status']): boolean {
+  return status === 'clarifying' || status === 'awaiting_confirmation';
+}
+
+function readSingleParam(value: string | string[] | undefined): string {
+  if (typeof value === 'string') return value.trim();
+  if (Array.isArray(value) && typeof value[0] === 'string') {
+    return value[0].trim();
+  }
+  return '';
+}
+
+export interface CareerProfilePageProps {
+  searchParams?: Promise<{
+    goalId?: string | string[];
+  }>;
+}
+
 /**
  * Screen 14 (`/career-profile`) — goals (EP-C02, EP-C06, EP-C07) plus skills and preferences (EP-P01).
  * Goals and profile load independently so one failing read never hides the other.
+ * When `?goalId=<uuid>` is present, performs an authenticated read-only EP-C03 lookup to restore
+ * an eligible `clarifying` or `awaiting_confirmation` confirmation panel across page refreshes.
  */
-export default async function CareerProfilePage() {
+export default async function CareerProfilePage({
+  searchParams,
+}: CareerProfilePageProps = {}) {
   const userResult = await getAppUserResult();
   if (userResult.status === 'unauthenticated') redirect('/login');
   const user = userResult.data;
   if (user && user.status === 'suspended') redirect('/settings');
 
-  const [goalsResult, profileResult] = await Promise.all([
+  const resolvedSearchParams = searchParams ? await searchParams : undefined;
+  const hasGoalIdParam = resolvedSearchParams?.goalId !== undefined;
+  const rawGoalId = readSingleParam(resolvedSearchParams?.goalId);
+  const requestedGoalId = UUID_RE.test(rawGoalId) ? rawGoalId : null;
+
+  const [goalsResult, profileResult, recoveredGoalResult] = await Promise.all([
     runOperation('listCareerGoals', { limit: 100 }, true),
     runOperation('getProfile', undefined, true),
+    requestedGoalId
+      ? runOperation('getCareerGoal', { id: requestedGoalId }, true)
+      : Promise.resolve(null),
   ]);
   if (
     (!goalsResult.ok && goalsResult.error.requiresSignIn) ||
-    (!profileResult.ok && profileResult.error.requiresSignIn)
+    (!profileResult.ok && profileResult.error.requiresSignIn) ||
+    (recoveredGoalResult !== null &&
+      !recoveredGoalResult.ok &&
+      recoveredGoalResult.error.requiresSignIn)
   ) {
     redirect('/login');
   }
+
+  const initialClarifyingGoal: CareerGoalResponse | null =
+    recoveredGoalResult?.ok && isRecoverableGoalStatus(recoveredGoalResult.data.status)
+      ? recoveredGoalResult.data
+      : null;
+  const shouldCleanGoalIdParam =
+    hasGoalIdParam && initialClarifyingGoal === null;
+
+  const baseGoals = goalsResult.ok ? goalsResult.data.items : [];
+  const initialGoals =
+    initialClarifyingGoal &&
+    baseGoals.some((item) => item.id === initialClarifyingGoal.id)
+      ? baseGoals.map((item) =>
+          item.id === initialClarifyingGoal.id ? initialClarifyingGoal : item,
+        )
+      : baseGoals;
 
   const resolvedProfile = profileResult.ok ? profileResult.data : null;
   const resolvedRole = resolvedProfile?.current_role?.trim() || undefined;
@@ -116,8 +169,10 @@ export default async function CareerProfilePage() {
       />
       <main className="mx-auto w-full max-w-[1040px] px-4 py-7 sm:px-6 sm:py-10 lg:px-8">
         <CareerProfileView
-          initialGoals={goalsResult.ok ? goalsResult.data.items : []}
+          initialGoals={initialGoals}
           initialNextCursor={goalsResult.ok ? goalsResult.data.meta.next_cursor : null}
+          initialClarifyingGoal={initialClarifyingGoal}
+          shouldCleanGoalIdParam={shouldCleanGoalIdParam}
           goalsError={goalsResult.ok ? null : goalsResult.error.message}
           profile={resolvedProfile}
           profileError={profileResult.ok ? null : profileResult.error.message}

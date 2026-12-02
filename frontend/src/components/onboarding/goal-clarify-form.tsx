@@ -44,13 +44,17 @@ import {
 import { useI18n } from '@/lib/i18n';
 import {
   clearGoalDraft,
+  clearPendingGoalRole,
   clearPendingGoalTargetLevel,
   parseGoalDraft,
   readGoalDraft,
   readGoalDraftRaw,
+  readPendingGoalRoles,
   readPendingGoalTargetLevels,
   subscribeGoalDraft,
   validateBoundedText,
+  writePendingGoalRole,
+  writePendingGoalTargetLevel,
   type GoalDraftScope,
 } from './goal-setup-form';
 import { StepFrame } from './step-shell';
@@ -182,6 +186,8 @@ export interface GoalClarifyFormProps {
   onPendingChange?: (pending: boolean) => void;
   /** Optional callback fired whenever clarification, confirmation, or resync updates the goal object. */
   onGoalUpdated?: (goal: CareerGoalResponse) => void;
+  /** Optional callback fired whenever the learner changes the target career level selector. */
+  onTargetLevelChange?: (level: CareerLevel) => void;
   /** Optional callback fired when EP-C05 confirms the goal instead of showing inline handoff or navigating to `/career-profile`. */
   onSuccess?: (goal: CareerGoalResponse) => void;
   /** When true, transitions into the inline `RoadmapGenerateHandoff` (`EP-R01` + `AILoadingState`) upon confirmation instead of auto-redirecting to `/career-profile`. */
@@ -223,6 +229,7 @@ export function GoalClarifyForm({
   invoke,
   onPendingChange,
   onGoalUpdated,
+  onTargetLevelChange,
   onSuccess,
   showGenerateHandoff = false,
   syncUrlWithJob = false,
@@ -243,12 +250,10 @@ export function GoalClarifyForm({
   const [goal, setGoal] = useState<CareerGoalResponse | null>(initialGoal);
   const [answer, setAnswer] = useState('');
   const [answerTouched, setAnswerTouched] = useState(false);
-  const [roleId, setRoleId] = useState<string | null>(
-    () =>
-      initialGoal?.proposed_role?.canonical_role_id ??
-      initialGoal?.alternative_roles[0]?.canonical_role_id ??
-      null,
-  );
+  const [selectedRoleState, setSelectedRoleState] = useState<{
+    goalId: string;
+    roleId: string;
+  } | null>(null);
   const [selectedLevelState, setSelectedLevelState] = useState<{
     goalId: string;
     level: CareerLevel;
@@ -285,11 +290,6 @@ export function GoalClarifyForm({
   if (initialGoal !== syncedPropGoal) {
     setSyncedPropGoal(initialGoal);
     setGoal(initialGoal);
-    setRoleId(
-      initialGoal?.proposed_role?.canonical_role_id ??
-        initialGoal?.alternative_roles[0]?.canonical_role_id ??
-        null,
-    );
     if (
       initialGoal?.id !== syncedPropGoal?.id ||
       initialGoal?.status !== syncedPropGoal?.status
@@ -300,6 +300,7 @@ export function GoalClarifyForm({
     }
     if (initialGoal?.id !== syncedPropGoal?.id) {
       setSelectedLevelState(null);
+      setSelectedRoleState(null);
     }
   }
 
@@ -312,9 +313,72 @@ export function GoalClarifyForm({
   const isEditableGoal =
     goal !== null &&
     (goal.status === 'clarifying' || goal.status === 'awaiting_confirmation');
-  const persistedGoalLevel: CareerLevel | null = isEditableGoal
-    ? (readPendingGoalTargetLevels(userId)[goal.id] ?? null)
-    : null;
+  const persistedGoalLevel = useSyncExternalStore<CareerLevel | null>(
+    subscribeGoalDraft,
+    () =>
+      isEditableGoal && goal
+        ? (readPendingGoalTargetLevels(userId)[goal.id] ?? null)
+        : null,
+    () => null,
+  );
+  const persistedGoalRole = useSyncExternalStore<string | null>(
+    subscribeGoalDraft,
+    () =>
+      isEditableGoal && goal
+        ? (readPendingGoalRoles(userId)[goal.id] ?? null)
+        : null,
+    () => null,
+  );
+
+  const validRoleIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (goal?.proposed_role?.canonical_role_id) {
+      ids.add(goal.proposed_role.canonical_role_id);
+    }
+    for (const alt of goal?.alternative_roles ?? []) {
+      if (alt.canonical_role_id) {
+        ids.add(alt.canonical_role_id);
+      }
+    }
+    return ids;
+  }, [goal]);
+
+  useEffect(() => {
+    if (
+      goal &&
+      goal.status === 'awaiting_confirmation' &&
+      persistedGoalRole !== null &&
+      !validRoleIds.has(persistedGoalRole)
+    ) {
+      clearPendingGoalRole(goal.id, userId);
+    }
+  }, [goal, persistedGoalRole, validRoleIds, userId]);
+
+  const defaultRoleId =
+    goal?.proposed_role?.canonical_role_id ??
+    goal?.alternative_roles[0]?.canonical_role_id ??
+    null;
+  const userSelectedRoleId =
+    goal &&
+    selectedRoleState?.goalId === goal.id &&
+    validRoleIds.has(selectedRoleState.roleId)
+      ? selectedRoleState.roleId
+      : null;
+  const validPersistedRoleId =
+    persistedGoalRole !== null && validRoleIds.has(persistedGoalRole)
+      ? persistedGoalRole
+      : null;
+  const roleId = userSelectedRoleId ?? validPersistedRoleId ?? defaultRoleId;
+
+  function selectRoleOption(nextRoleId: string) {
+    if (!goal) return;
+    setSelectedRoleState({ goalId: goal.id, roleId: nextRoleId });
+    writePendingGoalRole(goal.id, nextRoleId, userId);
+    if (apiErrorSource) {
+      setApiErrorSource(null);
+    }
+  }
+
   const draftTargetLevel: CareerLevel | null =
     goal &&
     !goal.target_level &&
@@ -337,9 +401,9 @@ export function GoalClarifyForm({
   // Never invent a default career level when neither the API nor the learner has supplied one.
   const resolvedLevel: CareerLevel | '' =
     userSelectedLevel ??
-    draftTargetLevel ??
-    explicitInitialTargetLevel ??
     persistedGoalLevel ??
+    explicitInitialTargetLevel ??
+    draftTargetLevel ??
     goal?.target_level ??
     fallbackInitialTargetLevel ??
     goal?.suggested_level ??
@@ -359,11 +423,14 @@ export function GoalClarifyForm({
       const fresh = await invoke('getCareerGoal', { id: goalId });
       if (fresh.ok) {
         setGoal(fresh.data);
-        setRoleId(
-          fresh.data.proposed_role?.canonical_role_id ??
-            fresh.data.alternative_roles[0]?.canonical_role_id ??
-            null,
-        );
+        setSelectedRoleState(null);
+        if (
+          fresh.data.status !== 'clarifying' &&
+          fresh.data.status !== 'awaiting_confirmation'
+        ) {
+          clearPendingGoalTargetLevel(fresh.data.id, userId);
+          clearPendingGoalRole(fresh.data.id, userId);
+        }
         onGoalUpdated?.(fresh.data);
         return fresh.data;
       }
@@ -425,11 +492,8 @@ export function GoalClarifyForm({
     }
     setPending(false);
     setGoal(result.data);
-    setRoleId(
-      result.data.proposed_role?.canonical_role_id ??
-        result.data.alternative_roles[0]?.canonical_role_id ??
-        null,
-    );
+    setSelectedRoleState(null);
+    clearPendingGoalRole(result.data.id, userId);
     setAnswer('');
     setAnswerTouched(false);
     onGoalUpdated?.(result.data);
@@ -474,6 +538,7 @@ export function GoalClarifyForm({
       clearGoalDraft(userId, draftScope);
     }
     clearPendingGoalTargetLevel(goal.id, userId);
+    clearPendingGoalRole(goal.id, userId);
     setGoal(result.data);
     setPending(false);
     if (onSuccess) {
@@ -681,7 +746,7 @@ export function GoalClarifyForm({
                   badgeLabel={primaryBadgeLabel}
                   selected={roleId === proposed.canonical_role_id}
                   disabled={pending}
-                  onSelect={() => setRoleId(proposed.canonical_role_id)}
+                  onSelect={() => selectRoleOption(proposed.canonical_role_id)}
                   className="min-h-[128px]"
                 />
               )}
@@ -692,7 +757,7 @@ export function GoalClarifyForm({
                   recommended={false}
                   selected={roleId === role.canonical_role_id}
                   disabled={pending}
-                  onSelect={() => setRoleId(role.canonical_role_id)}
+                  onSelect={() => selectRoleOption(role.canonical_role_id)}
                   className="min-h-[128px]"
                 />
               ))}
@@ -735,10 +800,13 @@ export function GoalClarifyForm({
                 onChange={(e) => {
                   const next = e.target.value;
                   if (VALID_LEVELS.has(next)) {
+                    const nextLevel = next as CareerLevel;
                     setSelectedLevelState({
                       goalId: goal.id,
-                      level: next as CareerLevel,
+                      level: nextLevel,
                     });
+                    writePendingGoalTargetLevel(goal.id, nextLevel, userId);
+                    onTargetLevelChange?.(nextLevel);
                     setLevelTouched(false);
                     if (apiErrorSource) {
                       setApiErrorSource(null);
