@@ -380,6 +380,21 @@ export function GoalClarifyForm({
     return fresh?.roadmap_id ?? null;
   }
 
+  /**
+   * Decision D2 verifier: fetches fresh `EP-C03` state without mutating local goal state
+   * prematurely so `RoadmapGenerateHandoff` can verify an externally resumed job against
+   * the goal's real `roadmap_id` and surface D1/unavailable recovery when mismatched.
+   */
+  async function verifyResumedJobGoalRoadmapId(
+    goalId: string,
+  ): Promise<string | null> {
+    const fresh = await invoke('getCareerGoal', { id: goalId });
+    if (!fresh.ok) {
+      throw mappedErrorToThrown(fresh.error);
+    }
+    return fresh.data.roadmap_id ?? null;
+  }
+
   async function submitAnswer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setAnswerTouched(true);
@@ -806,9 +821,7 @@ export function GoalClarifyForm({
         !isDefinitiveJobUnavailableSource(initialJobError),
     );
     const shouldResumeDraftHandoff = Boolean(
-      (resumedSucceededDraft?.ok &&
-        (!goal.roadmap_id ||
-          goal.roadmap_id === resumedSucceededDraft.roadmapId)) ||
+      resumedSucceededDraft?.ok ||
         hasActiveResumedJob ||
         hasRecoverableInitialJobReadError,
     );
@@ -908,6 +921,9 @@ export function GoalClarifyForm({
             }}
             onReconcileExistingRoadmap={() =>
               reconcileExistingRoadmap(goal.id)
+            }
+            onVerifyResumedJobGoal={() =>
+              verifyResumedJobGoalRoadmapId(goal.id)
             }
             onGenerateRoadmap={accessToken ? undefined : invokeGenerateRoadmap}
             pollJobStatus={

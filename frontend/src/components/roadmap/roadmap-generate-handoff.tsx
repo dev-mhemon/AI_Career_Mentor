@@ -155,6 +155,40 @@ function syncBrowserClarifyUrl(goalId: string, jobId?: string | null): void {
   }
 }
 
+export interface PendingIdempotencyKeyEntry {
+  signature: string;
+  key: string;
+}
+
+/**
+ * Optional external store for retaining pending `EP-R01` `Idempotency-Key` records across
+ * `RoadmapGenerateHandoff` remounts (e.g. goal selection or filter switches in `RoadmapsHubView`, Decision D4).
+ */
+export interface PendingIdempotencyKeyStore {
+  get(goalId: string): PendingIdempotencyKeyEntry | null;
+  set(goalId: string, entry: PendingIdempotencyKeyEntry): void;
+  clear(goalId: string): void;
+}
+
+const DETERMINISTIC_HTTP_STATUSES = new Set([400, 401, 403, 404, 409, 422]);
+
+/**
+ * Classifies whether a failed `EP-R01` response deterministically proves the previous
+ * `Idempotency-Key` must be cleared (`400`, `401`, `403`, `404`, `409`, `422`, `429`, or
+ * `IDEMPOTENCY_KEY_REUSED`). Ambiguous outcomes (`NetworkError`, `408`, `5xx`, unknown errors)
+ * return `false` so retries of the identical payload reuse the same client UUID (`H-IDEM`).
+ */
+export function shouldClearPendingIdempotencyKey(err: unknown): boolean {
+  if (!(err instanceof ApiError)) {
+    return false;
+  }
+  return (
+    DETERMINISTIC_HTTP_STATUSES.has(err.statusCode) ||
+    err.statusCode === 429 ||
+    err.code === 'IDEMPOTENCY_KEY_REUSED'
+  );
+}
+
 export interface RoadmapGenerateHandoffProps {
   /** Authenticated Bearer token passed from a Server Component or verified client session. */
   accessToken?: string;
@@ -198,6 +232,14 @@ export interface RoadmapGenerateHandoffProps {
   onJobAccepted?: (job: JobAcceptedDTO) => void;
   /** Optional callback fired when the owned generation job changes status or is cleared (unavailable/invalid). */
   onJobStatusChange?: (job: JobAcceptedDTO | JobStatusDTO | null) => void;
+  /** Optional external store preserving pending `Idempotency-Key` entries across remounts (Decision D4). */
+  pendingIdempotencyKeyStore?: PendingIdempotencyKeyStore;
+  /**
+   * Optional `EP-C03` verifier for externally resumed jobs (`initialJob` / `initialJobId`)
+   * when `existingRoadmapId` is null (Decision D2). Returns the goal's current linked
+   * `roadmap_id` from a fresh server read, or `null` if still unlinked.
+   */
+  onVerifyResumedJobGoal?: () => Promise<string | null>;
   /** Optional sign-in destination when `EP-J01` polling returns `401 AUTH_REQUIRED`. */
   signInHref?: string;
   /** Optional custom auth-recovery handler invoked when the learner activates sign-in recovery after `401 AUTH_REQUIRED`. */
@@ -227,8 +269,6 @@ type HandoffErrorSource =
   | { kind: 'job_unavailable'; detail?: ApiErrorSource }
   | { kind: 'job_read_error'; detail: ApiErrorSource };
 
-const DETERMINISTIC_HTTP_STATUSES = new Set([400, 403, 404, 409, 422]);
-
 /**
  * Reusable `EP-R01` (`POST /api/v1/roadmaps/generate`) + `EP-J01` (`AILoadingState`) handoff
  * for Screen 11 (`/onboarding/clarify`), Career Profile, and Roadmaps Hub empty state.
@@ -256,6 +296,8 @@ export function RoadmapGenerateHandoff({
   onReconcileExistingRoadmap,
   onJobAccepted,
   onJobStatusChange,
+  pendingIdempotencyKeyStore,
+  onVerifyResumedJobGoal,
   signInHref,
   onSignInRecovery,
   onGenerateRoadmap,
@@ -273,6 +315,17 @@ export function RoadmapGenerateHandoff({
   const validInitialJob = isValidInitialRoadmapJob(initialJob)
     ? initialJob
     : null;
+  const initialSucceededValidation =
+    validInitialJob &&
+    validInitialJob.status === 'succeeded' &&
+    'result_ref' in validInitialJob
+      ? validateRoadmapJobResult(validInitialJob)
+      : null;
+  const initialJobMismatchesExistingRoadmap = Boolean(
+    initialSucceededValidation?.ok &&
+      existingRoadmapId &&
+      initialSucceededValidation.roadmapId !== existingRoadmapId,
+  );
   const trimmedInitialJobId =
     typeof initialJobId === 'string' && initialJobId.trim().length > 0
       ? initialJobId.trim()
@@ -287,6 +340,7 @@ export function RoadmapGenerateHandoff({
 
   const [submitting, setSubmitting] = useState(false);
   const [navigatingToDraft, setNavigatingToDraft] = useState(false);
+  const [verifyingResumedJob, setVerifyingResumedJob] = useState(false);
   const [pendingResumeJobId, setPendingResumeJobId] = useState<string | null>(
     () => (hasUnresolvedInitialJobReadError ? trimmedInitialJobId : null),
   );
@@ -295,8 +349,11 @@ export function RoadmapGenerateHandoff({
     job: JobAcceptedDTO | JobStatusDTO | null;
     dismissedJobId: string | null;
   }>(() => ({
-    job: validInitialJob,
-    dismissedJobId: null,
+    job: null,
+    dismissedJobId:
+      initialJobMismatchesExistingRoadmap && validInitialJob
+        ? validInitialJob.job_id
+        : null,
   }));
   const acceptedJob =
     localJobState.job !== null
@@ -305,18 +362,20 @@ export function RoadmapGenerateHandoff({
           validInitialJob.job_id !== localJobState.dismissedJobId
         ? validInitialJob
         : null;
-  const [jobTerminated, setJobTerminated] = useState<boolean>(() =>
-    validInitialJob
-      ? validInitialJob.status === 'failed' ||
-        validInitialJob.status === 'succeeded'
-      : false,
+  const [terminatedJobId, setTerminatedJobId] = useState<string | null>(() =>
+    validInitialJob &&
+    (initialJobMismatchesExistingRoadmap ||
+      validInitialJob.status === 'failed' ||
+      validInitialJob.status === 'succeeded')
+      ? validInitialJob.job_id
+      : null,
   );
   const [reconciledRoadmapId, setReconciledRoadmapId] = useState<string | null>(
     () => existingRoadmapId,
   );
   const [errorSource, setErrorSource] = useState<HandoffErrorSource | null>(
     () => {
-      if (initialJobHasWrongKind) {
+      if (initialJobHasWrongKind || initialJobMismatchesExistingRoadmap) {
         return { kind: 'job_unavailable' };
       }
       if (hasUnresolvedInitialJobReadError && initialJobError) {
@@ -331,21 +390,33 @@ export function RoadmapGenerateHandoff({
   const [errorResetKey, setErrorResetKey] = useState(0);
 
   // Reuses the same client UUID only when retrying an ambiguous/transient HTTP submission
-  // of the identical payload; cleared on `202` acceptance, deterministic rejection, or confirmed `429 RATE_LIMITED`.
-  const pendingKeyRef = useRef<{ signature: string; key: string } | null>(null);
+  // of the identical payload; cleared on `202` acceptance or deterministic 4xx/429 rejection.
+  const pendingKeyRef = useRef<PendingIdempotencyKeyEntry | null>(null);
   const activeJobIdRef = useRef<string | null>(
-    validInitialJob?.job_id ?? null,
+    initialJobMismatchesExistingRoadmap ? null : (validInitialJob?.job_id ?? null),
   );
   const submittingRef = useRef(false);
   const retryingJobReadRef = useRef(false);
   const resumeAbortRef = useRef<AbortController | null>(null);
+  const terminalVerifyAbortRef = useRef<AbortController | null>(null);
   const navigatedJobIdRef = useRef<string | null>(null);
   const isMountedRef = useRef(true);
+  const externallyResumedJobIdsRef = useRef<Set<string>>(new Set());
+  const locallyAcceptedJobIdsRef = useRef<Set<string>>(new Set());
+  const existingRoadmapIdRef = useRef<string | null>(existingRoadmapId);
+  const reconciledRoadmapIdRef = useRef<string | null>(existingRoadmapId);
+  const pendingIdempotencyKeyStoreRef = useRef<
+    PendingIdempotencyKeyStore | undefined
+  >(pendingIdempotencyKeyStore);
+  const onVerifyResumedJobGoalRef = useRef(onVerifyResumedJobGoal);
   const onNavigateToDraftRef = useRef(onNavigateToDraft);
   const onJobStatusChangeRef = useRef(onJobStatusChange);
   const routerRef = useRef(router);
 
   useEffect(() => {
+    existingRoadmapIdRef.current = existingRoadmapId;
+    pendingIdempotencyKeyStoreRef.current = pendingIdempotencyKeyStore;
+    onVerifyResumedJobGoalRef.current = onVerifyResumedJobGoal;
     onNavigateToDraftRef.current = onNavigateToDraft;
     onJobStatusChangeRef.current = onJobStatusChange;
     routerRef.current = router;
@@ -357,8 +428,25 @@ export function RoadmapGenerateHandoff({
       isMountedRef.current = false;
       resumeAbortRef.current?.abort();
       resumeAbortRef.current = null;
+      terminalVerifyAbortRef.current?.abort();
+      terminalVerifyAbortRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (
+      validInitialJob &&
+      !locallyAcceptedJobIdsRef.current.has(validInitialJob.job_id)
+    ) {
+      externallyResumedJobIdsRef.current.add(validInitialJob.job_id);
+    }
+    if (
+      trimmedInitialJobId &&
+      !locallyAcceptedJobIdsRef.current.has(trimmedInitialJobId)
+    ) {
+      externallyResumedJobIdsRef.current.add(trimmedInitialJobId);
+    }
+  }, [trimmedInitialJobId, validInitialJob]);
 
   useEffect(() => {
     if (acceptedJob?.job_id) {
@@ -387,7 +475,144 @@ export function RoadmapGenerateHandoff({
     routerRef.current.push(targetPath);
   };
 
-  // Handle a resumed job that already reached `succeeded` before page hydration.
+  /**
+   * Validates a succeeded roadmap generation job across all three resolution paths
+   * (hydrated initial snapshot, manual retry of initial read, and live polling terminal):
+   * - Validates `kind === 'roadmap_generate'`, `result_ref.type === 'roadmap'`, and safe `result_ref.id`.
+   * - Decision D1: Rejects any `roadmapId` mismatching the goal's known `effectiveRoadmapId`
+   *   with the unavailable alert and an existing-roadmap recovery link.
+   * - Decision D2: For externally resumed jobs when the goal has no known `effectiveRoadmapId`,
+   *   verifies `result_ref.id` against fresh `EP-C03` data via `onVerifyResumedJobGoal` before navigating.
+   */
+  const resolveSucceededRoadmapJob = async (
+    status: JobStatusDTO,
+    options: {
+      signal?: AbortSignal;
+      requireActiveJobMatch: boolean;
+    },
+  ): Promise<void> => {
+    const { signal, requireActiveJobMatch } = options;
+
+    const isStaleOrAborted = () =>
+      !isMountedRef.current ||
+      Boolean(signal?.aborted) ||
+      (requireActiveJobMatch && activeJobIdRef.current !== status.job_id);
+
+    if (isStaleOrAborted()) {
+      return;
+    }
+
+    const validation = validateRoadmapJobResult(status);
+    if (!validation.ok) {
+      setPendingResumeJobId(null);
+      setLocalJobState({ job: null, dismissedJobId: status.job_id });
+      setTerminatedJobId(status.job_id);
+      setErrorSource({
+        kind:
+          validation.reason === 'missing_id' ? 'missing_id' : 'invalid_result',
+      });
+      onJobStatusChangeRef.current?.(null);
+      return;
+    }
+
+    const knownRoadmapId =
+      existingRoadmapIdRef.current ?? reconciledRoadmapIdRef.current;
+
+    if (knownRoadmapId !== null) {
+      if (validation.roadmapId !== knownRoadmapId) {
+        setPendingResumeJobId(null);
+        setLocalJobState({ job: null, dismissedJobId: status.job_id });
+        setTerminatedJobId(status.job_id);
+        setErrorSource({ kind: 'job_unavailable' });
+        onJobStatusChangeRef.current?.(null);
+        return;
+      }
+      activeJobIdRef.current = status.job_id;
+      setPendingResumeJobId(null);
+      setTerminatedJobId(status.job_id);
+      setErrorSource(null);
+      onJobStatusChangeRef.current?.(status);
+      navigateToDraft(validation.roadmapId, status.job_id);
+      return;
+    }
+
+    const verifier = onVerifyResumedJobGoalRef.current;
+    if (
+      externallyResumedJobIdsRef.current.has(status.job_id) &&
+      verifier !== undefined
+    ) {
+      setVerifyingResumedJob(true);
+      try {
+        const freshRoadmapId = await verifier();
+        if (isStaleOrAborted()) {
+          return;
+        }
+        const normalizedFresh =
+          typeof freshRoadmapId === 'string' &&
+          SAFE_RESOURCE_ID_RE.test(freshRoadmapId.trim())
+            ? freshRoadmapId.trim()
+            : null;
+        if (normalizedFresh === validation.roadmapId) {
+          reconciledRoadmapIdRef.current = normalizedFresh;
+          setReconciledRoadmapId(normalizedFresh);
+          activeJobIdRef.current = status.job_id;
+          setPendingResumeJobId(null);
+          setTerminatedJobId(status.job_id);
+          setErrorSource(null);
+          onJobStatusChangeRef.current?.(status);
+          navigateToDraft(validation.roadmapId, status.job_id);
+          return;
+        }
+        if (normalizedFresh !== null) {
+          reconciledRoadmapIdRef.current = normalizedFresh;
+          setReconciledRoadmapId(normalizedFresh);
+        }
+        setPendingResumeJobId(null);
+        setLocalJobState({ job: null, dismissedJobId: status.job_id });
+        setTerminatedJobId(status.job_id);
+        setErrorSource({ kind: 'job_unavailable' });
+        onJobStatusChangeRef.current?.(null);
+        return;
+      } catch (err) {
+        if (isStaleOrAborted()) {
+          return;
+        }
+        if (isDefinitiveJobUnavailableApiError(err)) {
+          setPendingResumeJobId(null);
+          setLocalJobState({ job: null, dismissedJobId: status.job_id });
+          setTerminatedJobId(status.job_id);
+          setErrorSource({ kind: 'job_unavailable', detail: rawApiError(err) });
+          onJobStatusChangeRef.current?.(null);
+        } else {
+          // Preserve accepted job identity when EP-C03 verification fails transiently; block duplicate EP-R01.
+          setPendingResumeJobId(status.job_id);
+          setLocalJobState({ job: null, dismissedJobId: status.job_id });
+          setTerminatedJobId(status.job_id);
+          setErrorSource({ kind: 'job_read_error', detail: rawApiError(err) });
+          setErrorResetKey((prev) => prev + 1);
+        }
+        return;
+      } finally {
+        if (isMountedRef.current) {
+          setVerifyingResumedJob(false);
+        }
+      }
+    }
+
+    activeJobIdRef.current = status.job_id;
+    setPendingResumeJobId(null);
+    setTerminatedJobId(status.job_id);
+    setErrorSource(null);
+    onJobStatusChangeRef.current?.(status);
+    navigateToDraft(validation.roadmapId, status.job_id);
+  };
+
+  // Handle a resumed job that already reached `succeeded` before page hydration (Path 1).
+  const resolveSucceededRoadmapJobRef = useRef(resolveSucceededRoadmapJob);
+  useEffect(() => {
+    resolveSucceededRoadmapJobRef.current = resolveSucceededRoadmapJob;
+  });
+
   useEffect(() => {
     if (
       !validInitialJob ||
@@ -396,22 +621,24 @@ export function RoadmapGenerateHandoff({
     ) {
       return;
     }
-    const check = validateRoadmapJobResult(validInitialJob);
-    if (check.ok) {
-      navigateToDraft(check.roadmapId, validInitialJob.job_id);
-      return;
-    }
-    // Schedule state update asynchronously to satisfy React 19 effect lint rules.
+    const controller = new AbortController();
     queueMicrotask(() => {
-      if (!isMountedRef.current) return;
-      setLocalJobState({ job: null, dismissedJobId: validInitialJob.job_id });
-      setJobTerminated(true);
-      setErrorSource({
-        kind: check.reason === 'missing_id' ? 'missing_id' : 'invalid_result',
+      if (!isMountedRef.current || controller.signal.aborted) {
+        return;
+      }
+      if (initialJobMismatchesExistingRoadmap) {
+        onJobStatusChangeRef.current?.(null);
+        return;
+      }
+      void resolveSucceededRoadmapJobRef.current(validInitialJob, {
+        signal: controller.signal,
+        requireActiveJobMatch: false,
       });
-      onJobStatusChangeRef.current?.(null);
     });
-  }, [validInitialJob]);
+    return () => {
+      controller.abort();
+    };
+  }, [initialJobMismatchesExistingRoadmap, validInitialJob]);
 
   const effectiveRoadmapId = existingRoadmapId ?? reconciledRoadmapId;
   const hasNonRetryableFailure = isNonRetryableFailedJob(acceptedJob);
@@ -477,37 +704,23 @@ export function RoadmapGenerateHandoff({
       if (status.kind !== 'roadmap_generate') {
         setPendingResumeJobId(null);
         setErrorSource({ kind: 'job_unavailable' });
+        onJobStatusChangeRef.current?.(null);
         return;
       }
       if (status.status === 'succeeded') {
-        setPendingResumeJobId(null);
-        const validation = validateRoadmapJobResult(status);
-        if (!validation.ok) {
-          setJobTerminated(true);
-          setLocalJobState({ job: null, dismissedJobId: status.job_id });
-          setErrorSource({
-            kind:
-              validation.reason === 'missing_id'
-                ? 'missing_id'
-                : 'invalid_result',
-          });
-          onJobStatusChange?.(null);
-          return;
-        }
-        activeJobIdRef.current = status.job_id;
-        setJobTerminated(true);
-        setErrorSource(null);
-        onJobStatusChange?.(status);
-        navigateToDraft(validation.roadmapId, status.job_id);
+        await resolveSucceededRoadmapJob(status, {
+          signal: controller.signal,
+          requireActiveJobMatch: false,
+        });
         return;
       }
       setPendingResumeJobId(null);
       setErrorSource(null);
       activeJobIdRef.current = status.job_id;
       navigatedJobIdRef.current = null;
-      setJobTerminated(status.status === 'failed');
+      setTerminatedJobId(status.status === 'failed' ? status.job_id : null);
       setLocalJobState({ job: status, dismissedJobId: null });
-      onJobStatusChange?.(status);
+      onJobStatusChangeRef.current?.(status);
     } catch (err) {
       if (!isMountedRef.current || controller.signal.aborted) {
         return;
@@ -533,6 +746,13 @@ export function RoadmapGenerateHandoff({
     }
   };
 
+  const isJobTerminated =
+    acceptedJob !== null && terminatedJobId === acceptedJob.job_id;
+  const isJobActive =
+    acceptedJob !== null &&
+    !isJobTerminated &&
+    (acceptedJob.status === 'queued' || acceptedJob.status === 'preparing');
+
   const startGeneration = async (forceFreshKey: boolean) => {
     const trimmedGoalId = careerGoalId.trim();
     if (
@@ -543,10 +763,12 @@ export function RoadmapGenerateHandoff({
       disabled ||
       submitting ||
       navigatingToDraft ||
+      verifyingResumedJob ||
       submittingRef.current ||
       Boolean(pendingResumeJobId) ||
       Boolean(effectiveRoadmapId) ||
-      hasNonRetryableFailure
+      hasNonRetryableFailure ||
+      isJobActive
     ) {
       return;
     }
@@ -557,12 +779,21 @@ export function RoadmapGenerateHandoff({
       level_confirmed: true,
     };
     const signature = JSON.stringify(payload);
+    const keyStore = pendingIdempotencyKeyStoreRef.current;
+    const existingPending = keyStore
+      ? keyStore.get(trimmedGoalId)
+      : pendingKeyRef.current;
     const idempotencyKey =
-      !forceFreshKey && pendingKeyRef.current?.signature === signature
-        ? pendingKeyRef.current.key
+      !forceFreshKey && existingPending?.signature === signature
+        ? existingPending.key
         : createIdempotencyKey();
 
-    pendingKeyRef.current = { signature, key: idempotencyKey };
+    const nextPendingEntry: PendingIdempotencyKeyEntry = {
+      signature,
+      key: idempotencyKey,
+    };
+    pendingKeyRef.current = nextPendingEntry;
+    keyStore?.set(trimmedGoalId, nextPendingEntry);
     submittingRef.current = true;
     setSubmitting(true);
     setErrorSource(null);
@@ -572,27 +803,28 @@ export function RoadmapGenerateHandoff({
         ? await onGenerateRoadmap(payload, idempotencyKey)
         : await generateRoadmap(accessToken, payload, idempotencyKey);
       pendingKeyRef.current = null;
+      keyStore?.clear(trimmedGoalId);
       if (!isMountedRef.current) {
         return;
       }
+      locallyAcceptedJobIdsRef.current.add(job.job_id);
+      externallyResumedJobIdsRef.current.delete(job.job_id);
+      terminalVerifyAbortRef.current?.abort();
+      terminalVerifyAbortRef.current = null;
       activeJobIdRef.current = job.job_id;
       navigatedJobIdRef.current = null;
-      setJobTerminated(false);
+      setTerminatedJobId(null);
       setLocalJobState({ job, dismissedJobId: null });
       if (syncClarifyUrl) {
         syncBrowserClarifyUrl(trimmedGoalId, job.job_id);
       }
       onJobAccepted?.(job);
-      onJobStatusChange?.(job);
+      onJobStatusChangeRef.current?.(job);
     } catch (err) {
       const errCode = err instanceof ApiError ? err.code : undefined;
-      if (
-        err instanceof ApiError &&
-        (DETERMINISTIC_HTTP_STATUSES.has(err.statusCode) ||
-          errCode === 'IDEMPOTENCY_KEY_REUSED' ||
-          (err.statusCode === 429 && errCode === 'RATE_LIMITED'))
-      ) {
+      if (shouldClearPendingIdempotencyKey(err)) {
         pendingKeyRef.current = null;
+        keyStore?.clear(trimmedGoalId);
       }
       if (!isMountedRef.current) {
         return;
@@ -621,6 +853,7 @@ export function RoadmapGenerateHandoff({
             typeof foundId === 'string' &&
             SAFE_RESOURCE_ID_RE.test(foundId.trim())
           ) {
+            reconciledRoadmapIdRef.current = foundId.trim();
             setReconciledRoadmapId(foundId.trim());
           }
         } catch {
@@ -639,36 +872,31 @@ export function RoadmapGenerateHandoff({
     if (!isMountedRef.current || activeJobIdRef.current !== status.job_id) {
       return;
     }
-    setJobTerminated(true);
+    setTerminatedJobId(status.job_id);
     if (status.status !== 'succeeded') {
       setLocalJobState({ job: status, dismissedJobId: null });
-      onJobStatusChange?.(status);
+      onJobStatusChangeRef.current?.(status);
       return;
     }
-    const validation = validateRoadmapJobResult(status);
-    if (!validation.ok) {
-      setLocalJobState({ job: null, dismissedJobId: status.job_id });
-      setErrorSource({
-        kind:
-          validation.reason === 'missing_id' ? 'missing_id' : 'invalid_result',
-      });
-      onJobStatusChange?.(null);
-      return;
-    }
-    onJobStatusChange?.(status);
-    navigateToDraft(validation.roadmapId, status.job_id);
+    terminalVerifyAbortRef.current?.abort();
+    const controller = new AbortController();
+    terminalVerifyAbortRef.current = controller;
+    void resolveSucceededRoadmapJob(status, {
+      signal: controller.signal,
+      requireActiveJobMatch: true,
+    });
   };
 
   const handleJobPollError = (err: unknown) => {
     if (!isMountedRef.current) return;
     if (isDefinitiveJobUnavailableApiError(err)) {
-      setJobTerminated(true);
+      setTerminatedJobId(activeJobIdRef.current);
       setLocalJobState({
         job: null,
         dismissedJobId: activeJobIdRef.current,
       });
       setErrorSource({ kind: 'job_unavailable', detail: rawApiError(err) });
-      onJobStatusChange?.(null);
+      onJobStatusChangeRef.current?.(null);
     }
   };
 
@@ -685,22 +913,17 @@ export function RoadmapGenerateHandoff({
       activeJobIdRef.current === jobId
     ) {
       if (status.status === 'failed' || status.status === 'succeeded') {
-        setJobTerminated(true);
+        setTerminatedJobId(status.job_id);
       }
       if (status.status === 'failed') {
         setLocalJobState({ job: status, dismissedJobId: null });
       }
       if (status.status === 'queued' || status.status === 'preparing') {
-        onJobStatusChange?.(status);
+        onJobStatusChangeRef.current?.(status);
       }
     }
     return status;
   };
-
-  const isJobActive =
-    acceptedJob !== null &&
-    !jobTerminated &&
-    (acceptedJob.status === 'queued' || acceptedJob.status === 'preparing');
 
   // Build context-aware recovery metadata for documented error codes (Section 9).
   let alertTitle: string | undefined;
@@ -909,7 +1132,7 @@ export function RoadmapGenerateHandoff({
       type="button"
       variant="primary"
       size={buttonSize}
-      loading={submitting || navigatingToDraft}
+      loading={submitting || navigatingToDraft || verifyingResumedJob}
       loadingText={t('roadmap.generate.startingLoading')}
       disabled={
         !featureEnabled ||
@@ -922,6 +1145,7 @@ export function RoadmapGenerateHandoff({
         hasNonRetryableFailure ||
         submitting ||
         navigatingToDraft ||
+        verifyingResumedJob ||
         isJobActive
       }
       onClick={() => void startGeneration(false)}

@@ -974,21 +974,32 @@ describe('P0-01 Unit & Integration: Target Level Confirmation, Handoff, R17 Reco
     it('keeps job recovery mounted in GoalClarifyForm when goal.roadmap_id is already linked during transient 503 or active preparing reload, while preserving Open Existing Roadmap on ordinary visits', async () => {
       vi.useFakeTimers();
 
-      // Case 1: goal.roadmap_id already linked + transient 503 on initial EP-J01 read
-      const retryPoll = vi.fn().mockResolvedValueOnce({
-        job_id: JOB_1,
-        kind: 'roadmap_generate',
-        status: 'succeeded',
-        result_ref: { type: 'roadmap', id: ROADMAP_1 },
-        error: null,
-        retryable: false,
-        created_at: '2026-11-20T00:00:00.000Z',
-        finished_at: '2026-11-20T00:00:02.000Z',
-      } satisfies JobStatusDTO);
-      const invokeNoop = makeInvoke(() => ({
-        ok: true,
-        data: makeGoal({ status: 'confirmed', target_level: 'mid', roadmap_id: ROADMAP_1 }),
-      }));
+      // Case 1: goal.roadmap_id already linked + transient 503 on initial EP-J01 read (exercising actual invoke bridge)
+      const invoke503 = makeInvoke((op) => {
+        if (op === 'getJobStatus') {
+          return {
+            ok: true,
+            data: {
+              job_id: JOB_1,
+              kind: 'roadmap_generate',
+              status: 'succeeded',
+              result_ref: { type: 'roadmap', id: ROADMAP_1 },
+              error: null,
+              retryable: false,
+              created_at: '2026-11-20T00:00:00.000Z',
+              finished_at: '2026-11-20T00:00:02.000Z',
+            } satisfies JobStatusDTO,
+          };
+        }
+        return {
+          ok: true,
+          data: makeGoal({
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: ROADMAP_1,
+          }),
+        };
+      });
 
       const view503 = render(
         <GoalClarifyForm
@@ -1005,15 +1016,16 @@ describe('P0-01 Unit & Integration: Target Level Confirmation, Handoff, R17 Reco
             kind: 'raw',
             error: new ApiError(503, 'Temporary outage', 'AI_SERVICE_ERROR', undefined, [], true),
           }}
-          pollJobStatus={retryPoll}
-          invoke={invokeNoop}
+          invoke={invoke503}
         />,
       );
 
-      // Recovery UI stays mounted with Try Again for EP-J01 while blocking duplicate EP-R01 POSTs
-      expect(
-        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
-      ).toBeDisabled();
+      // Recovery UI stays mounted with Try Again for EP-J01 while blocking duplicate EP-R01 via invoke
+      const cta503 = screen.getByRole('button', {
+        name: 'Generate My Roadmap Now',
+      });
+      expect(cta503).toBeDisabled();
+      fireEvent.click(cta503);
       expect(
         screen.getByRole('link', { name: 'Open Existing Roadmap' }),
       ).toHaveAttribute('href', `/roadmaps/${ROADMAP_1}`);
@@ -1022,23 +1034,42 @@ describe('P0-01 Unit & Integration: Target Level Confirmation, Handoff, R17 Reco
         fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
         await Promise.resolve();
       });
-      expect(retryPoll).toHaveBeenCalledWith(JOB_1, expect.any(AbortSignal));
+      expect(invoke503).toHaveBeenCalledWith('getJobStatus', { jobId: JOB_1 });
+      expect(invoke503).not.toHaveBeenCalledWith(
+        'generateRoadmap',
+        expect.anything(),
+      );
       expect(vi.mocked(generateRoadmap)).not.toHaveBeenCalled();
       expect(mockReplace).toHaveBeenCalledWith(`/roadmaps/${ROADMAP_1}/draft`);
       view503.unmount();
       mockReplace.mockClear();
 
-      // Case 2: goal.roadmap_id already linked + active preparing job snapshot observed on reload
-      const preparingPoll = vi.fn().mockResolvedValueOnce({
-        job_id: JOB_2,
-        kind: 'roadmap_generate',
-        status: 'succeeded',
-        result_ref: { type: 'roadmap', id: ROADMAP_1 },
-        error: null,
-        retryable: false,
-        created_at: '2026-11-20T00:00:00.000Z',
-        finished_at: '2026-11-20T00:00:03.000Z',
-      } satisfies JobStatusDTO);
+      // Case 2: goal.roadmap_id already linked + active preparing job snapshot observed on reload (exercising actual invoke bridge)
+      const invokePreparing = makeInvoke((op) => {
+        if (op === 'getJobStatus') {
+          return {
+            ok: true,
+            data: {
+              job_id: JOB_2,
+              kind: 'roadmap_generate',
+              status: 'succeeded',
+              result_ref: { type: 'roadmap', id: ROADMAP_1 },
+              error: null,
+              retryable: false,
+              created_at: '2026-11-20T00:00:00.000Z',
+              finished_at: '2026-11-20T00:00:03.000Z',
+            } satisfies JobStatusDTO,
+          };
+        }
+        return {
+          ok: true,
+          data: makeGoal({
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: ROADMAP_1,
+          }),
+        };
+      });
 
       const viewPreparing = render(
         <GoalClarifyForm
@@ -1060,27 +1091,43 @@ describe('P0-01 Unit & Integration: Target Level Confirmation, Handoff, R17 Reco
             finished_at: null,
           }}
           initialJobId={JOB_2}
-          pollJobStatus={preparingPoll}
-          invoke={invokeNoop}
+          invoke={invokePreparing}
         />,
       );
 
       expect(
         screen.getByText('Generating your roadmap draft'),
       ).toBeInTheDocument();
-      expect(
-        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
-      ).toBeDisabled();
+      const ctaPreparing = screen.getByRole('button', {
+        name: 'Generate My Roadmap Now',
+      });
+      expect(ctaPreparing).toBeDisabled();
+      fireEvent.click(ctaPreparing);
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3_000);
         await Promise.resolve();
       });
-      expect(preparingPoll).toHaveBeenCalledWith(JOB_2, expect.any(AbortSignal));
+      expect(invokePreparing).toHaveBeenCalledWith('getJobStatus', {
+        jobId: JOB_2,
+      });
+      expect(invokePreparing).not.toHaveBeenCalledWith(
+        'generateRoadmap',
+        expect.anything(),
+      );
       expect(vi.mocked(generateRoadmap)).not.toHaveBeenCalled();
       expect(mockReplace).toHaveBeenCalledWith(`/roadmaps/${ROADMAP_1}/draft`);
       viewPreparing.unmount();
       mockReplace.mockClear();
+
+      const invokeNoop = makeInvoke(() => ({
+        ok: true,
+        data: makeGoal({
+          status: 'confirmed',
+          target_level: 'mid',
+          roadmap_id: ROADMAP_1,
+        }),
+      }));
 
       // Case 3: ordinary visit with goal.roadmap_id and no active/recoverable job keeps Open Existing Roadmap card
       const viewOrdinary = render(
@@ -1128,6 +1175,435 @@ describe('P0-01 Unit & Integration: Target Level Confirmation, Handoff, R17 Reco
       expect(
         screen.getByRole('link', { name: 'Open Existing Roadmap' }),
       ).toHaveAttribute('href', `/roadmaps/${ROADMAP_1}`);
+    });
+
+    it('rejects cross-goal roadmap mismatch across all three success paths (hydrated, retried read, live poll) with D1 unavailable alert and existing-roadmap link', async () => {
+      vi.useFakeTimers();
+      const OTHER_ROADMAP = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+
+      // Path 1: Hydrated already-succeeded initialJob for OTHER_ROADMAP when goal already links ROADMAP_1
+      const invokePath1 = makeInvoke(() => ({
+        ok: true,
+        data: makeGoal({
+          status: 'confirmed',
+          target_level: 'mid',
+          roadmap_id: ROADMAP_1,
+        }),
+      }));
+      const view1 = render(
+        <GoalClarifyForm
+          goal={makeGoal({
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: ROADMAP_1,
+          })}
+          showGenerateHandoff
+          syncUrlWithJob
+          initialJob={{
+            job_id: JOB_2,
+            kind: 'roadmap_generate',
+            status: 'succeeded',
+            result_ref: { type: 'roadmap', id: OTHER_ROADMAP },
+            error: null,
+            retryable: false,
+            created_at: '2026-11-20T00:00:00.000Z',
+            finished_at: '2026-11-20T00:00:02.000Z',
+          }}
+          initialJobId={JOB_2}
+          invoke={invokePath1}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mockReplace).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /could not be found|no longer available/i,
+      );
+      expect(
+        screen.getByRole('link', { name: 'Open Existing Roadmap' }),
+      ).toHaveAttribute('href', `/roadmaps/${ROADMAP_1}`);
+      expect(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeDisabled();
+      expect(invokePath1).not.toHaveBeenCalledWith(
+        'generateRoadmap',
+        expect.anything(),
+      );
+      view1.unmount();
+
+      // Path 2: Manual retry of initial job read resolves to succeeded(OTHER_ROADMAP) while goal links ROADMAP_1
+      const invokePath2 = makeInvoke((op) => {
+        if (op === 'getJobStatus') {
+          return {
+            ok: true,
+            data: {
+              job_id: JOB_2,
+              kind: 'roadmap_generate',
+              status: 'succeeded',
+              result_ref: { type: 'roadmap', id: OTHER_ROADMAP },
+              error: null,
+              retryable: false,
+              created_at: '2026-11-20T00:00:00.000Z',
+              finished_at: '2026-11-20T00:00:02.000Z',
+            } satisfies JobStatusDTO,
+          };
+        }
+        return {
+          ok: true,
+          data: makeGoal({
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: ROADMAP_1,
+          }),
+        };
+      });
+      const view2 = render(
+        <GoalClarifyForm
+          goal={makeGoal({
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: ROADMAP_1,
+          })}
+          showGenerateHandoff
+          syncUrlWithJob
+          initialJob={null}
+          initialJobId={JOB_2}
+          initialJobError={{
+            kind: 'raw',
+            error: new ApiError(503, 'Temporary outage', 'AI_SERVICE_ERROR', undefined, [], true),
+          }}
+          invoke={invokePath2}
+        />,
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+        await Promise.resolve();
+      });
+      expect(invokePath2).toHaveBeenCalledWith('getJobStatus', {
+        jobId: JOB_2,
+      });
+      expect(mockReplace).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /could not be found|no longer available/i,
+      );
+      expect(
+        screen.getByRole('link', { name: 'Open Existing Roadmap' }),
+      ).toHaveAttribute('href', `/roadmaps/${ROADMAP_1}`);
+      expect(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeDisabled();
+      expect(invokePath2).not.toHaveBeenCalledWith(
+        'generateRoadmap',
+        expect.anything(),
+      );
+      view2.unmount();
+
+      // Path 3: Live polling of preparing job resolves to succeeded(OTHER_ROADMAP) while goal links ROADMAP_1
+      const invokePath3 = makeInvoke((op) => {
+        if (op === 'getJobStatus') {
+          return {
+            ok: true,
+            data: {
+              job_id: JOB_2,
+              kind: 'roadmap_generate',
+              status: 'succeeded',
+              result_ref: { type: 'roadmap', id: OTHER_ROADMAP },
+              error: null,
+              retryable: false,
+              created_at: '2026-11-20T00:00:00.000Z',
+              finished_at: '2026-11-20T00:00:03.000Z',
+            } satisfies JobStatusDTO,
+          };
+        }
+        return {
+          ok: true,
+          data: makeGoal({
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: ROADMAP_1,
+          }),
+        };
+      });
+      const view3 = render(
+        <GoalClarifyForm
+          goal={makeGoal({
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: ROADMAP_1,
+          })}
+          showGenerateHandoff
+          syncUrlWithJob
+          initialJob={{
+            job_id: JOB_2,
+            kind: 'roadmap_generate',
+            status: 'preparing',
+            result_ref: null,
+            error: null,
+            retryable: false,
+            created_at: '2026-11-20T00:00:00.000Z',
+            finished_at: null,
+          }}
+          initialJobId={JOB_2}
+          invoke={invokePath3}
+        />,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+        await Promise.resolve();
+      });
+      expect(invokePath3).toHaveBeenCalledWith('getJobStatus', {
+        jobId: JOB_2,
+      });
+      expect(mockReplace).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /could not be found|no longer available/i,
+      );
+      expect(
+        screen.getByRole('link', { name: 'Open Existing Roadmap' }),
+      ).toHaveAttribute('href', `/roadmaps/${ROADMAP_1}`);
+      expect(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeDisabled();
+      expect(invokePath3).not.toHaveBeenCalledWith(
+        'generateRoadmap',
+        expect.anything(),
+      );
+      view3.unmount();
+    });
+
+    it('verifies externally resumed jobs for an unlinked goal against fresh EP-C03 data (Decision D2): blocks wrong-goal navigation, surfaces D1 link if another roadmap is linked, and navigates only when verified', async () => {
+      vi.useFakeTimers();
+      const OTHER_ROADMAP = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+
+      // Case A: Unlinked goal + hydrated wrong-goal job -> EP-C03 returns roadmap_id: null -> blocks navigation, unlocks CTA
+      const invokeUnlinked = makeInvoke((op) => {
+        if (op === 'getCareerGoal') {
+          return {
+            ok: true,
+            data: makeGoal({
+              id: GOAL_1,
+              status: 'confirmed',
+              target_level: 'mid',
+              roadmap_id: null,
+            }),
+          };
+        }
+        return { ok: true, data: makeGoal() };
+      });
+      const viewA = render(
+        <GoalClarifyForm
+          goal={makeGoal({
+            id: GOAL_1,
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: null,
+          })}
+          showGenerateHandoff
+          syncUrlWithJob
+          initialJob={{
+            job_id: JOB_2,
+            kind: 'roadmap_generate',
+            status: 'succeeded',
+            result_ref: { type: 'roadmap', id: OTHER_ROADMAP },
+            error: null,
+            retryable: false,
+            created_at: '2026-11-20T00:00:00.000Z',
+            finished_at: '2026-11-20T00:00:02.000Z',
+          }}
+          initialJobId={JOB_2}
+          invoke={invokeUnlinked}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(invokeUnlinked).toHaveBeenCalledWith('getCareerGoal', {
+        id: GOAL_1,
+      });
+      expect(invokeUnlinked).not.toHaveBeenCalledWith(
+        'generateRoadmap',
+        expect.anything(),
+      );
+      expect(mockReplace).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /could not be found|no longer available/i,
+      );
+      expect(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeEnabled();
+      viewA.unmount();
+
+      // Case B: Unlinked goal + live-polled wrong-goal job -> EP-C03 reveals goal actually links ROADMAP_1 !== OTHER_ROADMAP -> D1 alert with Open Existing Roadmap link, CTA disabled
+      const invokeDifferent = makeInvoke((op) => {
+        if (op === 'getJobStatus') {
+          return {
+            ok: true,
+            data: {
+              job_id: JOB_2,
+              kind: 'roadmap_generate',
+              status: 'succeeded',
+              result_ref: { type: 'roadmap', id: OTHER_ROADMAP },
+              error: null,
+              retryable: false,
+              created_at: '2026-11-20T00:00:00.000Z',
+              finished_at: '2026-11-20T00:00:03.000Z',
+            } satisfies JobStatusDTO,
+          };
+        }
+        if (op === 'getCareerGoal') {
+          return {
+            ok: true,
+            data: makeGoal({
+              id: GOAL_1,
+              status: 'confirmed',
+              target_level: 'mid',
+              roadmap_id: ROADMAP_1,
+            }),
+          };
+        }
+        return { ok: true, data: makeGoal() };
+      });
+      const viewB = render(
+        <GoalClarifyForm
+          goal={makeGoal({
+            id: GOAL_1,
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: null,
+          })}
+          showGenerateHandoff
+          syncUrlWithJob
+          initialJob={{
+            job_id: JOB_2,
+            kind: 'roadmap_generate',
+            status: 'preparing',
+            result_ref: null,
+            error: null,
+            retryable: false,
+            created_at: '2026-11-20T00:00:00.000Z',
+            finished_at: null,
+          }}
+          initialJobId={JOB_2}
+          invoke={invokeDifferent}
+        />,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(invokeDifferent).toHaveBeenCalledWith('getJobStatus', {
+        jobId: JOB_2,
+      });
+      expect(invokeDifferent).toHaveBeenCalledWith('getCareerGoal', {
+        id: GOAL_1,
+      });
+      expect(mockReplace).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /could not be found|no longer available/i,
+      );
+      expect(
+        screen.getByRole('link', { name: 'Open Existing Roadmap' }),
+      ).toHaveAttribute('href', `/roadmaps/${ROADMAP_1}`);
+      expect(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeDisabled();
+      viewB.unmount();
+
+      // Case C: Unlinked goal + retried read resolves to succeeded(ROADMAP_1), first EP-C03 fails transiently (503) -> preserves jobId & blocks EP-R01 -> Try Again succeeds once EP-C03 confirms ROADMAP_1
+      let goalReads = 0;
+      const invokeTransientThenMatch = makeInvoke((op) => {
+        if (op === 'getJobStatus') {
+          return {
+            ok: true,
+            data: {
+              job_id: JOB_1,
+              kind: 'roadmap_generate',
+              status: 'succeeded',
+              result_ref: { type: 'roadmap', id: ROADMAP_1 },
+              error: null,
+              retryable: false,
+              created_at: '2026-11-20T00:00:00.000Z',
+              finished_at: '2026-11-20T00:00:03.000Z',
+            } satisfies JobStatusDTO,
+          };
+        }
+        if (op === 'getCareerGoal') {
+          goalReads += 1;
+          if (goalReads === 1) {
+            return {
+              ok: false,
+              error: {
+                message: 'Server temporarily unavailable',
+                tone: 'error',
+                status: 503,
+                code: 'AI_SERVICE_ERROR',
+                fieldErrors: {},
+                retryAfterSeconds: null,
+                retryable: true,
+                requiresSignIn: false,
+              },
+            };
+          }
+          return {
+            ok: true,
+            data: makeGoal({
+              id: GOAL_1,
+              status: 'confirmed',
+              target_level: 'mid',
+              roadmap_id: ROADMAP_1,
+            }),
+          };
+        }
+        return { ok: true, data: makeGoal() };
+      });
+      render(
+        <GoalClarifyForm
+          goal={makeGoal({
+            id: GOAL_1,
+            status: 'confirmed',
+            target_level: 'mid',
+            roadmap_id: null,
+          })}
+          showGenerateHandoff
+          syncUrlWithJob
+          initialJob={null}
+          initialJobId={JOB_1}
+          initialJobError={{
+            kind: 'raw',
+            error: new ApiError(503, 'Temporary outage', 'AI_SERVICE_ERROR', undefined, [], true),
+          }}
+          invoke={invokeTransientThenMatch}
+        />,
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // Transient EP-C03 failure must NOT navigate and must keep Generate disabled
+      expect(mockReplace).not.toHaveBeenCalled();
+      expect(
+        screen.getByRole('button', { name: 'Generate My Roadmap Now' }),
+      ).toBeDisabled();
+      expect(invokeTransientThenMatch).not.toHaveBeenCalledWith(
+        'generateRoadmap',
+        expect.anything(),
+      );
+
+      // Second Try Again re-reads EP-J01 + EP-C03 -> verified match -> navigates cleanly
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockReplace).toHaveBeenCalledWith(`/roadmaps/${ROADMAP_1}/draft`);
+      expect(invokeTransientThenMatch).not.toHaveBeenCalledWith(
+        'generateRoadmap',
+        expect.anything(),
+      );
     });
 
     it('preserves initialJobId and offers EP-J01 status retry on retryable reload read errors without allowing duplicate EP-R01 POSTs', async () => {
