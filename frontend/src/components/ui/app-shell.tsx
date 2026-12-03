@@ -219,8 +219,8 @@ export function AppShell({
 
       <div
         className={cn(
-          'flex min-w-0 flex-1 flex-col transition-[padding-left] duration-200 ease-standard',
-          !hideChrome && (isCollapsed ? 'lg:pl-[72px]' : 'lg:pl-64'),
+          'flex min-w-0 flex-1 flex-col md:transition-[padding-left] duration-200 ease-standard',
+          !hideChrome && (isCollapsed ? 'md:pl-[72px]' : 'md:pl-64'),
         )}
       >
         {!hideChrome && (

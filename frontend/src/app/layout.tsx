@@ -4,6 +4,7 @@ import { I18nProvider, loadMessages } from '@/lib/i18n';
 import { getServerLocale } from '@/lib/i18n/server';
 import { ThemeProvider } from '@/lib/theme';
 import { getServerTheme } from '@/lib/theme/server';
+import { SkipLink } from '@/components/ui/skip-link';
 import './globals.css';
 
 export const viewport: Viewport = {
@@ -49,6 +50,7 @@ export default async function RootLayout({ children }: LayoutProps<'/'>) {
             initialLocale={locale}
             initialMessages={initialMessages}
           >
+            <SkipLink />
             <div className="flex flex-1 flex-col">{children}</div>
           </I18nProvider>
         </ThemeProvider>

@@ -142,13 +142,13 @@ export function BottomNavigation({
               : localizedLabel;
 
           return (
-            <li key={tab.href} className="flex">
+            <li key={tab.href} className="flex min-w-0">
               <Link
                 href={tab.href}
                 aria-label={accessibleLabel}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
-                  'relative flex min-h-11 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[11px] font-medium leading-tight transition-colors focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600',
+                  'relative flex min-h-11 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 overflow-hidden rounded-lg px-1 py-1.5 text-[11px] font-medium leading-tight transition-colors focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600',
                   active
                     ? 'text-teal-700 dark:text-teal-300'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100',
@@ -170,7 +170,12 @@ export function BottomNavigation({
                     />
                   )}
                 </span>
-                <span className="truncate">{localizedLabel}</span>
+                <span
+                  title={localizedLabel}
+                  className="block max-w-full truncate text-center"
+                >
+                  {localizedLabel}
+                </span>
                 {showReadyDot && (
                   <span className="sr-only">
                     {messages.nav.bottomNav.readySrOnly}

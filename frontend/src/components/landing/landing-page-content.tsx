@@ -380,14 +380,14 @@ export function LandingPageContent({
               <div className="mt-8 flex w-full flex-col items-stretch justify-center gap-3 sm:w-auto sm:flex-row sm:items-center">
                 <Link
                   href={getStartedHref}
-                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-md bg-action-primary-background px-6 text-label-lg font-semibold text-action-primary-foreground shadow-[0_8px_28px_-6px_color-mix(in_oklab,var(--color-primary-500)_55%,transparent)] transition-all duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active"
+                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-md bg-action-primary-background px-6 py-2.5 text-center text-label-lg font-semibold text-action-primary-foreground shadow-[0_8px_28px_-6px_color-mix(in_oklab,var(--color-primary-500)_55%,transparent)] transition-all duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active"
                 >
                   <span>{t("landing.hero.primaryCta")}</span>
                   <ArrowRightIcon />
                 </Link>
                 <Link
                   href={signInHref}
-                  className="inline-flex min-h-12 items-center justify-center rounded-md border border-action-secondary-border bg-action-secondary-background/90 px-6 text-label-lg font-medium text-action-secondary-foreground backdrop-blur-sm transition-colors duration-(--duration-fast) ease-standard hover:border-action-secondary-border-hover hover:bg-action-secondary-background-hover active:bg-action-secondary-background-active"
+                  className="inline-flex min-h-12 items-center justify-center rounded-md border border-action-secondary-border bg-action-secondary-background/90 px-6 py-2.5 text-center text-label-lg font-medium text-action-secondary-foreground backdrop-blur-sm transition-colors duration-(--duration-fast) ease-standard hover:border-action-secondary-border-hover hover:bg-action-secondary-background-hover active:bg-action-secondary-background-active"
                 >
                   {t("landing.hero.secondaryCta")}
                 </Link>

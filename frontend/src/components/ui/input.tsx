@@ -424,7 +424,7 @@ function OtpInput({
         <div
           role="group"
           aria-describedby={otpDescribedBy}
-          className={cn('grid w-full grid-cols-6 gap-2 sm:gap-3', className)}
+          className={cn('grid w-full grid-cols-6 gap-1 sm:gap-3', className)}
         >
           {Array.from({ length: 6 }, (_, index) => {
             const digit = currentCode[index] ?? '';
@@ -675,13 +675,15 @@ function FieldInput({
           }
           aria-pressed={showPw}
           data-password-toggle="true"
-          size="compact"
+          size="default"
           onClick={() => setShowPw((s) => !s)}
           onBlur={handlePasswordCompositeBlur}
           disabled={disabled}
-          className="absolute right-1.5 top-1/2 -translate-y-1/2 focus-visible:outline-offset-0"
+          className="group absolute right-0 top-1/2 -translate-y-1/2 hover:bg-transparent active:bg-transparent focus-visible:outline-offset-[-2px]"
         >
-          {showPw ? <EyeOffIcon /> : <EyeIcon />}
+          <span className="inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors group-hover:bg-action-ghost-background-hover group-active:bg-action-ghost-background-active">
+            {showPw ? <EyeOffIcon /> : <EyeIcon />}
+          </span>
         </IconButton>
       </div>
     );

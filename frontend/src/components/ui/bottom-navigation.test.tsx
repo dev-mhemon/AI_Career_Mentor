@@ -68,4 +68,26 @@ describe('BottomNavigation (Component 03, C09 §2.1)', () => {
       within(nav).getByTestId('bottom-nav-lock-mentor'),
     ).toBeInTheDocument();
   });
+
+  it('contains long Bangla tab labels within each grid column without overflow (R32-UX-03)', () => {
+    render(<BottomNavigation pathname="/today" />);
+
+    const nav = screen.getByRole('navigation', {
+      name: 'Primary Mobile Navigation',
+    });
+    const listItems = within(nav).getAllByRole('listitem');
+    expect(listItems).toHaveLength(5);
+    for (const li of listItems) {
+      expect(li.className).toContain('min-w-0');
+    }
+
+    const links = within(nav).getAllByRole('link');
+    for (const link of links) {
+      expect(link.className).toContain('overflow-hidden');
+      const labelSpan = link.querySelector('span[title]');
+      expect(labelSpan).not.toBeNull();
+      expect(labelSpan?.className).toContain('max-w-full');
+      expect(labelSpan?.className).toContain('truncate');
+    }
+  });
 });

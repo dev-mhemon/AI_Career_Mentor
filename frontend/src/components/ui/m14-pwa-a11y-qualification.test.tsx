@@ -115,12 +115,12 @@ describe('M14-C Cross-Screen PWA, Responsive (360/768/1024+), WCAG 2.1 AA, R16 &
         </AppShell>,
       );
 
-      // Desktop sidebar switches to persistent left rail at desktop breakpoint
+      // Sidebar switches to persistent left rail at >=768px tablet/desktop breakpoint (C09 §2.1)
       const sidebar = screen.getByRole('complementary', {
         name: 'Primary sidebar',
       });
-      expect(sidebar.className).toContain('lg:translate-x-0');
-      expect(sidebar.className).toContain('lg:visible');
+      expect(sidebar.className).toContain('md:translate-x-0');
+      expect(sidebar.className).toContain('md:visible');
 
       // Mobile BottomNavigation is strictly <768px (md:hidden) with 5 canonical tabs & >=44x44px targets
       const mobileNav = screen.getByRole('navigation', {

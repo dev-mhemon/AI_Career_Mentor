@@ -106,7 +106,7 @@ describe('AuthenticatedAppLayout', () => {
 
     // Collapse sidebar and navigate to /settings without remounting outer shell
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Toggle sidebar' }));
-    expect(sidebar.className).toContain('lg:w-[72px]');
+    expect(sidebar.className).toContain('md:w-[72px]');
 
     mockPathname = '/settings';
     const nextTree = await AuthenticatedAppLayout({
@@ -131,7 +131,7 @@ describe('AuthenticatedAppLayout', () => {
       screen.getByRole('complementary', { name: 'Primary sidebar' }),
     ).toBe(sidebar);
     expect(screen.getByRole('banner')).toBe(header);
-    expect(sidebar.className).toContain('lg:w-[72px]');
+    expect(sidebar.className).toContain('md:w-[72px]');
     expect(within(sidebar).getByRole('link', { name: 'Settings' })).toHaveAttribute(
       'aria-current',
       'page',

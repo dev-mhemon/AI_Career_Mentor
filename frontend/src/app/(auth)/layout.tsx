@@ -55,12 +55,12 @@ export default async function AuthLayout({
         </div>
       </header>
 
-      <div className="flex flex-1 flex-col items-center justify-center px-4 py-8 sm:py-12">
+      <div className="flex flex-1 flex-col items-center justify-center px-2 py-8 sm:px-4 sm:py-12">
         <div className="flex w-full flex-col gap-6" style={{ maxWidth: "var(--size-form-max)" }}>
           <main
             id="main-content"
             tabIndex={-1}
-            className="rounded-xl border border-border-default bg-surface-raised p-6 shadow-md outline-none focus:outline-none focus-visible:outline-none sm:p-8"
+            className="rounded-xl border border-border-default bg-surface-raised px-3 py-6 shadow-md outline-none focus:outline-none focus-visible:outline-none sm:p-8"
           >
             {children}
           </main>

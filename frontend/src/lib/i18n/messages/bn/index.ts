@@ -18,6 +18,7 @@ import { bnAdmin } from './phase4-admin';
 export const bn: Messages = {
   common: {
     brandName: 'AI Career Mentor',
+    skipToMainContent: 'মূল বিষয়বস্তুতে যান',
     languageSwitcher: {
       groupLabel: 'ভাষা নির্বাচন',
       bnLabel: 'বাংলা',

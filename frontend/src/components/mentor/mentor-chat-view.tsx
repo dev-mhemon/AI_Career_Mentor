@@ -2058,7 +2058,7 @@ export function MentorChatView({
   );
 
   return (
-    <main className="mx-auto flex h-[calc(100dvh-4rem)] min-h-[520px] w-full max-w-7xl flex-col gap-3 overflow-hidden px-4 py-4 sm:px-6 lg:px-6 lg:py-5">
+    <main className="mx-auto flex h-[calc(100dvh-8.5rem)] min-h-[440px] w-full max-w-7xl flex-col gap-3 overflow-hidden px-4 py-4 sm:px-6 md:h-[calc(100dvh-4rem)] md:min-h-[520px] lg:px-6 lg:py-5">
       <h1 className="sr-only">{t('mentor.chat.srTitle')}</h1>
 
       {!aiMentorEnabled && (
@@ -2359,7 +2359,7 @@ export function MentorChatView({
             </>
           ) : (
             <>
-              <div className="flex shrink-0 items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-3 lg:hidden dark:border-slate-800 dark:bg-slate-900/80">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-3 lg:hidden dark:border-slate-800 dark:bg-slate-900/80">
                 {mobileConversationsToggle}
                 <span className="text-2xs text-slate-500 dark:text-slate-400">
                   {t('mentor.chat.retentionNote')}
