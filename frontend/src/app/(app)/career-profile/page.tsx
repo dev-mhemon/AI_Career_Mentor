@@ -187,6 +187,9 @@ export default async function CareerProfilePage({
     hasGoalIdParam &&
     initialClarifyingGoal === null &&
     !isTransientRecoveryFailure;
+  const cleanGoalIdParamValue: string | null = shouldCleanGoalIdParam
+    ? rawGoalId
+    : null;
 
   const baseGoals = goalsResult.ok ? goalsResult.data.items : [];
   const initialGoals =
@@ -214,6 +217,7 @@ export default async function CareerProfilePage({
           initialRecoveryGoalId={initialRecoveryGoalId}
           initialRecoveryError={initialRecoveryError}
           shouldCleanGoalIdParam={shouldCleanGoalIdParam}
+          cleanGoalIdParamValue={cleanGoalIdParamValue}
           goalsError={goalsResult.ok ? null : goalsResult.error.message}
           profile={resolvedProfile}
           profileError={profileResult.ok ? null : profileResult.error.message}

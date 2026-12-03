@@ -240,6 +240,10 @@ describe('CareerProfilePage RSC (/career-profile?goalId= recovery)', () => {
     expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
       'Recovered:none|Clean:true',
     );
+    expect(
+      (mockCareerProfileView.mock.lastCall?.[0] as CareerProfileViewProps)
+        .cleanGoalIdParamValue,
+    ).toBe('not-a-valid-uuid');
     r1.unmount();
 
     // 2. Foreign / missing goal (404 from EP-C03) -> falls back without exposing resource info
@@ -360,6 +364,7 @@ describe('CareerProfilePage RSC (/career-profile?goalId= recovery)', () => {
     );
     const errProps = mockCareerProfileView.mock.lastCall?.[0] as CareerProfileViewProps;
     expect(errProps.shouldCleanGoalIdParam).toBe(false);
+    expect(errProps.cleanGoalIdParamValue).toBeNull();
     expect(errProps.initialRecoveryGoalId).toBe(VALID_UUID);
     expect(errProps.initialRecoveryError?.kind).toBe('mapped');
     if (errProps.initialRecoveryError?.kind === 'mapped') {
