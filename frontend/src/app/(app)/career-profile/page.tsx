@@ -147,7 +147,9 @@ export default async function CareerProfilePage({
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
   const hasGoalIdParam = resolvedSearchParams?.goalId !== undefined;
   const rawGoalId = readSingleParam(resolvedSearchParams?.goalId);
-  const requestedGoalId = UUID_RE.test(rawGoalId) ? rawGoalId : null;
+  const requestedGoalId = UUID_RE.test(rawGoalId)
+    ? rawGoalId.toLowerCase()
+    : null;
 
   const [goalsResult, profileResult, recoveredGoalResult] = await Promise.all([
     runOperation('listCareerGoals', { limit: 100 }, true),

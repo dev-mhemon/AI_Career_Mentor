@@ -373,6 +373,69 @@ describe('CareerProfilePage RSC (/career-profile?goalId= recovery)', () => {
     }
   });
 
+  it('T4a: normalizes uppercase/mixed-case valid UUID goalId to canonical lowercase for EP-C03 and recovery props', async () => {
+    const UPPER_UUID = '11111111-1111-4111-8111-11111111111A';
+    const LOWER_UUID = UPPER_UUID.toLowerCase();
+    const pendingGoal = makeGoal(LOWER_UUID, 'awaiting_confirmation');
+
+    // 1. Successful EP-C03 recovery with uppercase ?goalId= -> requests canonical lowercase UUID
+    mockDispatchM05Operation.mockImplementation(async (_token, op, input) => {
+      if (op === 'listCareerGoals') {
+        return { items: [pendingGoal], meta: { limit: 100, next_cursor: null } };
+      }
+      if (op === 'getProfile') return PROFILE;
+      if (op === 'getCareerGoal') {
+        expect(input).toEqual({ id: LOWER_UUID });
+        return pendingGoal;
+      }
+      throw new Error(`Unexpected op ${op}`);
+    });
+    const okTree = await CareerProfilePage({
+      searchParams: Promise.resolve({ goalId: UPPER_UUID }),
+    });
+    const rOk = render(okTree);
+    expect(screen.getByTestId('career-profile-view')).toHaveTextContent(
+      `Recovered:${LOWER_UUID}|Clean:false`,
+    );
+    rOk.unmount();
+
+    // 2. Transient 500 failure with uppercase ?goalId= -> initialRecoveryGoalId is canonical lowercase
+    mockDispatchM05Operation.mockImplementation(async (_token, op) => {
+      if (op === 'listCareerGoals') {
+        return { items: [pendingGoal], meta: { limit: 100, next_cursor: null } };
+      }
+      if (op === 'getProfile') return PROFILE;
+      if (op === 'getCareerGoal') {
+        throw new ApiError(500, 'Transient 500', 'INTERNAL_ERROR', 'req-upper-500');
+      }
+      throw new Error(`Unexpected op ${op}`);
+    });
+    const errTree = await CareerProfilePage({
+      searchParams: Promise.resolve({ goalId: UPPER_UUID }),
+    });
+    const rErr = render(errTree);
+    const errProps = mockCareerProfileView.mock.lastCall?.[0] as CareerProfileViewProps;
+    expect(errProps.initialRecoveryGoalId).toBe(LOWER_UUID);
+    expect(errProps.shouldCleanGoalIdParam).toBe(false);
+    rErr.unmount();
+
+    // 3. Invalid non-UUID param preserves exact raw value for cleanup (no case alteration)
+    mockDispatchM05Operation.mockImplementation(async (_token, op) => {
+      if (op === 'listCareerGoals') {
+        return { items: [pendingGoal], meta: { limit: 100, next_cursor: null } };
+      }
+      if (op === 'getProfile') return PROFILE;
+      throw new Error(`Should not call ${op}`);
+    });
+    const invalidTree = await CareerProfilePage({
+      searchParams: Promise.resolve({ goalId: 'Not-A-UUID' }),
+    });
+    render(invalidTree);
+    const invalidProps = mockCareerProfileView.mock.lastCall?.[0] as CareerProfileViewProps;
+    expect(invalidProps.shouldCleanGoalIdParam).toBe(true);
+    expect(invalidProps.cleanGoalIdParamValue).toBe('Not-A-UUID');
+  });
+
   it('enforces unauthenticated and suspended guards', async () => {
     mockGetAppUserResult.mockResolvedValueOnce({ status: 'unauthenticated' });
     await expect(

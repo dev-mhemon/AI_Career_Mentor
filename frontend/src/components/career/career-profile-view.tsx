@@ -70,6 +70,36 @@ function isEditableGoalStatus(status: GoalStatus): boolean {
 }
 
 /**
+ * Canonicalizes valid RFC 9562 UUIDs to lowercase to match PostgreSQL `uuid` strings,
+ * while preserving exact trimmed comparison semantics for non-UUID identifiers.
+ */
+function normalizeGoalId(value: string): string {
+  const trimmed = value.trim();
+  return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
+function goalIdsMatch(a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return false;
+  return normalizeGoalId(a) === normalizeGoalId(b);
+}
+
+/**
+ * Under EP-C02 (`listCareerGoals({ limit: 100 })` with no status filter or cursor),
+ * the backend fetches `limit + 1` rows and returns `meta.next_cursor = null` iff no
+ * further rows exist. Absence from `items` therefore proves unavailability only when
+ * the list is complete (`next_cursor === null` and the list read succeeded).
+ */
+function shouldClosePanelFromList(
+  match: CareerGoalResponse | undefined,
+  isCompleteList: boolean,
+): boolean {
+  if (match) {
+    return !isEditableGoalStatus(match.status);
+  }
+  return isCompleteList;
+}
+
+/**
  * Classifies whether an `EP-C03` read failure definitively indicates the goal is
  * unavailable (invalid, missing, or foreign), versus a transient failure (network
  * error, HTTP 5xx, rate limit) where `?goalId=` should be retained for retry.
@@ -112,7 +142,9 @@ function clearCareerProfileGoalIdIfMatches(expectedRawGoalId: string): void {
   if (typeof window === 'undefined') return;
   try {
     const currentRaw = readRawUrlGoalId();
-    if (currentRaw === null || currentRaw !== expectedRawGoalId.trim()) return;
+    if (currentRaw === null || !goalIdsMatch(currentRaw, expectedRawGoalId)) {
+      return;
+    }
     syncCareerProfileGoalIdUrl(null, 'replace');
   } catch {
     // Restricted browser history contexts should never break confirmation flow.
@@ -528,9 +560,13 @@ export function CareerProfileView({
     initialClarifyingGoal && isEditableGoalStatus(initialClarifyingGoal.status)
       ? initialClarifyingGoal
       : null;
+  const normalizedInitialRecoveryGoalId = initialRecoveryGoalId
+    ? normalizeGoalId(initialRecoveryGoalId)
+    : null;
+  const normalizedGoalsError = goalsError ?? null;
   const incomingServerWorkspace = buildServerWorkspaceSnapshot(
     initialRecoverableGoal,
-    initialRecoveryGoalId,
+    normalizedInitialRecoveryGoalId,
     initialRecoveryError,
     shouldCleanGoalIdParam,
     cleanGoalIdParamValue,
@@ -539,11 +575,13 @@ export function CareerProfileView({
     goals: CareerGoalResponse[];
     profile: ProfileResponse | null;
     nextCursor: string | null;
+    goalsError: string | null;
     serverWorkspace: ServerWorkspaceSnapshot;
   }>(() => ({
     goals: initialGoals,
     profile: initialProfile,
     nextCursor: initialNextCursor,
+    goalsError: normalizedGoalsError,
     serverWorkspace: incomingServerWorkspace,
   }));
   const [goals, setGoals] = useState<CareerGoalResponse[]>(initialGoals);
@@ -551,6 +589,9 @@ export function CareerProfileView({
   const [nextCursor, setNextCursor] = useState<string | null>(initialNextCursor);
   const [snapshotGeneration, setSnapshotGeneration] = useState(0);
   const [rscGoalRevisions, setRscGoalRevisions] = useState<
+    Record<string, number>
+  >({});
+  const [localGoalRevisions, setLocalGoalRevisions] = useState<
     Record<string, number>
   >({});
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -564,7 +605,7 @@ export function CareerProfileView({
   const activeAddSessionIdRef = useRef<number | null>(null);
   const learningSettingsAppliedSessionRef = useRef(0);
   const clarifyingInstanceRef = useRef(initialRecoverableGoal ? 1 : 0);
-  const goalMutationRevisionsRef = useRef(new Map<string, number>());
+  const localGoalRevisionsRef = useRef<Record<string, number>>({});
   const snapshotGenerationRef = useRef(0);
   const rscGoalRevisionsRef = useRef<Record<string, number>>({});
   const goalsRef = useRef<CareerGoalResponse[]>(goals);
@@ -623,14 +664,16 @@ export function CareerProfileView({
     syncedInitialProps.goals !== initialGoals ||
     syncedInitialProps.profile !== initialProfile ||
     syncedInitialProps.nextCursor !== initialNextCursor ||
+    syncedInitialProps.goalsError !== normalizedGoalsError ||
     hasServerWorkspaceChanged(
       syncedInitialProps.serverWorkspace,
       incomingServerWorkspace,
     )
   ) {
     const goalsPropChanged =
-      syncedInitialProps.goals !== initialGoals &&
-      haveGoalListsChanged(syncedInitialProps.goals, initialGoals);
+      (syncedInitialProps.goals !== initialGoals &&
+        haveGoalListsChanged(syncedInitialProps.goals, initialGoals)) ||
+      syncedInitialProps.goalsError !== normalizedGoalsError;
     const cursorPropChanged =
       syncedInitialProps.nextCursor !== initialNextCursor;
     const profilePropChanged =
@@ -646,6 +689,7 @@ export function CareerProfileView({
       goals: initialGoals,
       profile: initialProfile,
       nextCursor: initialNextCursor,
+      goalsError: normalizedGoalsError,
       serverWorkspace: incomingServerWorkspace,
     });
 
@@ -658,6 +702,7 @@ export function CareerProfileView({
       expectedRawGoalId: string | null;
       fromInitialMount: boolean;
     } | null | undefined = undefined;
+    const changedGoalIds = new Set<string>();
 
     if (serverWorkspaceChanged) {
       const currentUrlRawGoalId = readRawUrlGoalId();
@@ -669,26 +714,22 @@ export function CareerProfileView({
       if (incomingServerWorkspace.kind === 'panel') {
         const incomingGoal = incomingServerWorkspace.goal;
         // Stale RSC protection (M11): ignore server panel snapshots targeting an older URL.
-        if (currentUrlGoalId === incomingGoal.id) {
+        if (goalIdsMatch(currentUrlGoalId, incomingGoal.id)) {
           const isSamePanel =
             workspace.kind === 'panel' && workspace.goal.id === incomingGoal.id;
           if (
             !isSamePanel ||
             hasGoalSnapshotChanged(workspace.goal, incomingGoal)
           ) {
-            const nextRev = isSamePanel
-              ? workspace.goalRevision + 1
-              : (rscGoalRevisions[incomingGoal.id] ?? 0);
-            if (isSamePanel) {
-              serverChangedPanelGoalId = incomingGoal.id;
-            }
+            serverChangedPanelGoalId = normalizeGoalId(incomingGoal.id);
             nextWorkspaceState = {
               kind: 'panel',
               instanceId: isSamePanel
                 ? workspace.instanceId
                 : (workspace.kind === 'panel' ? workspace.instanceId : 0) + 1,
               resetSeq: isSamePanel ? workspace.resetSeq + 1 : 0,
-              goalRevision: nextRev,
+              // Finalized below once `nextRscRevisions` commits all per-goal bumps for this render.
+              goalRevision: workspace.kind === 'panel' ? workspace.goalRevision : 0,
               goal: incomingGoal,
               targetLevel: incomingGoal.target_level ?? null,
               hasExplicitTargetLevel: false,
@@ -701,7 +742,7 @@ export function CareerProfileView({
       } else if (incomingServerWorkspace.kind === 'recovery_error') {
         // Stale RSC protection (M11) + Finding 1: atomically replace even an open panel
         // with the transient recovery alert without removing ?goalId=.
-        if (currentUrlGoalId === incomingServerWorkspace.goalId) {
+        if (goalIdsMatch(currentUrlGoalId, incomingServerWorkspace.goalId)) {
           nextAttemptSeq += 1;
           nextWorkspaceState = {
             kind: 'recovery_error',
@@ -725,7 +766,7 @@ export function CareerProfileView({
         // strictly when the current URL still targets the same unrecoverable param.
         if (
           effectiveCleanTarget !== null &&
-          currentUrlRawGoalId === effectiveCleanTarget
+          goalIdsMatch(currentUrlRawGoalId, effectiveCleanTarget)
         ) {
           nextWorkspaceState = { kind: 'idle' };
           workspaceTransitionedByServer = true;
@@ -750,32 +791,38 @@ export function CareerProfileView({
     }
 
     if (goalsPropChanged) {
-      const currentById = new Map(goals.map((g) => [g.id, g]));
-      const incomingById = new Map(initialGoals.map((g) => [g.id, g]));
-      const changedGoalIds = new Set<string>();
+      const currentById = new Map(goals.map((g) => [normalizeGoalId(g.id), g]));
+      const incomingById = new Map(
+        initialGoals.map((g) => [normalizeGoalId(g.id), g]),
+      );
+      const isCompleteIncomingList =
+        normalizedGoalsError === null && initialNextCursor === null;
       for (const currentGoal of goals) {
-        const incomingMatch = incomingById.get(currentGoal.id);
+        const canonicalId = normalizeGoalId(currentGoal.id);
+        const incomingMatch = incomingById.get(canonicalId);
         if (!incomingMatch || hasGoalSnapshotChanged(currentGoal, incomingMatch)) {
-          changedGoalIds.add(currentGoal.id);
+          changedGoalIds.add(canonicalId);
         }
       }
       for (const incomingGoal of initialGoals) {
-        if (!currentById.has(incomingGoal.id)) {
-          changedGoalIds.add(incomingGoal.id);
+        const canonicalId = normalizeGoalId(incomingGoal.id);
+        if (!currentById.has(canonicalId)) {
+          changedGoalIds.add(canonicalId);
         }
       }
 
       if (!workspaceTransitionedByServer) {
         if (nextWorkspaceState.kind === 'panel') {
-          const refreshedClarifying = incomingById.get(
-            nextWorkspaceState.goal.id,
-          );
+          const panelGoalId = normalizeGoalId(nextWorkspaceState.goal.id);
+          const refreshedClarifying = incomingById.get(panelGoalId);
           if (
-            !refreshedClarifying ||
-            !isEditableGoalStatus(refreshedClarifying.status)
+            shouldClosePanelFromList(
+              refreshedClarifying,
+              isCompleteIncomingList,
+            )
           ) {
             const closingGoalId = nextWorkspaceState.goal.id;
-            changedGoalIds.add(closingGoalId);
+            changedGoalIds.add(panelGoalId);
             nextWorkspaceState = { kind: 'idle' };
             workspaceTransitionedByServer = true;
             nextServerRev += 1;
@@ -784,13 +831,13 @@ export function CareerProfileView({
               fromInitialMount: false,
             };
           } else if (
+            refreshedClarifying &&
             hasGoalSnapshotChanged(nextWorkspaceState.goal, refreshedClarifying)
           ) {
-            changedGoalIds.add(nextWorkspaceState.goal.id);
+            changedGoalIds.add(panelGoalId);
             nextWorkspaceState = {
               ...nextWorkspaceState,
               resetSeq: nextWorkspaceState.resetSeq + 1,
-              goalRevision: nextWorkspaceState.goalRevision + 1,
               goal: refreshedClarifying,
               targetLevel: nextWorkspaceState.hasExplicitTargetLevel
                 ? nextWorkspaceState.targetLevel
@@ -803,7 +850,7 @@ export function CareerProfileView({
           (nextWorkspaceState.kind === 'loading' &&
             nextWorkspaceState.source === 'retry')
         ) {
-          const activeGoalId = nextWorkspaceState.goalId;
+          const activeGoalId = normalizeGoalId(nextWorkspaceState.goalId);
           const refreshedRecovery = incomingById.get(activeGoalId);
           if (
             refreshedRecovery &&
@@ -820,18 +867,6 @@ export function CareerProfileView({
         }
       }
 
-      if (serverChangedPanelGoalId !== null) {
-        changedGoalIds.add(serverChangedPanelGoalId);
-      }
-
-      if (changedGoalIds.size > 0) {
-        const nextRscRevisions = { ...rscGoalRevisions };
-        for (const id of changedGoalIds) {
-          nextRscRevisions[id] = (nextRscRevisions[id] ?? 0) + 1;
-        }
-        setRscGoalRevisions(nextRscRevisions);
-      }
-
       setGoals(initialGoals);
       if (
         editingId !== null &&
@@ -842,9 +877,22 @@ export function CareerProfileView({
         setEditingId(null);
       }
 
+      const activePanelId =
+        nextWorkspaceState.kind === 'panel'
+          ? normalizeGoalId(nextWorkspaceState.goal.id)
+          : null;
       const staleTargetLevelIds = Object.keys(selectedTargetLevels).filter(
         (id) => {
-          const match = incomingById.get(id);
+          const canonicalId = normalizeGoalId(id);
+          const match = incomingById.get(canonicalId);
+          if (
+            !match &&
+            !isCompleteIncomingList &&
+            activePanelId !== null &&
+            canonicalId === activePanelId
+          ) {
+            return false;
+          }
           return !match || !isEditableGoalStatus(match.status);
         },
       );
@@ -857,12 +905,33 @@ export function CareerProfileView({
       }
     }
 
-    if (!goalsPropChanged && serverChangedPanelGoalId !== null) {
-      setRscGoalRevisions({
-        ...rscGoalRevisions,
-        [serverChangedPanelGoalId]:
-          (rscGoalRevisions[serverChangedPanelGoalId] ?? 0) + 1,
-      });
+    if (serverChangedPanelGoalId !== null) {
+      changedGoalIds.add(serverChangedPanelGoalId);
+    }
+
+    let nextRscRevisions = rscGoalRevisions;
+    if (changedGoalIds.size > 0) {
+      nextRscRevisions = { ...rscGoalRevisions };
+      for (const id of changedGoalIds) {
+        nextRscRevisions[id] = (nextRscRevisions[id] ?? 0) + 1;
+      }
+      setRscGoalRevisions(nextRscRevisions);
+    }
+
+    // Group A invariant: always compute an active panel's `goalRevision` from the final
+    // committed `localGoalRevisions` + `nextRscRevisions` for this render.
+    if (nextWorkspaceState.kind === 'panel') {
+      const panelGoalId = normalizeGoalId(nextWorkspaceState.goal.id);
+      const finalPanelRevision =
+        (localGoalRevisions[panelGoalId] ?? 0) +
+        (nextRscRevisions[panelGoalId] ?? 0);
+      if (nextWorkspaceState.goalRevision !== finalPanelRevision) {
+        nextWorkspaceState = {
+          ...nextWorkspaceState,
+          goalRevision: finalPanelRevision,
+        };
+        workspaceTransitionedByServer = true;
+      }
     }
 
     if (workspaceTransitionedByServer) {
@@ -904,6 +973,10 @@ export function CareerProfileView({
   }, [serverWorkspaceRev]);
 
   useIsomorphicLayoutEffect(() => {
+    goalsRef.current = goals;
+  }, [goals]);
+
+  useIsomorphicLayoutEffect(() => {
     recoveryAttemptSeqRef.current = recoveryAttemptSeq;
   }, [recoveryAttemptSeq]);
 
@@ -915,7 +988,6 @@ export function CareerProfileView({
   }, []);
 
   useEffect(() => {
-    goalsRef.current = goals;
     invokeRef.current = invoke;
     userIdRef.current = userId;
     selectedTargetLevelsRef.current = selectedTargetLevels;
@@ -957,6 +1029,14 @@ export function CareerProfileView({
     setWorkspace(nextState);
   }
 
+  function commitGoals(
+    updater: (prev: CareerGoalResponse[]) => CareerGoalResponse[],
+  ) {
+    const next = updater(goalsRef.current);
+    goalsRef.current = next;
+    setGoals(next);
+  }
+
   function nextRecoveryAttemptSeq(): number {
     const next = recoveryAttemptSeqRef.current + 1;
     recoveryAttemptSeqRef.current = next;
@@ -964,11 +1044,177 @@ export function CareerProfileView({
     return next;
   }
 
+  async function runWorkspaceGoalLookup(
+    canonicalGoalId: string,
+    reqSeq: number,
+    capturedServerRev: number,
+    source: 'popstate' | 'retry',
+    isEffectActive: () => boolean,
+    attempt = 0,
+  ): Promise<void> {
+    const isStillOwned = () =>
+      isEffectActive() &&
+      mountedRef.current &&
+      workspaceRequestSeqRef.current === reqSeq &&
+      serverWorkspaceRevRef.current === capturedServerRev;
+
+    const capturedGoalRevision = getGoalRevision(canonicalGoalId);
+
+    const openPanelFromGoal = (targetGoal: CareerGoalResponse) => {
+      activeAddSessionIdRef.current = null;
+      setInlineAddSessionId(null);
+      const explicitLocalLevel =
+        selectedTargetLevelsRef.current[targetGoal.id] ??
+        readPendingGoalTargetLevels(userIdRef.current)[targetGoal.id] ??
+        null;
+      clarifyingInstanceRef.current += 1;
+      transitionWorkspaceRef.current({
+        kind: 'panel',
+        instanceId: clarifyingInstanceRef.current,
+        resetSeq: 0,
+        goalRevision: getGoalRevision(targetGoal.id),
+        goal: targetGoal,
+        targetLevel: explicitLocalLevel ?? targetGoal.target_level ?? null,
+        hasExplicitTargetLevel: explicitLocalLevel !== null,
+      });
+      if (source === 'retry') {
+        syncCareerProfileGoalIdUrl(targetGoal.id, 'replace');
+      }
+    };
+
+    const reconcileAfterRevisionDrift = async (
+      editableFallbackGoal: CareerGoalResponse | null,
+      fallbackError: ApiErrorSource | null,
+      isDefinitiveUnavailable: boolean,
+    ): Promise<void> => {
+      const newerLocalGoal = goalsRef.current.find(
+        (g) => normalizeGoalId(g.id) === canonicalGoalId,
+      );
+      if (newerLocalGoal) {
+        if (isEditableGoalStatus(newerLocalGoal.status)) {
+          openPanelFromGoal(newerLocalGoal);
+        } else {
+          transitionWorkspaceRef.current({ kind: 'idle' });
+          clearCareerProfileGoalIdIfMatches(canonicalGoalId);
+        }
+        return;
+      }
+
+      if (attempt === 0) {
+        await runWorkspaceGoalLookup(
+          canonicalGoalId,
+          reqSeq,
+          capturedServerRev,
+          source,
+          isEffectActive,
+          attempt + 1,
+        );
+        return;
+      }
+
+      if (isDefinitiveUnavailable) {
+        transitionWorkspaceRef.current({ kind: 'idle' });
+        clearCareerProfileGoalIdIfMatches(canonicalGoalId);
+      } else if (fallbackError !== null) {
+        transitionWorkspaceRef.current({
+          kind: 'recovery_error',
+          goalId: canonicalGoalId,
+          errorSource: fallbackError,
+          attemptSeq: nextRecoveryAttemptSeqRef.current(),
+        });
+      } else if (editableFallbackGoal !== null) {
+        openPanelFromGoal(editableFallbackGoal);
+      } else {
+        transitionWorkspaceRef.current({ kind: 'idle' });
+        clearCareerProfileGoalIdIfMatches(canonicalGoalId);
+      }
+    };
+
+    try {
+      const res = await invokeRef.current('getCareerGoal', {
+        id: canonicalGoalId,
+      });
+      if (!isStillOwned()) {
+        return;
+      }
+      if (getGoalRevision(canonicalGoalId) !== capturedGoalRevision) {
+        const editableFallback =
+          res.ok && isEditableGoalStatus(res.data.status) ? res.data : null;
+        const definitive =
+          (res.ok && !isEditableGoalStatus(res.data.status)) ||
+          (!res.ok && isDefinitiveGoalUnavailableError(res.error));
+        const fallbackError =
+          !res.ok && !isDefinitiveGoalUnavailableError(res.error)
+            ? mappedApiErrorSource(res.error)
+            : null;
+        await reconcileAfterRevisionDrift(
+          editableFallback,
+          fallbackError,
+          definitive,
+        );
+        return;
+      }
+
+      if (res.ok && isEditableGoalStatus(res.data.status)) {
+        const recoveredGoal = res.data;
+        if (source === 'retry') {
+          commitGoals((prev) =>
+            prev.some((item) => item.id === recoveredGoal.id)
+              ? prev.map((item) =>
+                  item.id === recoveredGoal.id ? recoveredGoal : item,
+                )
+              : prev,
+          );
+        }
+        openPanelFromGoal(recoveredGoal);
+      } else if (res.ok) {
+        if (source === 'retry') {
+          const settledGoal = res.data;
+          commitGoals((prev) =>
+            prev.some((item) => item.id === settledGoal.id)
+              ? prev.map((item) =>
+                  item.id === settledGoal.id ? settledGoal : item,
+                )
+              : prev,
+          );
+        }
+        transitionWorkspaceRef.current({ kind: 'idle' });
+        clearCareerProfileGoalIdIfMatches(canonicalGoalId);
+      } else if (isDefinitiveGoalUnavailableError(res.error)) {
+        transitionWorkspaceRef.current({ kind: 'idle' });
+        clearCareerProfileGoalIdIfMatches(canonicalGoalId);
+      } else {
+        transitionWorkspaceRef.current({
+          kind: 'recovery_error',
+          goalId: canonicalGoalId,
+          errorSource: mappedApiErrorSource(res.error),
+          attemptSeq: nextRecoveryAttemptSeqRef.current(),
+        });
+      }
+    } catch (err) {
+      if (!isStillOwned()) {
+        return;
+      }
+      if (getGoalRevision(canonicalGoalId) !== capturedGoalRevision) {
+        await reconcileAfterRevisionDrift(null, rawApiError(err), false);
+        return;
+      }
+      transitionWorkspaceRef.current({
+        kind: 'recovery_error',
+        goalId: canonicalGoalId,
+        errorSource: rawApiError(err),
+        attemptSeq: nextRecoveryAttemptSeqRef.current(),
+      });
+    }
+  }
+
   const transitionWorkspaceRef = useRef(transitionWorkspace);
   const nextRecoveryAttemptSeqRef = useRef(nextRecoveryAttemptSeq);
-  useEffect(() => {
+  const runWorkspaceGoalLookupRef = useRef(runWorkspaceGoalLookup);
+  useIsomorphicLayoutEffect(() => {
     transitionWorkspaceRef.current = transitionWorkspace;
     nextRecoveryAttemptSeqRef.current = nextRecoveryAttemptSeq;
+    runWorkspaceGoalLookupRef.current = runWorkspaceGoalLookup;
   });
 
   // Keep workspace state consistent across browser back/forward navigation.
@@ -979,7 +1225,9 @@ export function CareerProfileView({
     const handlePopState = () => {
       const nextRawGoalId = readRawUrlGoalId();
       const nextGoalId =
-        nextRawGoalId && nextRawGoalId.length > 0 ? nextRawGoalId : '';
+        nextRawGoalId && nextRawGoalId.length > 0
+          ? normalizeGoalId(nextRawGoalId)
+          : '';
       hasClientNavigatedRef.current = true;
       setPendingUrlCleanup(null);
       workspaceRequestSeqRef.current += 1;
@@ -998,12 +1246,14 @@ export function CareerProfileView({
 
       if (
         workspaceRef.current.kind === 'panel' &&
-        workspaceRef.current.goal.id === nextGoalId
+        goalIdsMatch(workspaceRef.current.goal.id, nextGoalId)
       ) {
         return;
       }
 
-      const localMatch = goalsRef.current.find((g) => g.id === nextGoalId);
+      const localMatch = goalsRef.current.find((g) =>
+        goalIdsMatch(g.id, nextGoalId),
+      );
       if (localMatch) {
         if (isEditableGoalStatus(localMatch.status)) {
           activeAddSessionIdRef.current = null;
@@ -1018,8 +1268,10 @@ export function CareerProfileView({
             instanceId: clarifyingInstanceRef.current,
             resetSeq: 0,
             goalRevision:
-              (goalMutationRevisionsRef.current.get(localMatch.id) ?? 0) +
-              (rscGoalRevisionsRef.current[localMatch.id] ?? 0),
+              (localGoalRevisionsRef.current[normalizeGoalId(localMatch.id)] ??
+                0) +
+              (rscGoalRevisionsRef.current[normalizeGoalId(localMatch.id)] ??
+                0),
             goal: localMatch,
             targetLevel: explicitLocalLevel ?? localMatch.target_level ?? null,
             hasExplicitTargetLevel: explicitLocalLevel !== null,
@@ -1045,77 +1297,14 @@ export function CareerProfileView({
         source: 'popstate',
         requestId: reqSeq,
       });
-      const capturedGoalRevision =
-        (goalMutationRevisionsRef.current.get(nextGoalId) ?? 0) +
-        (rscGoalRevisionsRef.current[nextGoalId] ?? 0);
 
-      void (async () => {
-        try {
-          const res = await invokeRef.current('getCareerGoal', {
-            id: nextGoalId,
-          });
-          if (
-            !active ||
-            !mountedRef.current ||
-            workspaceRequestSeqRef.current !== reqSeq ||
-            serverWorkspaceRevRef.current !== capturedServerRev
-          ) {
-            return;
-          }
-          const latestGoalRevision =
-            (goalMutationRevisionsRef.current.get(nextGoalId) ?? 0) +
-            (rscGoalRevisionsRef.current[nextGoalId] ?? 0);
-          if (latestGoalRevision !== capturedGoalRevision) {
-            return;
-          }
-          if (res.ok && isEditableGoalStatus(res.data.status)) {
-            activeAddSessionIdRef.current = null;
-            setInlineAddSessionId(null);
-            const explicitLocalLevel =
-              selectedTargetLevelsRef.current[res.data.id] ??
-              readPendingGoalTargetLevels(userIdRef.current)[res.data.id] ??
-              null;
-            clarifyingInstanceRef.current += 1;
-            transitionWorkspaceRef.current({
-              kind: 'panel',
-              instanceId: clarifyingInstanceRef.current,
-              resetSeq: 0,
-              goalRevision: latestGoalRevision,
-              goal: res.data,
-              targetLevel: explicitLocalLevel ?? res.data.target_level ?? null,
-              hasExplicitTargetLevel: explicitLocalLevel !== null,
-            });
-          } else if (
-            !res.ok &&
-            !isDefinitiveGoalUnavailableError(res.error)
-          ) {
-            transitionWorkspaceRef.current({
-              kind: 'recovery_error',
-              goalId: nextGoalId,
-              errorSource: mappedApiErrorSource(res.error),
-              attemptSeq: nextRecoveryAttemptSeqRef.current(),
-            });
-          } else {
-            transitionWorkspaceRef.current({ kind: 'idle' });
-            clearCareerProfileGoalIdIfMatches(nextGoalId);
-          }
-        } catch (err) {
-          if (
-            !active ||
-            !mountedRef.current ||
-            workspaceRequestSeqRef.current !== reqSeq ||
-            serverWorkspaceRevRef.current !== capturedServerRev
-          ) {
-            return;
-          }
-          transitionWorkspaceRef.current({
-            kind: 'recovery_error',
-            goalId: nextGoalId,
-            errorSource: rawApiError(err),
-            attemptSeq: nextRecoveryAttemptSeqRef.current(),
-          });
-        }
-      })();
+      void runWorkspaceGoalLookupRef.current(
+        nextGoalId,
+        reqSeq,
+        capturedServerRev,
+        'popstate',
+        () => active,
+      );
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -1174,12 +1363,13 @@ export function CareerProfileView({
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
 
   function dismissRecoveryFailure(targetGoalId: string) {
+    const canonicalTargetId = normalizeGoalId(targetGoalId);
     const current = workspaceRef.current;
     const ownsTarget =
       (current.kind === 'recovery_error' ||
         (current.kind === 'loading' && current.source === 'retry')) &&
-      current.goalId === targetGoalId;
-    if (!ownsTarget || readCurrentUrlGoalId() !== targetGoalId) {
+      goalIdsMatch(current.goalId, canonicalTargetId);
+    if (!ownsTarget || !goalIdsMatch(readCurrentUrlGoalId(), canonicalTargetId)) {
       return;
     }
     transitionWorkspace(
@@ -1190,26 +1380,26 @@ export function CareerProfileView({
         clearPendingUrlCleanup: true,
       },
     );
-    clearCareerProfileGoalIdIfMatches(targetGoalId);
+    clearCareerProfileGoalIdIfMatches(canonicalTargetId);
   }
 
   async function retryRecoverGoal(targetGoalId: string) {
+    const canonicalTargetId = normalizeGoalId(targetGoalId);
     const current = workspaceRef.current;
     if (
       current.kind !== 'recovery_error' ||
-      current.goalId !== targetGoalId ||
-      readCurrentUrlGoalId() !== targetGoalId
+      !goalIdsMatch(current.goalId, canonicalTargetId) ||
+      !goalIdsMatch(readCurrentUrlGoalId(), canonicalTargetId)
     ) {
       return;
     }
     workspaceRequestSeqRef.current += 1;
     const reqSeq = workspaceRequestSeqRef.current;
     const capturedServerRev = serverWorkspaceRevRef.current;
-    const capturedGoalRevision = getGoalRevision(targetGoalId);
     transitionWorkspace(
       {
         kind: 'loading',
-        goalId: targetGoalId,
+        goalId: canonicalTargetId,
         source: 'retry',
         requestId: reqSeq,
         previousFailure: {
@@ -1220,80 +1410,13 @@ export function CareerProfileView({
       { markClientNavigated: true, clearPendingUrlCleanup: true },
     );
 
-    try {
-      const res = await invokeRef.current('getCareerGoal', {
-        id: targetGoalId,
-      });
-      if (
-        !mountedRef.current ||
-        workspaceRequestSeqRef.current !== reqSeq ||
-        serverWorkspaceRevRef.current !== capturedServerRev
-      ) {
-        return;
-      }
-      if (getGoalRevision(targetGoalId) !== capturedGoalRevision) {
-        return;
-      }
-
-      if (res.ok && isEditableGoalStatus(res.data.status)) {
-        const recoveredGoal = res.data;
-        setGoals((prev) =>
-          prev.some((item) => item.id === recoveredGoal.id)
-            ? prev.map((item) =>
-                item.id === recoveredGoal.id ? recoveredGoal : item,
-              )
-            : prev,
-        );
-        const explicitLocalLevel =
-          selectedTargetLevelsRef.current[recoveredGoal.id] ??
-          readPendingGoalTargetLevels(userIdRef.current)[recoveredGoal.id] ??
-          null;
-        openClarifyingGoal(
-          recoveredGoal,
-          explicitLocalLevel ?? recoveredGoal.target_level ?? null,
-          explicitLocalLevel !== null,
-          'replace',
-        );
-      } else if (res.ok) {
-        const settledGoal = res.data;
-        setGoals((prev) =>
-          prev.some((item) => item.id === settledGoal.id)
-            ? prev.map((item) =>
-                item.id === settledGoal.id ? settledGoal : item,
-              )
-            : prev,
-        );
-        transitionWorkspace({ kind: 'idle' });
-        clearCareerProfileGoalIdIfMatches(targetGoalId);
-      } else if (isDefinitiveGoalUnavailableError(res.error)) {
-        transitionWorkspace({ kind: 'idle' });
-        clearCareerProfileGoalIdIfMatches(targetGoalId);
-      } else {
-        transitionWorkspace({
-          kind: 'recovery_error',
-          goalId: targetGoalId,
-          errorSource: mappedApiErrorSource(res.error),
-          attemptSeq: nextRecoveryAttemptSeq(),
-        });
-      }
-    } catch (err) {
-      if (
-        !mountedRef.current ||
-        workspaceRequestSeqRef.current !== reqSeq ||
-        serverWorkspaceRevRef.current !== capturedServerRev
-      ) {
-        return;
-      }
-      if (getGoalRevision(targetGoalId) !== capturedGoalRevision) {
-        return;
-      }
-      transitionWorkspace({
-        kind: 'recovery_error',
-        goalId: targetGoalId,
-        errorSource: rawApiError(err),
-        attemptSeq: nextRecoveryAttemptSeq(),
-      });
-    }
+    await runWorkspaceGoalLookup(
+      canonicalTargetId,
+      reqSeq,
+      capturedServerRev,
+      'retry',
+      () => true,
+    );
   }
 
   function showSuccessToast(message: string) {
@@ -1350,16 +1473,23 @@ export function CareerProfileView({
   }
 
   function getGoalRevision(goalId: string): number {
+    const canonicalId = normalizeGoalId(goalId);
     return (
-      (goalMutationRevisionsRef.current.get(goalId) ?? 0) +
-      (rscGoalRevisionsRef.current[goalId] ?? 0)
+      (localGoalRevisionsRef.current[canonicalId] ?? 0) +
+      (rscGoalRevisionsRef.current[canonicalId] ?? 0)
     );
   }
 
   function bumpGoalRevision(goalId: string): number {
-    const nextLocal = (goalMutationRevisionsRef.current.get(goalId) ?? 0) + 1;
-    goalMutationRevisionsRef.current.set(goalId, nextLocal);
-    return nextLocal + (rscGoalRevisionsRef.current[goalId] ?? 0);
+    const canonicalId = normalizeGoalId(goalId);
+    const nextLocal = (localGoalRevisionsRef.current[canonicalId] ?? 0) + 1;
+    const nextMap = {
+      ...localGoalRevisionsRef.current,
+      [canonicalId]: nextLocal,
+    };
+    localGoalRevisionsRef.current = nextMap;
+    setLocalGoalRevisions(nextMap);
+    return nextLocal + (rscGoalRevisionsRef.current[canonicalId] ?? 0);
   }
 
   function openClarifyingGoal(
@@ -1399,7 +1529,7 @@ export function CareerProfileView({
       return;
     }
     const nextRevision = bumpGoalRevision(updatedGoal.id);
-    setGoals((prev) =>
+    commitGoals((prev) =>
       prev.map((g) => (g.id === updatedGoal.id ? updatedGoal : g)),
     );
     const current = workspaceRef.current;
@@ -1429,7 +1559,7 @@ export function CareerProfileView({
     bumpGoalRevision(confirmedGoal.id);
     clearPendingGoalTargetLevel(confirmedGoal.id, userId);
     clearPendingGoalRole(confirmedGoal.id, userId);
-    setGoals((prev) =>
+    commitGoals((prev) =>
       prev.map((g) => (g.id === confirmedGoal.id ? confirmedGoal : g)),
     );
     setEditingId((prev) => (prev === confirmedGoal.id ? null : prev));
@@ -1509,7 +1639,7 @@ export function CareerProfileView({
       );
     }
     clearCareerProfileGoalIdIfMatches(goal.id);
-    setGoals((prev) => prev.map((g) => (g.id === goal.id ? result.data : g)));
+    commitGoals((prev) => prev.map((g) => (g.id === goal.id ? result.data : g)));
     setEditingId(null);
     showSuccessToast(t('careerGoals.toasts.goalUpdated'));
   }
@@ -1544,6 +1674,21 @@ export function CareerProfileView({
     bumpGoalRevision(target.id);
     clearPendingGoalTargetLevel(target.id, userId);
     clearPendingGoalRole(target.id, userId);
+    // Group E: immediately mark a deleted editable goal non-editable in local state & goalsRef
+    // before listCareerGoals so browser Back during refresh rejects it immediately (Finding 2),
+    // while preserving the existing confirmed-goal refresh transition semantics.
+    if (isEditableGoalStatus(target.status)) {
+      commitGoals((prev) =>
+        prev.map((g) => (g.id === target.id ? { ...g, status: 'discontinued' } : g)),
+      );
+      setEditingId((prev) => (prev === target.id ? null : prev));
+      setSelectedTargetLevels((prev) => {
+        if (!(target.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
+    }
     // Close the deleted goal's panel/recovery immediately at delete success (before list refresh)
     // and strictly scoped to target.id so newer navigation to another goal is preserved (Finding 5).
     if (getWorkspaceGoalId(workspaceRef.current) === target.id) {
@@ -1553,7 +1698,7 @@ export function CareerProfileView({
       );
     }
     clearCareerProfileGoalIdIfMatches(target.id);
-    const snapshotLocalRevisions = new Map(goalMutationRevisionsRef.current);
+    const snapshotLocalRevisions = { ...localGoalRevisionsRef.current };
     const snapshotRscRevisions = { ...rscGoalRevisionsRef.current };
     let refreshed: Awaited<ReturnType<typeof invoke<'listCareerGoals'>>> | null = null;
     try {
@@ -1566,8 +1711,8 @@ export function CareerProfileView({
     // Pre-compute every goal whose local or RSC revision advanced while refresh was in flight
     // BEFORE applying any refresh-driven revision bumps, and reuse this single snapshot everywhere.
     const advancedGoalIds = new Set<string>();
-    for (const [goalId, rev] of goalMutationRevisionsRef.current.entries()) {
-      if (rev > (snapshotLocalRevisions.get(goalId) ?? 0)) {
+    for (const [goalId, rev] of Object.entries(localGoalRevisionsRef.current)) {
+      if (rev > (snapshotLocalRevisions[goalId] ?? 0)) {
         advancedGoalIds.add(goalId);
       }
     }
@@ -1576,12 +1721,14 @@ export function CareerProfileView({
         advancedGoalIds.add(goalId);
       }
     }
-    const hasAdvanced = (goalId: string) => advancedGoalIds.has(goalId);
+    const hasAdvanced = (goalId: string) =>
+      advancedGoalIds.has(normalizeGoalId(goalId));
 
     if (refreshed?.ok) {
       const refreshedItems = refreshed.data.items;
+      const isCompleteRefreshedList = refreshed.data.meta.next_cursor === null;
 
-      setGoals((prev) => {
+      commitGoals((prev) => {
         const prevById = new Map(prev.map((g) => [g.id, g]));
         const refreshedById = new Map(refreshedItems.map((g) => [g.id, g]));
         const reconciled: CareerGoalResponse[] = [];
@@ -1611,7 +1758,8 @@ export function CareerProfileView({
         if (!stillEditable) setEditingId(null);
       }
       // During post-delete list reconciliation, only reconcile an open panel; never
-      // cancel an in-flight history lookup (`loading`) or remove another goal's URL.
+      // cancel an in-flight history lookup (`loading`), remove another goal's URL,
+      // or close a recovered page-2+ panel omitted from a partial first page.
       const currentWorkspace = workspaceRef.current;
       if (
         currentWorkspace.kind === 'panel' &&
@@ -1620,11 +1768,12 @@ export function CareerProfileView({
         const refreshedMatch = refreshedItems.find(
           (g) => g.id === currentWorkspace.goal.id,
         );
-        if (!refreshedMatch || !isEditableGoalStatus(refreshedMatch.status)) {
+        if (shouldClosePanelFromList(refreshedMatch, isCompleteRefreshedList)) {
           bumpGoalRevision(currentWorkspace.goal.id);
-          transitionWorkspace({ kind: 'idle' });
+          transitionWorkspace({ kind: 'idle' }, { advanceRequestSeq: true });
           clearCareerProfileGoalIdIfMatches(currentWorkspace.goal.id);
         } else if (
+          refreshedMatch &&
           hasGoalSnapshotChanged(currentWorkspace.goal, refreshedMatch)
         ) {
           const nextRevision = bumpGoalRevision(refreshedMatch.id);
@@ -1647,10 +1796,19 @@ export function CareerProfileView({
           clearPendingGoalRole(item.id, userId);
         }
       }
+      const preservedPanelId =
+        workspaceRef.current.kind === 'panel'
+          ? workspaceRef.current.goal.id
+          : null;
       setSelectedTargetLevels((prev) => {
         const next: Record<string, CareerLevel> = {};
         for (const [id, level] of Object.entries(prev)) {
-          if (hasAdvanced(id)) {
+          if (
+            hasAdvanced(id) ||
+            (!isCompleteRefreshedList &&
+              preservedPanelId !== null &&
+              id === preservedPanelId)
+          ) {
             next[id] = level;
           }
         }
@@ -1663,7 +1821,7 @@ export function CareerProfileView({
       });
     } else {
       if (!hasAdvanced(target.id)) {
-        setGoals((prev) =>
+        commitGoals((prev) =>
           prev.map((g) => (g.id === target.id ? { ...g, status: 'discontinued' } : g)),
         );
         if (editingId === target.id) setEditingId(null);
@@ -1706,7 +1864,7 @@ export function CareerProfileView({
       setErrorSource(mappedApiErrorSource(result.error));
       return;
     }
-    setGoals((prev) => [...prev, ...result.data.items]);
+    commitGoals((prev) => [...prev, ...result.data.items]);
     setNextCursor(result.data.meta.next_cursor);
   }
 
@@ -1912,7 +2070,7 @@ export function CareerProfileView({
                   if (targetLevelExplicit) {
                     writePendingGoalTargetLevel(createdGoal.id, targetLevel, userId);
                   }
-                  setGoals((prev) => [
+                  commitGoals((prev) => [
                     createdGoal,
                     ...prev.filter((g) => g.id !== createdGoal.id),
                   ]);
