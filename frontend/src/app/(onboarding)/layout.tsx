@@ -30,7 +30,8 @@ function BrandBadgeIcon() {
 /**
  * Distraction-free layout for the sibling `(onboarding)` route group.
  * Guards access with the shared fast cookie session check, rendering only a
- * minimal brand bar, the interactive LanguageSwitcher, and a clean "Go to Dashboard" escape link (no AppShell or Sidebar).
+ * minimal horizontal brand bar with ThemeToggle and LanguageSwitcher (no AppShell, Sidebar,
+ * or redundant header-level Dashboard button).
  */
 export default async function OnboardingLayout({
   children,
@@ -48,28 +49,22 @@ export default async function OnboardingLayout({
   return (
     <div className="flex min-h-screen flex-col bg-surface-canvas text-text-primary">
       <header className="sticky top-0 z-20 border-b border-border-subtle bg-surface-default/90 backdrop-blur-md">
-        <div className="mx-auto flex min-h-16 w-full max-w-5xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2 sm:flex-nowrap sm:px-6">
+        <div className="mx-auto flex min-h-16 w-full max-w-5xl items-center justify-between gap-2 px-4 py-2.5 sm:gap-3 sm:px-6">
           <Link
             href="/dashboard"
-            className="flex min-w-0 shrink-0 items-center gap-2 rounded-lg py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:gap-2.5"
+            className="flex min-w-0 items-center gap-2 rounded-lg py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:gap-2.5"
           >
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-teal-600 to-teal-500 text-white shadow-xs">
               <BrandBadgeIcon />
             </span>
-            <span className="whitespace-nowrap text-sm font-semibold tracking-tight text-text-primary">
+            <span className="truncate text-sm font-semibold tracking-tight text-text-primary">
               {t('common.brandName')}
             </span>
           </Link>
 
-          <div className="flex flex-wrap items-center justify-end gap-2 sm:shrink-0 sm:flex-nowrap sm:gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <ThemeToggle />
             <LanguageSwitcher />
-            <Link
-              href="/dashboard"
-              className="inline-flex min-h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-border-default bg-surface-default px-3 py-2 text-label-md font-medium text-text-primary transition-colors duration-(--duration-fast) ease-standard hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring sm:px-3.5"
-            >
-              {t('onboarding.layout.goToDashboard')}
-            </Link>
           </div>
         </div>
       </header>

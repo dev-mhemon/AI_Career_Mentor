@@ -109,6 +109,7 @@ export const TARGET_LEVEL_OPTIONS: ReadonlyArray<{
 
 export const GOAL_DRAFT_STORAGE_KEY = 'mentor_onboarding_goal_draft';
 export const PENDING_GOAL_LEVELS_STORAGE_KEY = 'mentor_pending_goal_levels';
+export const PENDING_GOAL_ROLES_STORAGE_KEY = 'mentor_pending_goal_roles';
 
 export type GoalDraftScope = 'onboarding' | 'inline';
 
@@ -117,6 +118,8 @@ const VALID_CAREER_LEVELS: ReadonlySet<string> = new Set([
   'mid',
   'senior',
 ]);
+
+const SAFE_ROLE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export interface GoalDraft {
   goal: string;
@@ -131,6 +134,8 @@ const fallbackGoalDraftMap = new Map<string, string>();
 const fallbackAuthoritativeKeys = new Set<string>();
 const fallbackPendingLevelsMap = new Map<string, Record<string, CareerLevel>>();
 const fallbackPendingLevelsAuthoritative = new Set<string>();
+const fallbackPendingRolesMap = new Map<string, Record<string, string>>();
+const fallbackPendingRolesAuthoritative = new Set<string>();
 
 const TERMINAL_UPDATE_FALLBACK_CODES: ReadonlySet<string> = new Set([
   'GOAL_ALREADY_CONFIRMED',
@@ -153,6 +158,12 @@ function getPendingLevelsStorageKey(userId?: string): string {
   return userId
     ? `${PENDING_GOAL_LEVELS_STORAGE_KEY}:${userId}`
     : PENDING_GOAL_LEVELS_STORAGE_KEY;
+}
+
+function getPendingRolesStorageKey(userId?: string): string {
+  return userId
+    ? `${PENDING_GOAL_ROLES_STORAGE_KEY}:${userId}`
+    : PENDING_GOAL_ROLES_STORAGE_KEY;
 }
 
 function notifyGoalDraftListeners(): void {
@@ -345,6 +356,84 @@ export function clearPendingGoalTargetLevel(
     fallbackPendingLevelsAuthoritative.delete(key);
   } catch {
     fallbackPendingLevelsAuthoritative.add(key);
+  }
+  notifyGoalDraftListeners();
+}
+
+function parsePendingRoles(raw: string | null): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const result: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string') {
+        const trimmed = v.trim();
+        if (SAFE_ROLE_ID_RE.test(trimmed)) {
+          result[k] = trimmed;
+        }
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Reads user-scoped pending canonical role IDs keyed by goal ID.
+ * Persists strictly resource IDs — never tokens or raw free-text goal content.
+ */
+export function readPendingGoalRoles(userId?: string): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  const key = getPendingRolesStorageKey(userId);
+  if (fallbackPendingRolesAuthoritative.has(key)) {
+    return { ...(fallbackPendingRolesMap.get(key) ?? {}) };
+  }
+  try {
+    return parsePendingRoles(window.sessionStorage.getItem(key));
+  } catch {
+    return { ...(fallbackPendingRolesMap.get(key) ?? {}) };
+  }
+}
+
+export function writePendingGoalRole(
+  goalId: string,
+  roleId: string,
+  userId?: string,
+): void {
+  if (typeof window === 'undefined' || !goalId) return;
+  const trimmedRoleId = roleId.trim();
+  if (!SAFE_ROLE_ID_RE.test(trimmedRoleId)) return;
+  const key = getPendingRolesStorageKey(userId);
+  const next = { ...readPendingGoalRoles(userId), [goalId]: trimmedRoleId };
+  fallbackPendingRolesMap.set(key, next);
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(next));
+    fallbackPendingRolesAuthoritative.delete(key);
+  } catch {
+    fallbackPendingRolesAuthoritative.add(key);
+  }
+  notifyGoalDraftListeners();
+}
+
+export function clearPendingGoalRole(goalId: string, userId?: string): void {
+  if (typeof window === 'undefined' || !goalId) return;
+  const key = getPendingRolesStorageKey(userId);
+  const current = readPendingGoalRoles(userId);
+  if (!(goalId in current)) return;
+  const next = { ...current };
+  delete next[goalId];
+  fallbackPendingRolesMap.set(key, next);
+  try {
+    if (Object.keys(next).length === 0) {
+      window.sessionStorage.removeItem(key);
+    } else {
+      window.sessionStorage.setItem(key, JSON.stringify(next));
+    }
+    fallbackPendingRolesAuthoritative.delete(key);
+  } catch {
+    fallbackPendingRolesAuthoritative.add(key);
   }
   notifyGoalDraftListeners();
 }
@@ -653,6 +742,9 @@ export function GoalSetupForm({
         screen_name:
           draftScope === 'inline' ? 'career_profile' : 'onboarding_goal',
       });
+      if (draftGoalId) {
+        clearPendingGoalRole(result.data.id, userId);
+      }
       if (isTargetLevelExplicit) {
         writePendingGoalTargetLevel(result.data.id, targetLevel, userId);
       }

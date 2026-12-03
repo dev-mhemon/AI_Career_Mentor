@@ -40,6 +40,7 @@ export default defineConfig({
       timeout: 120_000,
       env: {
         ...process.env,
+        NEXT_DIST_DIR: '.next-e2e',
         NEXT_PUBLIC_API_URL: `${HARNESS_URL}/api/v1`,
         NEXT_PUBLIC_SUPABASE_URL: HARNESS_URL,
         NEXT_PUBLIC_SUPABASE_ANON_KEY: 'e2e-local-anon-key-not-secret',

@@ -90,6 +90,8 @@ function createInitialState() {
       epA01: [],
       epA02: [],
       epC01: [],
+      epC03: [],
+      epC04: [],
       epC05: [],
       epR01: [],
       epJ01: [],
@@ -578,6 +580,7 @@ const server = http.createServer(async (req, res) => {
 
   const goalMatch = pathname.match(/^\/api\/v1\/career\/goals\/([^/]+)$/);
   if (goalMatch && method === 'GET') {
+    state.calls.epC03.push({ id: goalMatch[1], at: Date.now() });
     const found = state.goals.find((g) => g.id === goalMatch[1]);
     if (!found) {
       sendJson(res, 404, {
@@ -586,6 +589,32 @@ const server = http.createServer(async (req, res) => {
       });
       return;
     }
+    sendJson(res, 200, { success: true, data: found });
+    return;
+  }
+
+  const clarifyMatch = pathname.match(
+    /^\/api\/v1\/career\/goals\/([^/]+)\/clarify$/,
+  );
+  if (clarifyMatch && method === 'POST') {
+    const body = await readBody(req);
+    state.calls.epC04.push({ id: clarifyMatch[1], body });
+    const found = state.goals.find((g) => g.id === clarifyMatch[1]);
+    if (!found) {
+      sendJson(res, 404, {
+        success: false,
+        error: { code: 'RESOURCE_NOT_FOUND', message: 'Goal not found' },
+      });
+      return;
+    }
+    found.status = 'awaiting_confirmation';
+    found.clarification_question = null;
+    found.proposed_role = CANONICAL_ROLES[0];
+    found.alternative_roles = [
+      { ...CANONICAL_ROLES[1], rationale: null },
+      { ...CANONICAL_ROLES[2], rationale: null },
+    ];
+    found.suggested_level = state.config.suggestedLevel;
     sendJson(res, 200, { success: true, data: found });
     return;
   }
