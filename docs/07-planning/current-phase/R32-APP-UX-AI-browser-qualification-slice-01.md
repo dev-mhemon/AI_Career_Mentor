@@ -7,8 +7,11 @@ Task / goal / observable acceptance:
 Status: delivery/checks; separate owner acceptance:
 - `SPECIFIED`: Adopted C09 UI/UX contracts (`docs/01-product/UIUX-Specification.md`), `docs/08-testing/QA-plan.md` (`R32-APP-UX-AI`), `frontend/src/components/ui/COMPONENT-INVENTORY.md`, and `AGENTS.md`.
 - `IMPLEMENTED`: Minimal in-scope UI fixes for all confirmed Slice 01 defects (`R32-UX-01` through `R32-UX-09`, including `R32-UX-08-FIX` keeping the collapsed Sidebar toggle at `44x44px` inside the `72px` rail), aligned Vitest regression tests (`skip-link.test.tsx`, `bottom-navigation.test.tsx`, `app-shell.test.tsx`, `m14-pwa-a11y-qualification.test.tsx`, `(app)/layout.test.tsx`, `input.test.tsx`), extended local C05 Playwright harness (`frontend/e2e/support/e2e-harness-server.mjs`), and permanent 6-scenario Playwright suite (`frontend/e2e/r32-browser-qualification-slice-01.spec.ts`, bringing total Playwright E2E inventory across all 3 specs to `15` scenarios).
-- `EXECUTED`: Historical pre-`R32-UX-08-FIX` local C05 harness runs passed in Google Chrome (`158.0.8127.91`, `14/14` full E2E and `5/5` Slice 01) and Microsoft Edge (`158.0.4370.45`, `5/5` Slice 01), with `10/10` targeted remediation Vitest suites (`79/79` tests), `next build`, and prior full Vitest (`92/92` files / `1,202/1,202` tests). Post-`R32-UX-08-FIX` targeted verification passed in Chrome (`1/1`, `15.0s`), Edge (`1/1`, `18.0s`), relevant Sidebar Vitest (`3/3` files, `29/29` tests), `tsc --noEmit`, `eslint`, `verify-baseline.py`, `alignment/verify.py`, and `git diff --check` (all exit `0`). No full E2E or `next build` rerun was performed after `R32-UX-08-FIX`.
-- `ACCEPTED`: **Slice 01 ready for separate owner acceptance review (all Slice 01 C09 remediation gaps closed locally).** The broader `R32-APP-UX-AI` gate remains `in_progress / partially_executed` (live backend/Supabase/Gemini 8-role x 3-language benchmark, Firefox/WebKit multi-browser runs, and hosted CI remain open).
+- `EXECUTED`:
+  - **Hosted CI (Post-Merge `main` `13e1175c0adff4ce6491d140105e54ba4f4617a2`)**: `CI Pipeline` Run `47177027326` (`governance` `6s`, `backend` `1m38s`, `frontend` `2m00s` — all `completed / success`) and `Phase 1 database foundation` Run `47177027279` (`foundation` `2m35s` — `completed / success`).
+  - **Hosted CI (PR #68 Head `4a70525be0fa6e7272d70e129c8d79d76bb8565d`)**: `CI Pipeline` Run `47174915609` (`governance` `7s`, `frontend` `1m43s`, `backend` `2m20s` — all `completed / success`) and `Phase 1 database foundation` Run `47174915723` (`foundation` `2m19s` — `completed / success`).
+  - **Local Pre-Merge Runs (Preserved Historical Evidence)**: Pre-`R32-UX-08-FIX` local C05 harness runs passed in Google Chrome (`158.0.8127.91`, `14/14` full E2E and `5/5` Slice 01) and Microsoft Edge (`158.0.4370.45`, `5/5` Slice 01), with `10/10` targeted remediation Vitest suites (`79/79` tests), `next build`, and prior full Vitest (`92/92` files / `1,202/1,202` tests). Post-`R32-UX-08-FIX` targeted verification passed in Chrome (`1/1`, `15.0s`), Edge (`1/1`, `18.0s`), relevant Sidebar Vitest (`3/3` files, `29/29` tests), `tsc --noEmit`, `eslint`, `verify-baseline.py`, `alignment/verify.py`, and `git diff --check` (all exit `0`). No local full E2E rerun was performed after `R32-UX-08-FIX`; full frontend lint, Vitest, and `next build` ran and passed in hosted CI on both PR #68 and post-merge `main`.
+- `ACCEPTED`: **Slice 01 ACCEPTED by owner and MERGED via PR #68 (`4a70525be0fa6e7272d70e129c8d79d76bb8565d` → merge SHA `13e1175c0adff4ce6491d140105e54ba4f4617a2`, merged `2026-12-03T18:43:30Z`).** The broader `R32-APP-UX-AI` release gate remains **`in_progress / partially_executed`** (Firefox/WebKit multi-browser runs, live staging backend & 8-role x 3-language Gemini AI benchmark, full WCAG 2.1 AA AT/contrast audit, and final release-gate acceptance remain open).
 
 Allowed scope / exclusions:
 - In scope: `frontend/src/**` minimal defect fixes and Vitest regression tests, `frontend/e2e/**` local C05 harness extension and Playwright Slice 01 suite, this task record, and current-status reconciliation in `docs/00-governance/START-HERE.md`.
@@ -20,12 +23,12 @@ Sources and scoped instructions / approved exceptions:
 
 Root / branch / base / full HEAD:
 - Root: `e:\AI_Career_Mentor` (Git Bash `5.2.26(1)-release`, Node `v24.11.1`, npm `11.7.0`, Python `3.15.2`)
-- Branch: `qualify/r32-app-ux-ai-browser-slice-01`
-- Base / `origin/main` / full `HEAD`: `cba61b87c449977b70cb5671e6b6d84afbcb0afe` (PRs #65, #66 `60a8f0e5`, and #67 `cba61b87` verified merged into `main`).
+- Merged Slice 01 PR: `#68` (`https://github.com/dev-mhemon/AI_Career_Mentor/pull/68`), branch `qualify/r32-app-ux-ai-browser-slice-01`, feature commit `4a70525be0fa6e7272d70e129c8d79d76bb8565d`, base `cba61b87c449977b70cb5671e6b6d84afbcb0afe`, merged into `main` at **`13e1175c0adff4ce6491d140105e54ba4f4617a2`** (`2026-12-03T18:43:30Z`).
+- Post-merge reconciliation branch: `docs/reconcile-pr-68-r32-slice-01` from `origin/main` (`13e1175c0adff4ce6491d140105e54ba4f4617a2`).
 
 Committed source versus owner/task worktree changes:
-- Zero commits added on `qualify/r32-app-ux-ai-browser-slice-01` (commit/push/PR require separate authorization).
-- All changes are uncommitted local worktree edits (`23` modified files, `4` new untracked files).
+- Slice 01 (`27` files) is committed (`4a70525be0fa6e7272d70e129c8d79d76bb8565d`) and merged into `origin/main` (`13e1175c0adff4ce6491d140105e54ba4f4617a2`).
+- Current uncommitted worktree edits on `docs/reconcile-pr-68-r32-slice-01`: post-merge documentation reconciliation only (`docs/00-governance/START-HERE.md` and `docs/07-planning/current-phase/R32-APP-UX-AI-browser-qualification-slice-01.md`).
 
 Changed files and decisions:
 - `frontend/src/components/ui/sidebar.tsx` & `frontend/src/components/ui/app-shell.tsx`: Closed `R32-UX-09` by moving persistent collapsible `Sidebar` breakpoint from `lg:` (`1024px`) to `md:` (`768px`) (`md:translate-x-0 md:visible`, `md:w-64`/`md:w-[72px]`, `md:pl-64`/`md:pl-[72px]`, `md:transition-[padding-left]`, `md:hidden` mobile backdrop/close button) matching C09 §2.1 without any architectural conflict with `/mentor` (whose inner drawer remains `< 1024px`); upgraded mobile `Close sidebar` and expanded + collapsed `Toggle sidebar` buttons to `44x44px` (`h-11 w-11`). Follow-up **`R32-UX-08-FIX`** corrected the collapsed `Toggle sidebar` from `36x36px` (`md:h-9 md:w-9`) to `44x44px` (`h-11 w-11`) by stacking the collapsed header vertically (`md:h-auto md:flex-col md:justify-center md:gap-1.5 md:px-2 md:py-2.5`) inside the unchanged `72px` rail with zero brand-icon overlap.
@@ -88,7 +91,13 @@ Completed work / findings:
 - Note on accessibility scope: targeted real-browser checks verify keyboard navigation, visible focus rings, `SkipLink` activation, tab order, ARIA roles/menus/drawers, and mobile touch-target sizes — they do **not** constitute a full WCAG 2.1 AA audit (e.g., screen-reader AT testing and automated color-contrast audits across all dynamic states remain outside Slice 01).
 
 Checks: command | exit | environment/scope | tested identity | artifact:
-- **Post-`R32-UX-08-FIX` targeted checks (current worktree)**:
+- **Post-Merge Hosted GitHub Actions CI (`main` merge SHA `13e1175c0adff4ce6491d140105e54ba4f4617a2`)**:
+  - `CI Pipeline` Run `47177027326` (`event: push`) | **PASS** (`completed / success`: `governance` `6s`, `backend` `1m38s`, `frontend` `2m00s` incl. lint, full Vitest, `next build`) | GitHub Actions `ubuntu-latest` | `13e1175c0adff4ce6491d140105e54ba4f4617a2` | `https://github.com/dev-mhemon/AI_Career_Mentor/actions/runs/47177027326`
+  - `Phase 1 database foundation` Run `47177027279` (`event: push`) | **PASS** (`completed / success`: `foundation` `2m35s`) | GitHub Actions `ubuntu-latest` + Supabase CLI | `13e1175c0adff4ce6491d140105e54ba4f4617a2` | `https://github.com/dev-mhemon/AI_Career_Mentor/actions/runs/47177027279`
+- **PR #68 Head Hosted GitHub Actions CI (`4a70525be0fa6e7272d70e129c8d79d76bb8565d`)**:
+  - `CI Pipeline` Run `47174915609` (`event: pull_request`) | **PASS** (`completed / success`: `governance` `7s`, `frontend` `1m43s`, `backend` `2m20s`) | GitHub Actions `ubuntu-latest` | `4a70525be0fa6e7272d70e129c8d79d76bb8565d` | `https://github.com/dev-mhemon/AI_Career_Mentor/actions/runs/47174915609`
+  - `Phase 1 database foundation` Run `47174915723` (`event: pull_request`) | **PASS** (`completed / success`: `foundation` `2m19s`) | GitHub Actions `ubuntu-latest` | `4a70525be0fa6e7272d70e129c8d79d76bb8565d` | `https://github.com/dev-mhemon/AI_Career_Mentor/actions/runs/47174915723`
+- **Post-`R32-UX-08-FIX` local targeted checks (preserved)**:
   - `cd frontend && npx playwright test e2e/r32-browser-qualification-slice-01.spec.ts -g "R32-UX-08-FIX"` | `0` (`1/1` passed, `15.0s`; `44.0x44.0px` inside `72px` rail at `768x1024` & `1440x900`, `0` overlap, `0px` overflow) | Chrome `158.0.8127.91`, local C05 harness + Next.js | current worktree after `R32-UX-08-FIX` | `frontend/e2e/r32-browser-qualification-slice-01.spec.ts`
   - `cd frontend && PW_CHANNEL=msedge npx playwright test e2e/r32-browser-qualification-slice-01.spec.ts -g "R32-UX-08-FIX"` | `0` (`1/1` passed, `18.0s`; `44.0x44.0px` inside `72px` rail at `768x1024` & `1440x900`, `0` overlap, `0px` overflow) | Edge `158.0.4370.45`, local C05 harness + Next.js | current worktree after `R32-UX-08-FIX` | `frontend/e2e/r32-browser-qualification-slice-01.spec.ts`
   - `cd frontend && npx vitest run src/components/ui/app-shell.test.tsx src/components/ui/m14-pwa-a11y-qualification.test.tsx "src/app/(app)/layout.test.tsx"` | `0` (`3/3` files, `29/29` tests, `9.18s`) | Node `v24.11.1`, Vitest `5.0.3` | current worktree after `R32-UX-08-FIX` | Sidebar unit & a11y suites
@@ -105,18 +114,20 @@ Checks: command | exit | environment/scope | tested identity | artifact:
   - `cd frontend && npm run build` | `0` (`10.8s` compile, `18/18` static pages) | Next.js `16.3.8` (Turbopack) | pre-`R32-UX-08-FIX` remediation worktree | production build
 
 Failed / skipped / not-run checks:
-- Full Playwright E2E (`15` scenarios) and `next build` after `R32-UX-08-FIX`: **Not Rerun** (targeted Playwright Chrome/Edge + Sidebar Vitest + `tsc` + `eslint` executed instead per `R32-UX-08-FIX` scope).
+- Local full Playwright E2E (`15` scenarios) after `R32-UX-08-FIX`: **Not Rerun** (targeted Chrome/Edge Playwright + Sidebar Vitest + `tsc` + `eslint` executed locally; full frontend lint, Vitest, `next build`, backend, governance, and database foundation CI passed on PR #68 and post-merge `main`).
 - Playwright Firefox and WebKit: **Not Executed** (binaries absent on this workstation).
 - Live backend/Supabase/Gemini E2E and staging 8-role x 3-language AI benchmark: **Not Executed** (local C05 harness used for Slice 01).
-- Hosted GitHub Actions CI: **Not Executed** (no commit/push/PR authorized).
-- Backend Vitest/NestJS suite: **Not Run** (zero `backend/**` or `supabase/**` files modified).
 
 Protected-source and full-diff review:
-- Confirmed via `verify-baseline.py` (`exit 0`), `alignment/verify.py` (`exit 0`), and `git status --short` that zero bytes changed in `planning/reviewed-baseline/`, C01–C09, `docs/00-governance/source-manifest.json`, `supabase/**`, `backend/**`, or historical task records; `frontend/tsconfig.json` restored cleanly after Playwright runs.
+- Confirmed via `verify-baseline.py` (`exit 0`), `alignment/verify.py` (`exit 0`), and `git status --short` that zero bytes changed in `planning/reviewed-baseline/`, C01–C09, `docs/00-governance/source-manifest.json`, `supabase/**`, `backend/**`, or historical task records.
 
 Blockers / unresolved owner decisions:
-- Zero unresolved Slice 01 C09 contract deviations (`R32-UX-08` and `R32-UX-09` are both resolved cleanly within C09).
-- Remaining broader `R32-APP-UX-AI` release-gate blockers outside Slice 01: Firefox & WebKit browser runs, live staging backend + 8-role x 3-language AI quality benchmark, full WCAG 2.1 AA assistive-technology/contrast audit, hosted CI after authorized commit/push, and separate owner acceptance.
+- Zero unresolved Slice 01 items (Slice 01 accepted and merged via PR #68, `13e1175c0adff4ce6491d140105e54ba4f4617a2`).
+- Remaining broader `R32-APP-UX-AI` release-gate blockers (keeping gate `in_progress / partially_executed`):
+  1. Playwright **Firefox** and **WebKit** multi-browser execution.
+  2. **Live staging backend, Supabase Auth/PostgreSQL, and 8-role x 3-language live Gemini AI benchmark** (Slice 02).
+  3. **Full WCAG 2.1 AA audit** (screen-reader assistive-technology testing and dynamic contrast audit across states).
+  4. **Final `R32-APP-UX-AI` release-gate owner acceptance** once Slice 02 and remaining checks pass.
 
 Next action: inputs | deliverables | dependencies | acceptance:
-- Owner reviews uncommitted local diff on `qualify/r32-app-ux-ai-browser-slice-01` and Slice 01 remediation evidence, and authorizes commit/push/PR if satisfied; Slice 02 executes Firefox/WebKit and live staging AI qualification against `R32-APP-UX-AI`.
+- Owner reviews post-merge documentation reconciliation diff on `docs/reconcile-pr-68-r32-slice-01` and separately authorizes **R32 Slice 02** (Firefox/WebKit multi-browser qualification + live staging backend & 8-role x 3-language AI quality benchmark).
