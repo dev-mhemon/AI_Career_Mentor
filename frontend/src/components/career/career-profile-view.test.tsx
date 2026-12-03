@@ -18,6 +18,10 @@ import { I18nProvider } from '@/lib/i18n';
 import { bn } from '@/lib/i18n/messages/bn';
 import { en } from '@/lib/i18n/messages/en';
 import { LanguageSwitcher } from '@/components/ui/language-switcher';
+import {
+  readPendingGoalRoles,
+  readPendingGoalTargetLevels,
+} from '@/components/onboarding/goal-setup-form';
 import { CareerProfileView } from './career-profile-view';
 
 vi.mock('next/navigation', () => ({
@@ -4277,6 +4281,341 @@ describe('Screen 14 — CareerProfileView', () => {
       });
       expect(screen.getByText('Winning Edited Goal A')).toBeInTheDocument();
       expect(screen.queryByText(/Confirmed goals/i)).not.toBeInTheDocument();
+    });
+
+    it('R4-1 (CodeRabbit #4782701223): does not discard an in-flight confirmation when a partial or failed RSC list refresh omits the goal', async () => {
+      const UUID_B = '71717171-7171-4717-8717-71717171717b';
+      const goalA = goal(UUID_AWAITING, 'awaiting_confirmation', 'Page 1 Goal A', {
+        proposed_role: { canonical_role_id: 'r-a', name: 'Role A' },
+        suggested_level: 'mid',
+      });
+      const goalB = goal(UUID_B, 'awaiting_confirmation', 'Goal B Confirming', {
+        proposed_role: { canonical_role_id: 'r-b', name: 'Role B' },
+        suggested_level: 'senior',
+      });
+
+      // Subcase 1: Partial RSC list (next_cursor !== null) omitting B lands while confirmCareerGoal(B) is pending
+      let resolveConfirm1!: (v: { ok: true; data: CareerGoalResponse }) => void;
+      const invoke1 = makeInvoke((op) => {
+        if (op === 'confirmCareerGoal') {
+          return new Promise((resolve) => {
+            resolveConfirm1 = resolve;
+          });
+        }
+        return { ok: true, data: {} };
+      });
+
+      const r1 = render(
+        <CareerProfileView
+          initialGoals={[goalA, goalB]}
+          initialNextCursor="cursor-page-2"
+          profile={PROFILE}
+          userId="u-r4-1a"
+          invoke={invoke1}
+        />,
+      );
+      const rowB1 = screen.getByText('Goal B Confirming').closest('li')!;
+      fireEvent.click(within(rowB1).getByRole('button', { name: 'Review & confirm' }));
+      fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
+      await waitFor(() => expect(typeof resolveConfirm1).toBe('function'));
+
+      // Partial RSC list refresh omits B while confirmation is in flight
+      r1.rerender(
+        <CareerProfileView
+          initialGoals={[goalA]}
+          initialNextCursor="cursor-page-2"
+          profile={PROFILE}
+          userId="u-r4-1a"
+          invoke={invoke1}
+        />,
+      );
+
+      // Confirmation resolves -> MUST NOT be discarded as stale
+      await act(async () => {
+        resolveConfirm1({
+          ok: true,
+          data: { ...goalB, status: 'confirmed', target_level: 'senior' },
+        });
+      });
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+      r1.unmount();
+
+      // Subcase 2: Failed RSC list (goalsError set, initialGoals=[], initialNextCursor=null) lands while confirmCareerGoal(B) is pending
+      let resolveConfirm2!: (v: { ok: true; data: CareerGoalResponse }) => void;
+      const invoke2 = makeInvoke((op) => {
+        if (op === 'confirmCareerGoal') {
+          return new Promise((resolve) => {
+            resolveConfirm2 = resolve;
+          });
+        }
+        return { ok: true, data: {} };
+      });
+
+      const r2 = render(
+        <CareerProfileView
+          initialGoals={[goalB]}
+          initialNextCursor={null}
+          profile={PROFILE}
+          userId="u-r4-1b"
+          invoke={invoke2}
+        />,
+      );
+      const rowB2 = screen.getByText('Goal B Confirming').closest('li')!;
+      fireEvent.click(within(rowB2).getByRole('button', { name: 'Review & confirm' }));
+      fireEvent.click(screen.getByRole('button', { name: /^confirm role$/i }));
+      await waitFor(() => expect(typeof resolveConfirm2).toBe('function'));
+
+      // Failed RSC list refresh sends initialGoals=[] with goalsError while confirmation is in flight
+      r2.rerender(
+        <CareerProfileView
+          initialGoals={[]}
+          initialNextCursor={null}
+          goalsError="Failed to load goals"
+          profile={PROFILE}
+          userId="u-r4-1b"
+          invoke={invoke2}
+        />,
+      );
+
+      await act(async () => {
+        resolveConfirm2({
+          ok: true,
+          data: { ...goalB, status: 'confirmed', target_level: 'senior' },
+        });
+      });
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+    });
+
+    it('R4-2 (CodeRabbit #4782701237): post-delete list refresh advances revisions for newly published changed rows so stale nonlocal lookup cannot open an editable panel beside a confirmed row', async () => {
+      const UUID_B = '72727272-7272-4727-8727-72727272727b';
+      const goalA = goal(UUID_AWAITING, 'awaiting_confirmation', 'Goal A To Discontinue', {
+        proposed_role: { canonical_role_id: 'r-a', name: 'Role A' },
+        suggested_level: 'mid',
+      });
+      const staleEditableB = goal(UUID_B, 'awaiting_confirmation', 'Nonlocal Goal B', {
+        proposed_role: { canonical_role_id: 'r-b', name: 'Role B' },
+        suggested_level: 'senior',
+      });
+      const confirmedB: CareerGoalResponse = {
+        ...staleEditableB,
+        status: 'confirmed',
+        target_level: 'senior',
+      };
+
+      let resolveListRefresh!: (v: {
+        ok: true;
+        data: { items: CareerGoalResponse[]; meta: { limit: number; next_cursor: string | null } };
+      }) => void;
+      let resolveStaleLookupB!: (v: { ok: true; data: CareerGoalResponse }) => void;
+
+      const invoke = makeInvoke((op, input) => {
+        if (op === 'deleteCareerGoal') {
+          return {
+            ok: true,
+            data: {
+              id: UUID_AWAITING,
+              status: 'discontinued',
+              archived_roadmap_id: null,
+              new_focus_roadmap_id: null,
+            },
+          };
+        }
+        if (op === 'listCareerGoals') {
+          return new Promise((resolve) => {
+            resolveListRefresh = resolve;
+          });
+        }
+        if (op === 'getCareerGoal') {
+          expect(input).toEqual({ id: UUID_B });
+          return new Promise((resolve) => {
+            resolveStaleLookupB = resolve;
+          });
+        }
+        return { ok: true, data: {} };
+      });
+
+      render(
+        <CareerProfileView
+          initialGoals={[goalA]}
+          profile={PROFILE}
+          userId="u-r4-2"
+          invoke={invoke}
+        />,
+      );
+      const rowA = screen.getByText('Goal A To Discontinue').closest('li')!;
+      fireEvent.click(within(rowA).getByRole('button', { name: /discontinue goal/i }));
+      fireEvent.click(
+        within(screen.getByRole('dialog')).getByRole('button', {
+          name: 'Discontinue goal',
+        }),
+      );
+      await waitFor(() => expect(typeof resolveListRefresh).toBe('function'));
+
+      // Navigate via popstate to nonlocal B while post-delete listCareerGoals is pending
+      window.history.replaceState(null, '', `/career-profile?goalId=${UUID_B}`);
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      await waitFor(() => expect(typeof resolveStaleLookupB).toBe('function'));
+
+      // Post-delete refresh returns confirmed B and publishes it to goals/goalsRef
+      await act(async () => {
+        resolveListRefresh({
+          ok: true,
+          data: {
+            items: [{ ...goalA, status: 'discontinued' }, confirmedB],
+            meta: { limit: 100, next_cursor: null },
+          },
+        });
+      });
+      expect(screen.getByText(/Confirmed goals \(1\)/i)).toBeInTheDocument();
+
+      // Older getCareerGoal(B) resolves with stale editable B -> MUST reconcile against confirmed B, NOT open editable panel
+      await act(async () => {
+        resolveStaleLookupB({ ok: true, data: staleEditableB });
+      });
+      expect(
+        screen.queryByRole('region', { name: 'Review and confirm career goal' }),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).toBe('');
+    });
+
+    it('R4-3 (CodeRabbit outside-diff): preserves pending saved role and target level for a loaded page-2+ goal dropped by a partial refresh, and cleans up on complete list removal', async () => {
+      const UUID_B = '73737373-7373-4737-8737-73737373737b';
+      const userId = 'u-r4-3';
+      const page1GoalA = goal(UUID_AWAITING, 'awaiting_confirmation', 'Page 1 Goal A', {
+        proposed_role: { canonical_role_id: 'r-a', name: 'Role A' },
+        suggested_level: 'mid',
+      });
+      const fillerPage1Goals: CareerGoalResponse[] = Array.from({ length: 99 }, (_, idx) =>
+        goal(
+          `80000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+          'discontinued',
+          `Archived Filler Goal ${idx + 1}`,
+        ),
+      );
+      const page1Goals: CareerGoalResponse[] = [page1GoalA, ...fillerPage1Goals];
+      const page2GoalB = goal(UUID_B, 'awaiting_confirmation', 'Page 2 Goal B', {
+        proposed_role: { canonical_role_id: 'r-b-primary', name: 'Primary Role B' },
+        alternative_roles: [
+          {
+            canonical_role_id: 'r-b-alt',
+            name: 'Alternative Role B',
+            rationale: 'Strong fit',
+          },
+        ],
+        suggested_level: 'mid',
+      });
+
+      const invoke = makeInvoke((op, input) => {
+        if (op === 'listCareerGoals') {
+          const query = input as { cursor?: string } | undefined;
+          if (query?.cursor === 'cursor-page-2') {
+            return {
+              ok: true,
+              data: {
+                items: [page2GoalB],
+                meta: { limit: 100, next_cursor: null },
+              },
+            };
+          }
+          // Post-delete partial page-1 refresh omits page2GoalB
+          return {
+            ok: true,
+            data: {
+              items: [{ ...page1GoalA, status: 'discontinued' }, ...fillerPage1Goals],
+              meta: { limit: 100, next_cursor: 'cursor-page-2' },
+            },
+          };
+        }
+        if (op === 'deleteCareerGoal') {
+          return {
+            ok: true,
+            data: {
+              id: UUID_AWAITING,
+              status: 'discontinued',
+              archived_roadmap_id: null,
+              new_focus_roadmap_id: null,
+            },
+          };
+        }
+        return { ok: true, data: {} };
+      });
+
+      const { rerender } = render(
+        <CareerProfileView
+          initialGoals={page1Goals}
+          initialNextCursor="cursor-page-2"
+          profile={PROFILE}
+          userId={userId}
+          invoke={invoke}
+        />,
+      );
+
+      // Load page 2 (>100 goals total) and open Page 2 Goal B
+      fireEvent.click(screen.getByRole('button', { name: /show more goals/i }));
+      const rowB = (await screen.findByText('Page 2 Goal B')).closest('li')!;
+      fireEvent.click(within(rowB).getByRole('button', { name: 'Review & confirm' }));
+
+      // Select alternative role and senior level -> saved in sessionStorage
+      const panel = screen.getByRole('region', {
+        name: 'Review and confirm career goal',
+      });
+      fireEvent.click(within(panel).getByRole('radio', { name: /Alternative Role B/i }));
+      fireEvent.change(within(panel).getByRole('combobox'), {
+        target: { value: 'senior' },
+      });
+      expect(readPendingGoalRoles(userId)[UUID_B]).toBe('r-b-alt');
+      expect(readPendingGoalTargetLevels(userId)[UUID_B]).toBe('senior');
+
+      // Delete Page 1 Goal A -> partial page-1 refresh drops page2GoalB from goals array
+      const rowA = screen.getByText('Page 1 Goal A').closest('li')!;
+      fireEvent.click(within(rowA).getByRole('button', { name: /discontinue goal/i }));
+      fireEvent.click(
+        within(screen.getByRole('dialog')).getByRole('button', {
+          name: 'Discontinue goal',
+        }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+      );
+
+      // Panel B remains open AND its saved role/level MUST remain in sessionStorage!
+      expect(
+        screen.getByRole('region', { name: 'Review and confirm career goal' }),
+      ).toBeInTheDocument();
+      expect(readPendingGoalRoles(userId)[UUID_B]).toBe('r-b-alt');
+      expect(readPendingGoalTargetLevels(userId)[UUID_B]).toBe('senior');
+
+      // Contrast: complete successful RSC list (next_cursor === null, no goalsError) omitting page2GoalB cleans storage
+      rerender(
+        <CareerProfileView
+          initialGoals={[page2GoalB]}
+          initialNextCursor={null}
+          profile={PROFILE}
+          userId={userId}
+          invoke={invoke}
+        />,
+      );
+      rerender(
+        <CareerProfileView
+          initialGoals={[{ ...page1GoalA, status: 'discontinued' }]}
+          initialNextCursor={null}
+          profile={PROFILE}
+          userId={userId}
+          invoke={invoke}
+        />,
+      );
+      await waitFor(() => {
+        expect(readPendingGoalRoles(userId)[UUID_B]).toBeUndefined();
+        expect(readPendingGoalTargetLevels(userId)[UUID_B]).toBeUndefined();
+      });
     });
   });
 });

@@ -16,9 +16,9 @@ Task / goal / observable acceptance:
 
 Status: delivery/checks; separate owner acceptance:
 - `SPECIFIED`: `C01`–`C09` adopted specifications, `C05` `EP-C02`/`EP-C03`/`EP-C05`/`EP-R01`/`EP-J01`, `C09` Screen 11 & Screen 14, and owner follow-up instructions.
-- `IMPLEMENTED`: PR #66 branch `fix/career-profile-refresh-and-auth-header` rebased cleanly onto `main` (`92072e05a34fb4c507a77f6f3e435304d6a3793b`), followed by `cb87f847`, `61d90b97` (unified `GoalWorkspaceState`), and the consolidated Groups A–E invariant commit resolving all 5 CodeRabbit review `#6166104278` findings plus 5 audit-identified sibling defects (`1b`, `2b`, `3b`, `4b`, `5b`) via regression-first verification (do not merge).
-- `EXECUTED` (Local Verification): Baseline regression run on `61d90b97` reproduced all `9` confirmed failures (`9 failed | 55 passed` in `page.test.tsx` + `career-profile-view.test.tsx`); post-fix fresh run passed TypeScript `tsc --noEmit`, ESLint (`0` errors, `0` warnings), targeted Vitest (`2/2` files, `64/64` tests covering M1–M11 and `T1a`–`T10`), full frontend Vitest (`90/90` files, `1,192/1,192` tests), Playwright E2E (`9/9` real-browser scenarios across `360x800`..`1440x900`, EN/BN, light/dark themes), Next.js `16.3.8` production build (`32` routes), `verify-baseline.py`, `alignment/verify.py`, and `git diff --check` — all exit `0`.
-- `ACCEPTED`: Pending hosted CI on the consolidated Groups A–E commit, fresh CodeRabbit verification, and separate owner acceptance/merge.
+- `IMPLEMENTED`: PR #66 branch `fix/career-profile-refresh-and-auth-header` rebased cleanly onto `main` (`92072e05a34fb4c507a77f6f3e435304d6a3793b`), followed by `cb87f847`, `61d90b97` (unified `GoalWorkspaceState`), `2fe3d503` (Groups A–E invariants), and the final surgical commit resolving all 3 CodeRabbit review `#6167186598` Minor findings (`R4-1`, `R4-2`, `R4-3`) via regression-first verification (do not merge).
+- `EXECUTED` (Local Verification): Baseline regression run on `2fe3d503` reproduced all `3` confirmed failures (`3 failed | 64 passed` in `page.test.tsx` + `career-profile-view.test.tsx`); post-fix fresh run passed TypeScript `tsc --noEmit`, ESLint (`0` errors, `0` warnings), targeted Vitest (`2/2` files, `67/67` tests covering M1–M11, `T1a`–`T10`, and `R4-1`–`R4-3`), full frontend Vitest (`90/90` files, `1,195/1,195` tests), Playwright E2E (`9/9` real-browser scenarios across `360x800`..`1440x900`, EN/BN, light/dark themes), Next.js `16.3.8` production build (`32` routes), `verify-baseline.py`, `alignment/verify.py`, and `git diff --check` — all exit `0`.
+- `ACCEPTED`: Pending hosted CI on the final surgical commit, post-quota fresh CodeRabbit verification, and separate owner acceptance/merge.
 
 Allowed scope / exclusions:
 - Allowed: Career Profile page/view + goal setup/clarify persistence, `(auth)/layout.tsx` header only, `(onboarding)/layout.tsx` & `goal-clarify-form.tsx` single Dashboard action, Playwright isolated `NEXT_DIST_DIR` support, unit/integration/E2E tests, and governance task record.
@@ -42,10 +42,10 @@ Committed source versus owner/task worktree changes:
 Changed files and decisions:
 - Career Profile refresh state recovery (P0):
   - `frontend/src/app/(app)/career-profile/page.tsx` — `searchParams` UUID validation + canonical lowercase normalization for valid UUIDs (`requestedGoalId`) while preserving exact raw `cleanGoalIdParamValue` for non-UUID cleanup; read-only `EP-C03` recovery preserving `?goalId=` and passing serializable `initialRecoveryGoalId`/`initialRecoveryError` on transient network/5xx failures.
-  - `frontend/src/components/career/career-profile-view.tsx` — Unified `GoalWorkspaceState` discriminated union (`idle` | `loading` | `panel` | `recovery_error`) coordinated through central `transitionWorkspace`, plus Groups A–E boundary invariants: unified `localGoalRevisions` + post-reconciliation `panel.goalRevision` computation (Group A), shared bounded `runWorkspaceGoalLookup` guaranteeing `loading` termination across `popstate` and `retryRecoverGoal` (Group B), `normalizeGoalId`/`goalIdsMatch` canonicalizing valid UUIDs while preserving exact non-UUID matching (Group C), verified `EP-C02` pagination-aware `shouldClosePanelFromList` (`!goalsError && next_cursor === null`) in RSC and post-delete reconciliation (Group D), and synchronous `commitGoals` + immediate non-editable update for deleted editable goals before `listCareerGoals` (Group E).
+  - `frontend/src/components/career/career-profile-view.tsx` — Unified `GoalWorkspaceState` discriminated union (`idle` | `loading` | `panel` | `recovery_error`) coordinated through central `transitionWorkspace`, Groups A–E boundary invariants, and final surgical corrections (`R4-1` completeness-gated omission revision bump, `R4-2` synchronous revision advance for changed/added rows published by post-delete refresh without double-bumping, `R4-3` completeness-gated `sessionStorage` disappearance cleanup when `nextCursor === null && !goalsError`).
   - `frontend/src/components/onboarding/goal-setup-form.tsx` — User-scoped `readPendingGoalRoles` / `writePendingGoalRole` / `clearPendingGoalRole` helpers.
   - `frontend/src/components/onboarding/goal-clarify-form.tsx` — SSR-safe `useSyncExternalStore` restoration for pending role & level, server-option validation, persistence on role/level change, cleanup on confirm/resync.
-  - `frontend/src/app/(app)/career-profile/page.test.tsx` (`7` tests, including `T4a` uppercase UUID normalization and non-UUID preservation) & `frontend/src/components/career/career-profile-view.test.tsx` (`57` tests, including deterministic M1–M11 and Groups A–E regression tests `T1a`, `T1b`, `T2`, `T3a`, `T3b`, `T4b`, `T5a`, `T5b`, `T10`).
+  - `frontend/src/app/(app)/career-profile/page.test.tsx` (`7` tests, including `T4a` uppercase UUID normalization and non-UUID preservation) & `frontend/src/components/career/career-profile-view.test.tsx` (`60` tests, including deterministic M1–M11, Groups A–E `T1a`–`T10`, and `R4-1`–`R4-3` regression tests).
 - Auth header redesign only (P1):
   - `frontend/src/app/(auth)/layout.tsx` — Horizontal top header (brand left, ThemeToggle + LanguageSwitcher right, subtle bottom border); zero form/card changes.
   - `frontend/src/app/(auth)/layout.test.tsx` (new, 3 tests verifying header layout & untouched LoginForm/RegisterForm).
@@ -64,16 +64,16 @@ Completed work / findings:
 - Verified zero horizontal overflow and horizontal alignment across `360x800`, `768x1024`, `1280x800`, `1440x900` in EN/BN and light/dark themes.
 
 Checks: command | exit | environment/scope | tested identity | artifact:
-- Baseline regression run on `61d90b97`: `npx vitest run src/app/\(app\)/career-profile/page.test.tsx src/components/career/career-profile-view.test.tsx` (in `frontend/`) | `1` (expected baseline failure) | Git Bash on Windows, Node `v24.11.1`, Vitest `5.0.3` | Unmodified `61d90b97` + new tests `T1a`–`T10` | `9 failed | 55 passed (64)` — reproduced all 5 CodeRabbit findings + 5 sibling defects (`1b`, `2b`, `3b`, `4b`, `5b`)
-- `npx vitest run src/app/\(app\)/career-profile/page.test.tsx src/components/career/career-profile-view.test.tsx` (in `frontend/`) | `0` | Git Bash on Windows, Node `v24.11.1`, Vitest `5.0.3` | Post-Groups-A-E worktree on `61d90b97` | `2/2` files, `64/64` tests passed (`11.79s`)
-- `npx tsc --noEmit` (in `frontend/`) | `0` | Git Bash on Windows, Node `v24.11.1` | Post-Groups-A-E worktree on `61d90b97` | `0` errors
-- `npm run lint` (in `frontend/`) | `0` | Git Bash on Windows, ESLint | Post-Groups-A-E worktree on `61d90b97` | `0` errors, `0` warnings
-- `npx vitest run --maxWorkers=4` (in `frontend/`) | `0` | Git Bash on Windows, Vitest `5.0.3` | Post-Groups-A-E worktree on `61d90b97` | `90/90` files, `1,192/1,192` tests passed (`142.43s`)
-- `npm run build` (in `frontend/`) | `0` | Git Bash on Windows, Next.js `16.3.8` Turbopack | Post-Groups-A-E worktree on `61d90b97` | Clean production build (`32` routes, `0` errors)
-- `npm run test:e2e` (in `frontend/`) | `0` | Git Bash on Windows, Playwright Chrome headless + local C05 harness | Post-Groups-A-E worktree on `61d90b97` | `9/9` E2E specs passed (`1.9m`)
-- `python scripts/foundation/verify-baseline.py` | `0` | Git Bash on Windows, Python `3.15.2` | Post-Groups-A-E worktree on `61d90b97` | `179` entries, SQL byte-identical
-- `python scripts/alignment/verify.py` | `0` | Git Bash on Windows, Python `3.15.2` | Post-Groups-A-E worktree on `61d90b97` | `9` exact doc hashes, `55` maintained doc link sources valid
-- `git diff --check` | `0` | Git Bash on Windows, Git | Post-Groups-A-E worktree on `61d90b97` | Clean
+- Baseline regression run on `2fe3d503`: `npx vitest run src/app/\(app\)/career-profile/page.test.tsx src/components/career/career-profile-view.test.tsx` (in `frontend/`) | `1` (expected baseline failure) | Git Bash on Windows, Node `v24.11.1`, Vitest `5.0.3` | Unmodified `2fe3d503` + new tests `R4-1`–`R4-3` | `3 failed | 64 passed (67)` — reproduced all 3 CodeRabbit `#6167186598` Minor findings
+- `npx vitest run src/app/\(app\)/career-profile/page.test.tsx src/components/career/career-profile-view.test.tsx` (in `frontend/`) | `0` | Git Bash on Windows, Node `v24.11.1`, Vitest `5.0.3` | Post-R4-1..3 worktree on `2fe3d503` | `2/2` files, `67/67` tests passed (`16.79s`)
+- `npx tsc --noEmit` (in `frontend/`) | `0` | Git Bash on Windows, Node `v24.11.1` | Post-R4-1..3 worktree on `2fe3d503` | `0` errors
+- `npm run lint` (in `frontend/`) | `0` | Git Bash on Windows, ESLint | Post-R4-1..3 worktree on `2fe3d503` | `0` errors, `0` warnings
+- `npx vitest run --maxWorkers=4` (in `frontend/`) | `0` | Git Bash on Windows, Vitest `5.0.3` | Post-R4-1..3 worktree on `2fe3d503` | `90/90` files, `1,195/1,195` tests passed (`226.02s`)
+- `npm run build` (in `frontend/`) | `0` | Git Bash on Windows, Next.js `16.3.8` Turbopack | Post-R4-1..3 worktree on `2fe3d503` | Clean production build (`32` routes, `0` errors)
+- `npm run test:e2e` (in `frontend/`) | `0` | Git Bash on Windows, Playwright Chrome headless + local C05 harness | Post-R4-1..3 worktree on `2fe3d503` | `9/9` E2E specs passed (`2.0m`)
+- `python scripts/foundation/verify-baseline.py` | `0` | Git Bash on Windows, Python `3.15.2` | Post-R4-1..3 worktree on `2fe3d503` | `179` entries, SQL byte-identical
+- `python scripts/alignment/verify.py` | `0` | Git Bash on Windows, Python `3.15.2` | Post-R4-1..3 worktree on `2fe3d503` | `9` exact doc hashes, `55` maintained doc link sources valid
+- `git diff --check` | `0` | Git Bash on Windows, Git | Post-R4-1..3 worktree on `2fe3d503` | Clean
 
 Failed / skipped / not-run checks:
 - Backend test/lint/build were not re-run locally because `backend/**` was untouched; GitHub Actions `CI Pipeline` runs the full matrix (`governance`, `frontend`, `backend`, `foundation`) on PR #66.
@@ -82,7 +82,7 @@ Protected-source and full-diff review:
 - Confirmed zero changes to `LoginForm`, `RegisterForm`, auth pages, `backend/**`, `supabase/**`, `planning/reviewed-baseline/`, or `C01`–`C09`; zero temporary build/test artifacts or secrets committed.
 
 Blockers / unresolved owner decisions:
-- PR #65 is merged into `main` (`92072e05a34fb4c507a77f6f3e435304d6a3793b`), PR #66 targets `main` cleanly, and all 5 CodeRabbit review `#6166104278` findings plus 5 sibling defects (`1b`, `2b`, `3b`, `4b`, `5b`) have been resolved via Groups A–E. Separate owner acceptance/merge remains pending.
+- PR #65 is merged into `main` (`92072e05a34fb4c507a77f6f3e435304d6a3793b`), PR #66 targets `main` cleanly, and all 3 CodeRabbit review `#6167186598` Minor findings (`R4-1`, `R4-2`, `R4-3`) have been surgically resolved. Separate owner acceptance/merge remains pending.
 
 Next action: inputs | deliverables | dependencies | acceptance:
 - Verify hosted CI, Vercel, and CodeRabbit on the follow-up commit; await separate owner acceptance and merge of PR #66.

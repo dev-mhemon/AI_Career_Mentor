@@ -800,7 +800,10 @@ export function CareerProfileView({
       for (const currentGoal of goals) {
         const canonicalId = normalizeGoalId(currentGoal.id);
         const incomingMatch = incomingById.get(canonicalId);
-        if (!incomingMatch || hasGoalSnapshotChanged(currentGoal, incomingMatch)) {
+        if (
+          (!incomingMatch && isCompleteIncomingList) ||
+          (incomingMatch && hasGoalSnapshotChanged(currentGoal, incomingMatch))
+        ) {
           changedGoalIds.add(canonicalId);
         }
       }
@@ -1325,13 +1328,15 @@ export function CareerProfileView({
         clearPendingGoalRole(g.id, userId);
       }
     }
-    for (const prevGoal of prevGoals) {
-      if (!currentById.has(prevGoal.id)) {
-        clearPendingGoalTargetLevel(prevGoal.id, userId);
-        clearPendingGoalRole(prevGoal.id, userId);
+    if (nextCursor === null && normalizedGoalsError === null) {
+      for (const prevGoal of prevGoals) {
+        if (!currentById.has(prevGoal.id)) {
+          clearPendingGoalTargetLevel(prevGoal.id, userId);
+          clearPendingGoalRole(prevGoal.id, userId);
+        }
       }
     }
-  }, [goals, userId]);
+  }, [goals, nextCursor, normalizedGoalsError, userId]);
   const [isEditingSkills, setIsEditingSkills] = useState(false);
   const [isEditingPreferences, setIsEditingPreferences] = useState(false);
   const [pending, setPending] = useState(false);
@@ -1728,6 +1733,22 @@ export function CareerProfileView({
       const refreshedItems = refreshed.data.items;
       const isCompleteRefreshedList = refreshed.data.meta.next_cursor === null;
 
+      // R4-2: Advance per-goal revisions synchronously before publishing changed/added rows
+      // accepted by the refresh, skipping unchanged rows and rows protected by `hasAdvanced`.
+      const prevGoalsById = new Map(
+        goalsRef.current.map((g) => [normalizeGoalId(g.id), g]),
+      );
+      const bumpedByRefreshIds = new Set<string>();
+      for (const item of refreshedItems) {
+        if (hasAdvanced(item.id)) continue;
+        const canonicalId = normalizeGoalId(item.id);
+        const prevItem = prevGoalsById.get(canonicalId);
+        if (!prevItem || hasGoalSnapshotChanged(prevItem, item)) {
+          bumpGoalRevision(item.id);
+          bumpedByRefreshIds.add(canonicalId);
+        }
+      }
+
       commitGoals((prev) => {
         const prevById = new Map(prev.map((g) => [g.id, g]));
         const refreshedById = new Map(refreshedItems.map((g) => [g.id, g]));
@@ -1765,18 +1786,23 @@ export function CareerProfileView({
         currentWorkspace.kind === 'panel' &&
         !hasAdvanced(currentWorkspace.goal.id)
       ) {
+        const panelCanonicalId = normalizeGoalId(currentWorkspace.goal.id);
         const refreshedMatch = refreshedItems.find(
           (g) => g.id === currentWorkspace.goal.id,
         );
         if (shouldClosePanelFromList(refreshedMatch, isCompleteRefreshedList)) {
-          bumpGoalRevision(currentWorkspace.goal.id);
+          if (!bumpedByRefreshIds.has(panelCanonicalId)) {
+            bumpGoalRevision(currentWorkspace.goal.id);
+          }
           transitionWorkspace({ kind: 'idle' }, { advanceRequestSeq: true });
           clearCareerProfileGoalIdIfMatches(currentWorkspace.goal.id);
         } else if (
           refreshedMatch &&
           hasGoalSnapshotChanged(currentWorkspace.goal, refreshedMatch)
         ) {
-          const nextRevision = bumpGoalRevision(refreshedMatch.id);
+          const nextRevision = bumpedByRefreshIds.has(panelCanonicalId)
+            ? getGoalRevision(refreshedMatch.id)
+            : bumpGoalRevision(refreshedMatch.id);
           clarifyingInstanceRef.current += 1;
           transitionWorkspace({
             ...currentWorkspace,
@@ -1786,6 +1812,14 @@ export function CareerProfileView({
             targetLevel: currentWorkspace.hasExplicitTargetLevel
               ? currentWorkspace.targetLevel
               : (refreshedMatch.target_level ?? null),
+          });
+        } else if (
+          refreshedMatch &&
+          bumpedByRefreshIds.has(panelCanonicalId)
+        ) {
+          transitionWorkspace({
+            ...currentWorkspace,
+            goalRevision: getGoalRevision(refreshedMatch.id),
           });
         }
       }
