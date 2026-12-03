@@ -486,19 +486,19 @@ export const PublicHeader = memo(function PublicHeader({
         ref={headerRef}
         className="sticky top-0 z-(--z-header) border-b border-slate-200/80 bg-white/85 text-slate-900 backdrop-blur-md transition-colors dark:border-slate-800/80 dark:bg-slate-950/85 dark:text-slate-100"
       >
-        <div className="mx-auto flex h-[68px] w-full max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8 xl:grid xl:grid-cols-[1fr_auto_1fr] xl:items-center xl:gap-6">
+        <div className="mx-auto flex h-[68px] w-full max-w-7xl items-center justify-between gap-1.5 px-2 sm:gap-4 sm:px-6 lg:px-8 xl:grid xl:grid-cols-[1fr_auto_1fr] xl:items-center xl:gap-6">
           {/* Left: Brand logo */}
           <Link
             href="/"
-            className="inline-flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-1 text-heading-sm font-semibold tracking-tight text-slate-900 transition-colors hover:text-teal-700 dark:text-slate-50 dark:hover:text-teal-300 xl:col-start-1 xl:justify-self-start"
+            className="inline-flex min-h-11 min-w-0 items-center gap-1.5 rounded-lg px-0.5 text-sm font-semibold tracking-tight text-slate-900 transition-colors hover:text-teal-700 dark:text-slate-50 dark:hover:text-teal-300 sm:shrink-0 sm:gap-2.5 sm:px-1 sm:text-heading-sm xl:col-start-1 xl:justify-self-start"
           >
             <span
               aria-hidden="true"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary-600 to-accent-600 text-static-white shadow-xs"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary-600 to-accent-600 text-static-white shadow-xs sm:h-9 sm:w-9"
             >
               <PublicBrandMark />
             </span>
-            <span className="whitespace-nowrap">{messages.common.brandName}</span>
+            <span className="truncate sm:whitespace-nowrap">{messages.common.brandName}</span>
           </Link>
 
           {/* Middle: Centered navigation menus */}
@@ -520,7 +520,7 @@ export const PublicHeader = memo(function PublicHeader({
           )}
 
           {/* Right: Utility & auth actions */}
-          <div className="flex shrink-0 items-center gap-2 sm:gap-2.5 xl:col-start-3 xl:justify-self-end">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2.5 xl:col-start-3 xl:justify-self-end">
             <ThemeToggle />
             <LanguageSwitcher />
 
@@ -572,7 +572,7 @@ export const PublicHeader = memo(function PublicHeader({
                 aria-expanded={isMobileMenuOpen}
                 aria-controls={mobileMenuId}
                 onClick={() => setIsMobileMenuOpen((prev) => !prev)}
-                className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200/90 bg-slate-100/80 text-slate-700 transition-colors hover:bg-slate-200/70 hover:text-slate-950 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700/80 dark:hover:text-white xl:hidden"
+                className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200/90 bg-slate-100/80 text-slate-700 transition-colors hover:bg-slate-200/70 hover:text-slate-950 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-700/80 dark:hover:text-white xl:hidden"
               >
                 {isMobileMenuOpen ? (
                   <CloseIcon className="h-4 w-4" />
@@ -642,22 +642,28 @@ export const PublicHeader = memo(function PublicHeader({
 const HeaderQuickSearch = memo(function HeaderQuickSearch({
   containerRef,
   inputRef,
+  mobileTriggerRef,
   searchListboxId,
   searchQuery,
   isSearchOpen,
+  isMobileSearchOpen,
   filteredRoutes,
   messages,
+  onToggleMobileSearch,
   onFocus,
   onChange,
   onResultClick,
 }: {
   containerRef: RefObject<HTMLDivElement | null>;
   inputRef: RefObject<HTMLInputElement | null>;
+  mobileTriggerRef: RefObject<HTMLButtonElement | null>;
   searchListboxId: string;
   searchQuery: string;
   isSearchOpen: boolean;
+  isMobileSearchOpen: boolean;
   filteredRoutes: readonly QuickSearchRoute[];
   messages: Messages;
+  onToggleMobileSearch: () => void;
   onFocus: () => void;
   onChange: (e: ChangeEvent<HTMLInputElement>) => void;
   onResultClick: () => void;
@@ -665,52 +671,71 @@ const HeaderQuickSearch = memo(function HeaderQuickSearch({
   return (
     <div
       ref={containerRef}
-      className="relative flex min-w-0 flex-1 sm:flex-initial"
+      className="min-w-0 sm:relative sm:w-full sm:max-w-44 md:max-w-48 lg:max-w-72"
     >
-      <div className="flex min-w-0 flex-1 max-w-[10.5rem] items-center gap-2 rounded-full border border-slate-200/80 bg-slate-100/80 px-4 py-1.5 text-sm transition-colors focus-within:border-teal-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-teal-500/20 dark:border-slate-700/70 dark:bg-slate-800/80 dark:focus-within:bg-slate-900 sm:max-w-none sm:w-60 md:w-72">
-        <SearchIcon className="h-4 w-4 shrink-0 text-slate-400" />
-        <input
-          ref={inputRef}
-          type="search"
-          aria-label={messages.header.quickSearch.ariaLabel}
-          aria-controls={isSearchOpen ? searchListboxId : undefined}
-          placeholder={messages.header.quickSearch.placeholder}
-          value={searchQuery}
-          onFocus={onFocus}
-          onChange={onChange}
-          className="w-full bg-transparent text-sm text-slate-800 placeholder:font-light placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
-        />
-      </div>
+      <button
+        ref={mobileTriggerRef}
+        type="button"
+        aria-label={messages.header.quickSearch.ariaLabel}
+        aria-expanded={isMobileSearchOpen}
+        onClick={onToggleMobileSearch}
+        className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 sm:hidden"
+      >
+        <SearchIcon className="h-4 w-4" />
+      </button>
 
-      {isSearchOpen && (
-        <div
-          id={searchListboxId}
-          role="region"
-          aria-label={messages.header.quickSearch.resultsAriaLabel}
-          className="absolute left-0 top-full z-50 mt-2 w-72 rounded-xl border border-slate-200/80 bg-white py-2 shadow-lg ring-1 ring-slate-900/5 dark:border-slate-800 dark:bg-slate-900 dark:ring-white/10"
-        >
-          {filteredRoutes.length > 0 ? (
-            <ul className="flex flex-col">
-              {filteredRoutes.map((route) => (
-                <li key={route.href}>
-                  <Link
-                    href={route.href}
-                    onClick={onResultClick}
-                    className="flex items-center justify-between px-4 py-2 text-sm text-slate-700 transition-colors hover:bg-teal-50 hover:text-teal-700 dark:text-slate-200 dark:hover:bg-teal-500/10 dark:hover:text-teal-300 cursor-pointer"
-                  >
-                    <span className="font-medium">{route.label}</span>
-                    <span className="text-xs text-slate-400">{route.href}</span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="px-4 py-2 text-xs text-slate-500 dark:text-slate-400">
-              {messages.header.quickSearch.noMatches}
-            </p>
-          )}
+      <div
+        className={cn(
+          isMobileSearchOpen
+            ? 'absolute inset-x-0 top-full z-40 border-b border-slate-200/80 bg-white/95 px-3 py-2.5 shadow-md backdrop-blur-md dark:border-slate-800 dark:bg-slate-950/95 sm:static sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none'
+            : 'hidden sm:block',
+        )}
+      >
+        <div className="flex min-w-0 w-full items-center gap-2 rounded-full border border-slate-200/80 bg-slate-100/80 px-3.5 py-1.5 text-sm transition-colors focus-within:border-teal-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-teal-500/20 dark:border-slate-700/70 dark:bg-slate-800/80 dark:focus-within:bg-slate-900">
+          <SearchIcon className="h-4 w-4 shrink-0 text-slate-400" />
+          <input
+            ref={inputRef}
+            type="search"
+            aria-label={messages.header.quickSearch.ariaLabel}
+            aria-controls={isSearchOpen ? searchListboxId : undefined}
+            placeholder={messages.header.quickSearch.placeholder}
+            value={searchQuery}
+            onFocus={onFocus}
+            onChange={onChange}
+            className="min-w-0 w-full bg-transparent text-sm text-slate-800 placeholder:font-light placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
+          />
         </div>
-      )}
+
+        {isSearchOpen && (
+          <div
+            id={searchListboxId}
+            role="region"
+            aria-label={messages.header.quickSearch.resultsAriaLabel}
+            className="mt-2 w-full rounded-xl border border-slate-200/80 bg-white py-2 shadow-lg ring-1 ring-slate-900/5 dark:border-slate-800 dark:bg-slate-900 dark:ring-white/10 sm:absolute sm:left-0 sm:top-full sm:z-50 sm:w-72"
+          >
+            {filteredRoutes.length > 0 ? (
+              <ul className="flex flex-col">
+                {filteredRoutes.map((route) => (
+                  <li key={route.href}>
+                    <Link
+                      href={route.href}
+                      onClick={onResultClick}
+                      className="flex items-center justify-between px-4 py-2 text-sm text-slate-700 transition-colors hover:bg-teal-50 hover:text-teal-700 dark:text-slate-200 dark:hover:bg-teal-500/10 dark:hover:text-teal-300 cursor-pointer"
+                    >
+                      <span className="font-medium">{route.label}</span>
+                      <span className="text-xs text-slate-400">{route.href}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="px-4 py-2 text-xs text-slate-500 dark:text-slate-400">
+                {messages.header.quickSearch.noMatches}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 });
@@ -740,7 +765,7 @@ const HeaderNotifications = memo(function HeaderNotifications({
         aria-haspopup="dialog"
         aria-controls={notificationsId}
         onClick={onToggle}
-        className="inline-flex h-9 w-9 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
+        className="inline-flex h-11 w-11 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
       >
         <BellIcon className="h-4 w-4" />
       </button>
@@ -814,7 +839,7 @@ const HeaderUserMenu = memo(function HeaderUserMenu({
         aria-controls={userMenuId}
         onClick={onToggle}
         onKeyDown={onTriggerKeyDown}
-        className="flex items-center gap-2.5 rounded-full py-1 pl-1 pr-2 transition-colors hover:bg-slate-100/80 dark:hover:bg-slate-800/80 cursor-pointer"
+        className="flex h-11 min-w-11 items-center justify-center rounded-full transition-colors hover:bg-slate-100/80 dark:hover:bg-slate-800/80 lg:w-auto lg:gap-2.5 lg:pl-1 lg:pr-2 cursor-pointer"
       >
         <span
           aria-hidden="true"
@@ -822,7 +847,7 @@ const HeaderUserMenu = memo(function HeaderUserMenu({
         >
           {initials}
         </span>
-        <span className="hidden sm:flex sm:flex-col sm:items-start sm:text-left">
+        <span className="hidden lg:flex lg:flex-col lg:items-start lg:text-left">
           <span className="max-w-[150px] truncate text-sm font-semibold leading-tight text-slate-800 dark:text-slate-100">
             {displayName}
           </span>
@@ -834,7 +859,7 @@ const HeaderUserMenu = memo(function HeaderUserMenu({
         </span>
         <ChevronDownIcon
           className={cn(
-            'h-4 w-4 shrink-0 text-slate-400 transition-transform duration-200',
+            'hidden h-4 w-4 shrink-0 text-slate-400 transition-transform duration-200 sm:block',
             isOpen && 'rotate-180',
           )}
         />
@@ -941,6 +966,7 @@ export const Header = memo(function Header({
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isSearchActive, setIsSearchActive] = useState(false);
+  const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   if (prevPathname !== pathname) {
@@ -954,6 +980,9 @@ export const Header = memo(function Header({
     if (isSearchActive) {
       setIsSearchActive(false);
     }
+    if (isMobileSearchOpen) {
+      setIsMobileSearchOpen(false);
+    }
   }
 
   const isSearchOpen = isSearchActive && searchQuery.trim().length > 0;
@@ -965,6 +994,7 @@ export const Header = memo(function Header({
   const notificationsTriggerRef = useRef<HTMLButtonElement>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const mobileSearchTriggerRef = useRef<HTMLButtonElement>(null);
   const suppressSearchFocusOpenRef = useRef(false);
 
   const hasUser = Boolean(user);
@@ -1026,7 +1056,12 @@ export const Header = memo(function Header({
   }, [searchQuery, isSuspended, quickSearchRoutes]);
 
   useEffect(() => {
-    if (!isUserMenuOpen && !isNotificationsOpen && !isSearchOpen) {
+    if (
+      !isUserMenuOpen &&
+      !isNotificationsOpen &&
+      !isSearchOpen &&
+      !isMobileSearchOpen
+    ) {
       return;
     }
 
@@ -1049,11 +1084,12 @@ export const Header = memo(function Header({
         setIsNotificationsOpen(false);
       }
       if (
-        isSearchOpen &&
+        (isSearchOpen || isMobileSearchOpen) &&
         searchContainerRef.current &&
         !searchContainerRef.current.contains(target)
       ) {
         setIsSearchActive(false);
+        setIsMobileSearchOpen(false);
       }
     }
 
@@ -1081,6 +1117,12 @@ export const Header = memo(function Header({
         } finally {
           suppressSearchFocusOpenRef.current = false;
         }
+        return;
+      }
+      if (isMobileSearchOpen) {
+        event.preventDefault();
+        setIsMobileSearchOpen(false);
+        mobileSearchTriggerRef.current?.focus();
       }
     }
 
@@ -1090,7 +1132,12 @@ export const Header = memo(function Header({
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isUserMenuOpen, isNotificationsOpen, isSearchOpen]);
+  }, [isUserMenuOpen, isNotificationsOpen, isSearchOpen, isMobileSearchOpen]);
+
+  useEffect(() => {
+    if (!isMobileSearchOpen) return;
+    searchInputRef.current?.focus();
+  }, [isMobileSearchOpen]);
 
   useEffect(() => {
     if (!isUserMenuOpen) return;
@@ -1136,7 +1183,14 @@ export const Header = memo(function Header({
 
   const handleSearchResultClick = useCallback(() => {
     setIsSearchActive(false);
+    setIsMobileSearchOpen(false);
     setSearchQuery('');
+  }, []);
+
+  const handleToggleMobileSearch = useCallback(() => {
+    setIsUserMenuOpen(false);
+    setIsNotificationsOpen(false);
+    setIsMobileSearchOpen((prev) => !prev);
   }, []);
 
   const handleToggleNotifications = useCallback(() => {
@@ -1184,9 +1238,9 @@ export const Header = memo(function Header({
 
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/85 lg:px-8">
-        {/* Left Area: Mobile drawer trigger + Quick Search pill */}
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:flex-initial sm:gap-3">
+      <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-0.5 border-b border-slate-200/80 bg-white/90 px-1 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/85 sm:gap-3 sm:px-4 lg:px-8">
+        {/* Left Area: Mobile drawer trigger + Quick Search */}
+        <div className="flex min-w-0 flex-1 items-center gap-0 sm:gap-3">
           {onOpenMobileMenu && (
             <button
               ref={mobileTriggerRef}
@@ -1195,7 +1249,7 @@ export const Header = memo(function Header({
               aria-expanded={isMobileMenuOpen}
               aria-controls={sidebarId}
               onClick={onOpenMobileMenu}
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 lg:hidden cursor-pointer"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 md:hidden cursor-pointer"
             >
               <MenuIcon className="h-5 w-5" />
             </button>
@@ -1204,11 +1258,14 @@ export const Header = memo(function Header({
           <HeaderQuickSearch
             containerRef={searchContainerRef}
             inputRef={searchInputRef}
+            mobileTriggerRef={mobileSearchTriggerRef}
             searchListboxId={searchListboxId}
             searchQuery={searchQuery}
             isSearchOpen={isSearchOpen}
+            isMobileSearchOpen={isMobileSearchOpen}
             filteredRoutes={filteredRoutes}
             messages={messages}
+            onToggleMobileSearch={handleToggleMobileSearch}
             onFocus={handleSearchFocus}
             onChange={handleSearchChange}
             onResultClick={handleSearchResultClick}
@@ -1216,7 +1273,7 @@ export const Header = memo(function Header({
         </div>
 
         {/* Right Utility & User Profile Area */}
-        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+        <div className="flex shrink-0 items-center gap-0.5 sm:gap-2.5">
           <ThemeToggle />
 
           {!isAdminVariant && (
@@ -1236,7 +1293,7 @@ export const Header = memo(function Header({
 
           <span
             aria-hidden="true"
-            className="h-6 w-px bg-slate-200 dark:bg-slate-800"
+            className="hidden h-6 w-px bg-slate-200 dark:bg-slate-800 sm:block"
           />
 
           {/* User Profile Trigger & Dropdown Menu */}

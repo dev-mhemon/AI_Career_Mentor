@@ -360,7 +360,7 @@ export function AIExplanationCard(props: AIExplanationCardProps) {
           </span>
           <div className="min-w-0">
             <h2
-              className="truncate text-heading-md font-semibold text-slate-900 dark:text-slate-100"
+              className="break-words text-heading-md font-semibold text-slate-900 dark:text-slate-100"
               dir="auto"
             >
               {title}

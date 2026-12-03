@@ -40,7 +40,7 @@ export const ThemeToggle = memo(function ThemeToggle({
       title={label}
       data-testid="theme-toggle"
       className={cn(
-        'inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-slate-200/90 bg-slate-100/90 text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-200/70 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 dark:border-slate-700/80 dark:bg-slate-800/90 dark:text-amber-300 dark:hover:border-slate-600 dark:hover:bg-slate-700/90 dark:hover:text-amber-200',
+        'inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full border border-slate-200/90 bg-slate-100/90 text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-200/70 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 dark:border-slate-700/80 dark:bg-slate-800/90 dark:text-amber-300 dark:hover:border-slate-600 dark:hover:bg-slate-700/90 dark:hover:text-amber-200',
         className,
       )}
     >

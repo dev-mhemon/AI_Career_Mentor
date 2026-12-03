@@ -47,7 +47,7 @@ describe('AppShell, Sidebar, and Header', () => {
     const sidebar = screen.getByRole('complementary', { name: 'Primary sidebar' });
     expect(sidebar.className).toContain('bg-white');
     expect(sidebar.className).toContain('border-r');
-    expect(sidebar.className).toContain('lg:w-64');
+    expect(sidebar.className).toContain('md:w-64');
     expect(sidebar.className).not.toMatch(/(^|\s)bg-slate-900(\s|$)/);
 
     const brandLink = within(sidebar).getByRole('link', {
@@ -187,16 +187,16 @@ describe('AppShell, Sidebar, and Header', () => {
     const toggleBtn = screen.getByRole('button', { name: 'Toggle sidebar' });
 
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
-    expect(sidebar.className).toContain('lg:w-64');
+    expect(sidebar.className).toContain('md:w-64');
 
     fireEvent.click(toggleBtn);
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
-    expect(sidebar.className).toContain('lg:w-[72px]');
+    expect(sidebar.className).toContain('md:w-[72px]');
     expect(within(sidebar).getByText('© 26')).toBeInTheDocument();
 
     fireEvent.click(toggleBtn);
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
-    expect(sidebar.className).toContain('lg:w-64');
+    expect(sidebar.className).toContain('md:w-64');
     expect(
       within(sidebar).getByText('© 2026 AI Career Mentor'),
     ).toBeInTheDocument();
@@ -702,7 +702,7 @@ describe('AppShell, Sidebar, and Header', () => {
     const headerEl = screen.getByRole('banner');
 
     fireEvent.click(within(sidebarEl).getByRole('button', { name: 'Toggle sidebar' }));
-    expect(sidebarEl.className).toContain('lg:w-[72px]');
+    expect(sidebarEl.className).toContain('md:w-[72px]');
 
     mockPathname = '/profile';
     rerender(
@@ -728,7 +728,7 @@ describe('AppShell, Sidebar, and Header', () => {
       screen.getByRole('complementary', { name: 'Primary sidebar' }),
     ).toBe(sidebarEl);
     expect(screen.getByRole('banner')).toBe(headerEl);
-    expect(sidebarEl.className).toContain('lg:w-[72px]');
+    expect(sidebarEl.className).toContain('md:w-[72px]');
     expect(
       within(sidebarEl).getByRole('link', { name: 'Profile' }),
     ).toHaveAttribute('aria-current', 'page');
@@ -856,5 +856,62 @@ describe('AppShell, Sidebar, and Header', () => {
       screen.queryByRole('navigation', { name: 'Primary Mobile Navigation' }),
     ).not.toBeInTheDocument();
     expect(screen.queryByText('BN / EN')).not.toBeInTheDocument();
+  });
+
+  it('collapses Quick Search behind a mobile trigger that restores focus on Escape and gives mobile drawer triggers 44px targets (R32-UX-01, R32-UX-08)', () => {
+    render(
+      <AppShell user={{ fullName: 'Mehedi Hasan' }}>
+        <div>Workspace body</div>
+      </AppShell>,
+    );
+
+    const openSidebarBtn = screen.getByRole('button', { name: 'Open sidebar' });
+    const sidebar = screen.getByRole('complementary', { name: 'Primary sidebar' });
+    const closeSidebarBtn = within(sidebar).getByRole('button', {
+      name: 'Close sidebar',
+    });
+
+    expect(openSidebarBtn.className).toContain('h-11');
+    expect(openSidebarBtn.className).toContain('w-11');
+    expect(openSidebarBtn.className).toContain('md:hidden');
+    expect(closeSidebarBtn.className).toContain('h-11');
+    expect(closeSidebarBtn.className).toContain('w-11');
+    expect(sidebar.className).toContain('md:translate-x-0');
+    expect(sidebar.className).toContain('md:visible');
+
+    const themeBtn = screen.getByTestId('theme-toggle');
+    expect(themeBtn.className).toContain('h-11');
+    expect(themeBtn.className).toContain('w-11');
+
+    const notificationsBtn = screen.getByRole('button', { name: 'Notifications' });
+    expect(notificationsBtn.className).toContain('h-11');
+    expect(notificationsBtn.className).toContain('w-11');
+
+    const mobileSearchTrigger = screen.getByRole('button', {
+      name: 'Quick Search',
+    });
+    expect(mobileSearchTrigger.className).toContain('h-11');
+    expect(mobileSearchTrigger.className).toContain('w-11');
+    expect(mobileSearchTrigger).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(mobileSearchTrigger);
+    expect(mobileSearchTrigger).toHaveAttribute('aria-expanded', 'true');
+
+    const searchInput = screen.getByRole('searchbox', { name: 'Quick Search' });
+    expect(searchInput.className).toContain('min-w-0');
+    fireEvent.change(searchInput, { target: { value: 'plan' } });
+    expect(
+      screen.getByRole('region', { name: 'Quick search results' }),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(
+      screen.queryByRole('region', { name: 'Quick search results' }),
+    ).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(searchInput);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(mobileSearchTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(document.activeElement).toBe(mobileSearchTrigger);
   });
 });

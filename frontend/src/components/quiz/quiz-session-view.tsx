@@ -895,8 +895,8 @@ export function QuizSessionView({
 
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-      {/* Sticky Header & Breadcrumb (pinned cleanly below the h-16 AppShell top header) */}
-      <header className="sticky top-16 z-20 -mx-4 flex flex-col gap-3 border-b border-slate-200/80 bg-surface-canvas/95 px-4 py-3.5 backdrop-blur-xs sm:-mx-6 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:-mx-8 lg:px-8 dark:border-slate-800">
+      {/* Sticky Header & Breadcrumb (non-sticky on narrow mobile so scrolling isn't squeezed; pinned below h-16 header on sm+) */}
+      <header className="-mx-4 flex flex-col gap-3 border-b border-slate-200/80 bg-surface-canvas/95 px-4 py-3.5 backdrop-blur-xs sm:sticky sm:top-16 sm:z-20 sm:-mx-6 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:-mx-8 lg:px-8 dark:border-slate-800">
         <div className="min-w-0">
           <nav
             aria-label={t('quiz.session.breadcrumbAria')}
@@ -1107,7 +1107,7 @@ export function QuizSessionView({
                 - Desktop (lg+): order-2 lg:col-span-4 lg:sticky lg:top-40 right navigator panel */}
             <aside
               aria-label={t('quiz.session.navigatorAsideAria')}
-              className="order-1 sticky top-36 z-20 flex flex-col gap-4 rounded-2xl border border-slate-200/90 bg-white/95 p-4 shadow-xs backdrop-blur-xs sm:p-5 lg:order-2 lg:top-40 lg:col-span-4 dark:border-slate-800 dark:bg-slate-900/95"
+              className="order-1 sticky top-16 z-20 flex flex-col gap-4 rounded-2xl border border-slate-200/90 bg-white/95 p-4 shadow-xs backdrop-blur-xs sm:top-36 sm:p-5 lg:order-2 lg:top-40 lg:col-span-4 dark:border-slate-800 dark:bg-slate-900/95"
             >
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">

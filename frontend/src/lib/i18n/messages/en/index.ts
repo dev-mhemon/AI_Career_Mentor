@@ -13,6 +13,7 @@ import { enAdmin } from './phase4-admin';
 export const en = {
   common: {
     brandName: 'AI Career Mentor',
+    skipToMainContent: 'Skip to main content',
     languageSwitcher: {
       groupLabel: 'Language selection',
       bnLabel: 'বাংলা',

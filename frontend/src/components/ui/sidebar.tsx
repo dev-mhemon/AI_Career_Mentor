@@ -255,7 +255,7 @@ export function Sidebar({
           aria-hidden="true"
           data-testid="sidebar-backdrop"
           onClick={onCloseMobile}
-          className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px] transition-opacity lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px] transition-opacity md:hidden"
         />
       )}
 
@@ -265,17 +265,17 @@ export function Sidebar({
         aria-label={messages.nav.sidebar.primarySidebarAria}
         className={cn(
           'fixed inset-y-0 left-0 z-50 flex h-dvh flex-col border-r border-slate-200/80 bg-white text-slate-700 transition-[width,transform] duration-200 ease-standard dark:border-slate-800/90 dark:bg-slate-950/95 dark:text-slate-300',
-          'w-64 lg:z-30 lg:translate-x-0',
-          isCollapsed ? 'lg:w-[72px]' : 'lg:w-64',
+          'w-64 md:z-30 md:translate-x-0',
+          isCollapsed ? 'md:w-[72px]' : 'md:w-64',
           isMobileOpen
             ? 'visible translate-x-0 shadow-xl'
-            : 'invisible -translate-x-full lg:visible lg:shadow-none',
+            : 'invisible -translate-x-full md:visible md:shadow-none',
         )}
       >
         <div
           className={cn(
-            'flex h-16 shrink-0 items-center justify-between border-b border-slate-200/80 px-5 dark:border-slate-800',
-            isCollapsed && 'lg:justify-center lg:gap-1 lg:px-1.5',
+            'flex h-16 shrink-0 items-center justify-between border-b border-slate-200/80 px-4 dark:border-slate-800',
+            isCollapsed && 'md:h-auto md:flex-col md:justify-center md:gap-1.5 md:px-2 md:py-2.5',
           )}
         >
           <Link
@@ -284,18 +284,13 @@ export function Sidebar({
             title={isCollapsed ? messages.common.brandName : undefined}
             className="flex min-w-0 items-center gap-2.5 rounded-lg py-1 cursor-pointer"
           >
-            <span
-              className={cn(
-                'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-teal-600 to-teal-500 text-white shadow-xs',
-                isCollapsed && 'lg:h-7 lg:w-7',
-              )}
-            >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-teal-600 to-teal-500 text-white shadow-xs">
               <BrandBadgeIcon />
             </span>
             <span
               className={cn(
                 'truncate text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100',
-                isCollapsed && 'lg:hidden',
+                isCollapsed && 'md:hidden',
               )}
             >
               {messages.common.brandName}
@@ -313,10 +308,7 @@ export function Sidebar({
                 ? messages.nav.sidebar.expandSidebar
                 : messages.nav.sidebar.collapseSidebar
             }
-            className={cn(
-              'hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 lg:inline-flex cursor-pointer',
-              isCollapsed && 'lg:h-7 lg:w-7',
-            )}
+            className="hidden h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 md:inline-flex cursor-pointer"
           >
             <SidebarToggleIcon className="h-4 w-4" />
           </button>
@@ -325,7 +317,7 @@ export function Sidebar({
             type="button"
             aria-label={messages.nav.sidebar.closeSidebar}
             onClick={onCloseMobile}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 lg:hidden cursor-pointer"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 md:hidden cursor-pointer"
           >
             <CloseIcon className="h-4 w-4" />
           </button>
@@ -345,7 +337,7 @@ export function Sidebar({
                 <p
                   className={cn(
                     'mb-2 px-5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500',
-                    isCollapsed && 'lg:sr-only',
+                    isCollapsed && 'md:sr-only',
                   )}
                 >
                   {sectionTitle}
@@ -381,14 +373,14 @@ export function Sidebar({
                             }
                             className={cn(
                               'mx-2 flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-400 opacity-75 cursor-not-allowed dark:text-slate-600',
-                              isCollapsed && 'lg:mx-0 lg:justify-center lg:px-2',
+                              isCollapsed && 'md:mx-0 md:justify-center md:px-2',
                             )}
                           >
                             <Icon className="block h-4 w-4 shrink-0" />
                             <span
                               className={cn(
                                 'truncate',
-                                isCollapsed && 'lg:sr-only',
+                                isCollapsed && 'md:sr-only',
                               )}
                             >
                               {itemLabel}
@@ -396,7 +388,7 @@ export function Sidebar({
                             <LockIcon
                               className={cn(
                                 'ml-auto block h-3.5 w-3.5 shrink-0',
-                                isCollapsed && 'lg:hidden',
+                                isCollapsed && 'md:hidden',
                               )}
                             />
                           </span>
@@ -416,14 +408,14 @@ export function Sidebar({
                             active
                               ? 'border-r-2 border-teal-600 bg-teal-50 px-5 font-semibold text-teal-700 dark:bg-teal-500/10 dark:text-teal-300'
                               : 'mx-2 rounded-lg px-3 text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-slate-100',
-                            isCollapsed && 'lg:mx-0 lg:justify-center lg:px-2',
+                            isCollapsed && 'md:mx-0 md:justify-center md:px-2',
                           )}
                         >
                           <Icon className="block h-4 w-4 shrink-0" />
                           <span
                             className={cn(
                               'truncate',
-                              isCollapsed && 'lg:sr-only',
+                              isCollapsed && 'md:sr-only',
                             )}
                           >
                             {itemLabel}
@@ -441,13 +433,13 @@ export function Sidebar({
         <div
           className={cn(
             'mt-auto shrink-0 border-t border-slate-200/80 px-4 py-3.5 dark:border-slate-800',
-            isCollapsed && 'lg:px-2',
+            isCollapsed && 'md:px-2',
           )}
         >
           <p
             className={cn(
               'truncate text-xs text-slate-400 dark:text-slate-500',
-              isCollapsed && 'lg:hidden',
+              isCollapsed && 'md:hidden',
             )}
           >
             {messages.footer.copyright}
@@ -455,7 +447,7 @@ export function Sidebar({
           {isCollapsed && (
             <p
               aria-hidden="true"
-              className="hidden text-center text-[11px] text-slate-400 dark:text-slate-500 lg:block"
+              className="hidden text-center text-[11px] text-slate-400 dark:text-slate-500 md:block"
             >
               {messages.footer.copyrightShort}
             </p>

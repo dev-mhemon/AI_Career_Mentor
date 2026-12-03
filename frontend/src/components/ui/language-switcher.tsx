@@ -29,7 +29,7 @@ export const LanguageSwitcher = memo(function LanguageSwitcher({
       aria-label={labels.groupLabel}
       data-testid="language-switcher"
       className={cn(
-        'inline-flex h-9 shrink-0 items-center gap-0.5 rounded-full border border-slate-200/90 bg-slate-100/90 p-0.5 text-xs font-medium text-slate-600 dark:border-slate-700/80 dark:bg-slate-800/90 dark:text-slate-300',
+        'inline-flex shrink-0 items-center rounded-full border border-slate-200/90 bg-slate-100/90 text-xs font-medium text-slate-600 dark:border-slate-700/80 dark:bg-slate-800/90 dark:text-slate-300',
         className,
       )}
     >
@@ -42,7 +42,7 @@ export const LanguageSwitcher = memo(function LanguageSwitcher({
           if (!isBn) setLocale('bn');
         }}
         className={cn(
-          'inline-flex h-full cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-2.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500',
+          'inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 sm:px-2.5',
           isBn
             ? 'bg-teal-600 text-white shadow-2xs dark:bg-teal-500 dark:text-slate-950'
             : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white',
@@ -58,7 +58,7 @@ export const LanguageSwitcher = memo(function LanguageSwitcher({
           if (!isEn) setLocale('en');
         }}
         className={cn(
-          'inline-flex h-full cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-2.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500',
+          'inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 sm:px-2.5',
           isEn
             ? 'bg-teal-600 text-white shadow-2xs dark:bg-teal-500 dark:text-slate-950'
             : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white',
