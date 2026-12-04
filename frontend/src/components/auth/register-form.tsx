@@ -203,6 +203,54 @@ export function RegisterForm() {
     confirmRef.current = confirm;
   }, [confirm]);
 
+  // Preserve values typed or autofilled into SSR inputs before React hydration completes
+  // (e.g. WebKit / slow networks, matching LoginForm pre-hydration sync).
+  useEffect(() => {
+    const form = formRef.current;
+    if (!form) return;
+    const idEl = form.elements.namedItem(
+      "identifier",
+    ) as HTMLInputElement | null;
+    const pwEl = form.elements.namedItem(
+      "password",
+    ) as HTMLInputElement | null;
+    const confirmEl = form.elements.namedItem(
+      "confirmPassword",
+    ) as HTMLInputElement | null;
+    const consentEl = form.elements.namedItem(
+      "privacy_consent",
+    ) as HTMLInputElement | null;
+
+    const initialEmail = idEl?.value ?? "";
+    const initialPw = pwEl?.value ?? "";
+    const initialConfirm = confirmEl?.value ?? "";
+    const initialConsent = Boolean(consentEl?.checked);
+
+    if (!initialEmail && !initialPw && !initialConfirm && !initialConsent) {
+      return;
+    }
+
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (initialEmail) {
+        setEmailValue((prev) => prev || initialEmail);
+      }
+      if (initialPw) {
+        setPassword((prev) => prev || initialPw);
+      }
+      if (initialConfirm) {
+        setConfirm((prev) => prev || initialConfirm);
+      }
+      if (initialConsent) {
+        setAcceptedPrivacyPolicy((prev) => prev || true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const setFieldError = useCallback(
     (field: string, error?: LocalizedFieldError) =>
       setClientErrors((prev) => {

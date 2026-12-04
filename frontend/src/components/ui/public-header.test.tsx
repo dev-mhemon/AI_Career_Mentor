@@ -299,4 +299,40 @@ describe('PublicHeader', () => {
     fireEvent.keyDown(outsideButton, { key: 'Escape' });
     expect(document.activeElement).toBe(outsideButton);
   });
+
+  it('closes responsive mobile menu on Escape when focus stays on document.body after button click (WebKit/Safari R32-WK-01)', () => {
+    render(
+      <ThemeProvider initialTheme="light">
+        <PublicHeader
+          nav={sectionLinks}
+          signInHref="/login"
+          signInLabel="Sign In"
+          primaryCtaHref="/register"
+          primaryCtaLabel="Get Started Free"
+        />
+      </ThemeProvider>,
+    );
+
+    const menuTrigger = screen.getByRole('button', {
+      name: en.header.publicMenu.openMenu,
+    });
+
+    // Simulate WebKit/Safari click on <button> where document.activeElement remains document.body
+    fireEvent.click(menuTrigger);
+    expect(menuTrigger).toHaveAttribute('aria-expanded', 'true');
+    expect(document.activeElement).toBe(document.body);
+    expect(
+      screen.getByRole('navigation', {
+        name: en.header.publicMenu.mobileNavAria,
+      }),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(menuTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.queryByRole('navigation', {
+        name: en.header.publicMenu.mobileNavAria,
+      }),
+    ).not.toBeInTheDocument();
+  });
 });
