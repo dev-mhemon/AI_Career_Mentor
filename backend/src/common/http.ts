@@ -15,6 +15,7 @@ import type { Request, Response } from 'express';
 import type { ValidationError } from 'class-validator';
 import { randomUUID } from 'node:crypto';
 import { map } from 'rxjs/operators';
+import { resolveCorsAllowedOrigins } from '../config.js';
 export interface FieldError {
   field: string;
   code: string;
@@ -184,73 +185,61 @@ export const CORS_EXPOSED_HEADERS = [
   'Date',
 ] as const;
 
+export const BACKEND_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'Content-Security-Policy':
+    "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy':
+    'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+};
+
 /**
- * Resolves the CORS `origin` option from an optional comma-separated allowlist
- * (defaulting to `process.env.CORS_ALLOWED_ORIGINS`). Falls back to `true` when
- * unset or blank so local and staging environments continue working safely.
+ * Resolves the CORS `origin` option from a comma-separated allowlist
+ * (defaulting to `process.env.CORS_ALLOWED_ORIGINS`).
+ *
+ * - In production, fails closed unless at least one valid `https:` origin is configured.
+ * - In non-production (`development`, `test`, `staging`), falls back to `true` when unset or blank.
  */
 export function resolveCorsOrigin(
   rawOrigins: string | readonly string[] | undefined = process.env
     .CORS_ALLOWED_ORIGINS,
+  envSource:
+    | Record<string, unknown>
+    | { get<T = unknown>(propertyPath: string): T | undefined } = process.env,
 ): string[] | true {
-  const entries = Array.isArray(rawOrigins)
-    ? rawOrigins
-    : typeof rawOrigins === 'string'
-      ? rawOrigins.split(',')
-      : [];
-
-  const normalized: string[] = [];
-  const seen = new Set<string>();
-  for (const entry of entries) {
-    if (typeof entry !== 'string') {
-      continue;
-    }
-    const trimmed = entry.trim();
-    if (!trimmed) {
-      continue;
-    }
-    let parsed: URL;
-    try {
-      parsed = new URL(trimmed);
-    } catch {
-      throw new Error(
-        `Invalid CORS_ALLOWED_ORIGINS entry: "${trimmed}" must be a valid http(s) origin`,
-      );
-    }
-    if (
-      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-      parsed.origin === 'null' ||
-      (parsed.pathname !== '/' && parsed.pathname !== '') ||
-      parsed.search ||
-      parsed.hash
-    ) {
-      throw new Error(
-        `Invalid CORS_ALLOWED_ORIGINS entry: "${trimmed}" must be a valid http(s) origin`,
-      );
-    }
-    if (!seen.has(parsed.origin)) {
-      seen.add(parsed.origin);
-      normalized.push(parsed.origin);
-    }
-  }
-
-  return normalized.length > 0 ? normalized : true;
+  return resolveCorsAllowedOrigins(rawOrigins, envSource);
 }
 
 export function configureHttp(
   app: INestApplication,
   trustedProxies: string[] = [],
   corsAllowedOrigins?: string | readonly string[],
+  envSource:
+    | Record<string, unknown>
+    | { get<T = unknown>(propertyPath: string): T | undefined } = process.env,
 ) {
-  app.getHttpAdapter().getInstance().set('trust proxy', trustedProxies);
+  const httpServer = app.getHttpAdapter().getInstance() as {
+    set?: (setting: string, val: unknown) => void;
+    disable?: (setting: string) => void;
+  };
+  httpServer.set?.('trust proxy', trustedProxies);
+  httpServer.disable?.('x-powered-by');
   app.setGlobalPrefix('api/v1', { exclude: ['health'] });
   app.enableCors({
-    origin: resolveCorsOrigin(corsAllowedOrigins),
+    origin: resolveCorsOrigin(corsAllowedOrigins, envSource),
     allowedHeaders: [...CORS_ALLOWED_HEADERS],
     exposedHeaders: [...CORS_EXPOSED_HEADERS],
   });
   app.use((_req: Request, res: Response, next: () => void) => {
     res.setHeader('X-Request-Id', randomUUID());
+    for (const [headerName, headerValue] of Object.entries(
+      BACKEND_SECURITY_HEADERS,
+    )) {
+      res.setHeader(headerName, headerValue);
+    }
     next();
   });
   app.useGlobalFilters(new ApiExceptionFilter());

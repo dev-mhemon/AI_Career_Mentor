@@ -826,6 +826,8 @@ describe('Public runtime key boundary', () => {
       validateConfiguration({
         ...base,
         NODE_ENV: 'production',
+        SUPABASE_URL: 'https://project.supabase.co',
+        CORS_ALLOWED_ORIGINS: 'https://app.example.com',
         DB_PORT: '6543',
         TECH_UPDATE_SCHEDULER_ENABLED: 'true',
         AI_EXECUTION_MODE: 'real_user',

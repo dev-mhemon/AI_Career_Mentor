@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { readAbuseConfiguration } from './auth/abuse-control/config.js';
 import { trustedProxyCidrs } from './auth/client-ip.js';
 
@@ -406,6 +407,385 @@ export function readJobWorkerConfiguration(
   };
 }
 
+export type DatabaseSslOption =
+  | false
+  | {
+      rejectUnauthorized: boolean;
+      ca?: string;
+    };
+
+export interface DatabaseRuntimeConfiguration {
+  ssl: DatabaseSslOption;
+  poolMax: number;
+  idleTimeoutMillis: number;
+  connectionTimeoutMillis: number;
+  statementTimeoutMs: number;
+}
+
+export interface MaintenanceSchedulerConfiguration {
+  enabled: boolean;
+  retentionPurgeIntervalMs: number;
+  providerCleanupIntervalMs: number;
+  retentionBatchSize: number;
+  providerCleanupBatchSize: number;
+}
+
+export interface TypeOrmPostgresRuntimeOptions {
+  type: 'postgres';
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  database: string;
+  ssl: DatabaseSslOption;
+  entities: [];
+  migrations: [];
+  migrationsRun: false;
+  synchronize: false;
+  extra: {
+    max: number;
+    idleTimeoutMillis: number;
+    connectionTimeoutMillis: number;
+    statement_timeout: number;
+  };
+}
+
+/**
+ * Returns `true` when any recognized deployment environment variable (`NODE_ENV`, `APP_ENV`,
+ * `VERCEL_ENV`, `DEPLOY_ENV`, `ENVIRONMENT`) declares a production alias (`prod`, `production`, `live`).
+ */
+export function isProductionEnvironment(source: ConfigLookup): boolean {
+  for (const key of PRODUCTION_ENV_KEYS) {
+    const raw = getConfigValue(source, key);
+    if (
+      typeof raw === 'string' &&
+      PRODUCTION_ENV_ALIAS_PATTERN.test(raw.trim())
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validatePemCertificate(pem: string, keyName: string): string {
+  const normalized = pem.replace(/\\n/g, '\n').trim();
+  if (
+    !normalized.includes('-----BEGIN CERTIFICATE-----') ||
+    !normalized.includes('-----END CERTIFICATE-----')
+  ) {
+    throw new Error(`Invalid ${keyName}: must contain a valid PEM certificate`);
+  }
+  return normalized;
+}
+
+/**
+ * Reads and validates PostgreSQL TLS, CA verification, connection pool bounds, and
+ * connection/statement timeout settings (`R34`).
+ *
+ * - Enforces SSL/TLS with `rejectUnauthorized: true` in production and by default for
+ *   non-loopback database hosts.
+ * - Rejects `DB_SSL=false`/`disable` and `DB_SSL_REJECT_UNAUTHORIZED=false` in production.
+ * - Preserves loopback (`127.0.0.1`, `localhost`, `::1`) non-TLS development/test defaults.
+ */
+export function readDatabaseRuntimeConfiguration(
+  source: ConfigLookup,
+): DatabaseRuntimeConfiguration {
+  const isProd = isProductionEnvironment(source);
+  const dbHost = getConfigValue(source, 'DB_HOST');
+  const isLoopback = isLoopbackHostname(dbHost);
+
+  const rawSsl = getConfigValue(source, 'DB_SSL');
+  let sslEnabled: boolean;
+  if (rawSsl === undefined || rawSsl === null) {
+    sslEnabled = isProd || !isLoopback;
+  } else if (typeof rawSsl === 'boolean') {
+    sslEnabled = rawSsl;
+  } else if (typeof rawSsl === 'string') {
+    const normalized = rawSsl.trim().toLowerCase();
+    if (normalized === '') {
+      sslEnabled = isProd || !isLoopback;
+    } else if (
+      normalized === 'true' ||
+      normalized === 'require' ||
+      normalized === 'verify-full' ||
+      normalized === 'verify-ca'
+    ) {
+      sslEnabled = true;
+    } else if (normalized === 'false' || normalized === 'disable') {
+      sslEnabled = false;
+    } else {
+      throw new Error('Invalid DB_SSL');
+    }
+  } else {
+    throw new Error('Invalid DB_SSL');
+  }
+
+  if (isProd && !sslEnabled) {
+    throw new Error('DB_SSL cannot be disabled in production');
+  }
+
+  const rejectUnauthorized =
+    readOptionalBooleanFlag(
+      getConfigValue(source, 'DB_SSL_REJECT_UNAUTHORIZED'),
+      'DB_SSL_REJECT_UNAUTHORIZED',
+    ) ?? true;
+  if (isProd && !rejectUnauthorized) {
+    throw new Error(
+      'DB_SSL_REJECT_UNAUTHORIZED=false is forbidden in production',
+    );
+  }
+
+  const rawCa = getConfigValue(source, 'DB_SSL_CA');
+  const rawCaPath = getConfigValue(source, 'DB_SSL_CA_PATH');
+  if (rawCa !== undefined && rawCa !== null && typeof rawCa !== 'string') {
+    throw new Error('Invalid DB_SSL_CA: must contain a valid PEM certificate');
+  }
+  if (
+    rawCaPath !== undefined &&
+    rawCaPath !== null &&
+    typeof rawCaPath !== 'string'
+  ) {
+    throw new Error(
+      'Invalid DB_SSL_CA_PATH: unable to read CA certificate file',
+    );
+  }
+  const inlineCa = typeof rawCa === 'string' ? rawCa.trim() : '';
+  const caPath = typeof rawCaPath === 'string' ? rawCaPath.trim() : '';
+  if (inlineCa && caPath) {
+    throw new Error('Specify either DB_SSL_CA or DB_SSL_CA_PATH, not both');
+  }
+
+  let ca: string | undefined;
+  if (inlineCa) {
+    ca = validatePemCertificate(inlineCa, 'DB_SSL_CA');
+  } else if (caPath) {
+    let fileContent: string;
+    try {
+      fileContent = readFileSync(caPath, 'utf8');
+    } catch {
+      throw new Error(
+        'Invalid DB_SSL_CA_PATH: unable to read CA certificate file',
+      );
+    }
+    ca = validatePemCertificate(fileContent, 'DB_SSL_CA_PATH');
+  }
+
+  const poolMax = readBoundedPositiveInteger(
+    getConfigValue(source, 'DB_POOL_MAX'),
+    'DB_POOL_MAX',
+    15,
+    1,
+    100,
+  );
+  const idleTimeoutMillis = readBoundedPositiveInteger(
+    getConfigValue(source, 'DB_POOL_IDLE_TIMEOUT_MS'),
+    'DB_POOL_IDLE_TIMEOUT_MS',
+    30_000,
+    1_000,
+    300_000,
+  );
+  const connectionTimeoutMillis = readBoundedPositiveInteger(
+    getConfigValue(source, 'DB_CONNECTION_TIMEOUT_MS'),
+    'DB_CONNECTION_TIMEOUT_MS',
+    5_000,
+    1_000,
+    60_000,
+  );
+  const statementTimeoutMs = readBoundedPositiveInteger(
+    getConfigValue(source, 'DB_STATEMENT_TIMEOUT_MS'),
+    'DB_STATEMENT_TIMEOUT_MS',
+    15_000,
+    1_000,
+    120_000,
+  );
+
+  const ssl: DatabaseSslOption = sslEnabled
+    ? {
+        rejectUnauthorized,
+        ...(ca ? { ca } : {}),
+      }
+    : false;
+
+  return {
+    ssl,
+    poolMax,
+    idleTimeoutMillis,
+    connectionTimeoutMillis,
+    statementTimeoutMs,
+  };
+}
+
+/**
+ * Builds the hardened TypeORM PostgreSQL runtime options (`synchronize: false`,
+ * `migrationsRun: false`, production TLS, bounded pool, and timeouts).
+ */
+export function buildTypeOrmPostgresOptions(
+  source: ConfigLookup,
+): TypeOrmPostgresRuntimeOptions {
+  const host = String(getConfigValue(source, 'DB_HOST') ?? '').trim();
+  const port = Number(getConfigValue(source, 'DB_PORT'));
+  const username = String(getConfigValue(source, 'DB_USER') ?? '');
+  const password = String(getConfigValue(source, 'DB_PASSWORD') ?? '');
+  const database = String(getConfigValue(source, 'DB_NAME') ?? '');
+  if (!host || !username || !password || !database) {
+    throw new Error('Missing required database connection configuration');
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Invalid DB_PORT');
+  }
+  const dbRuntime = readDatabaseRuntimeConfiguration(source);
+  return {
+    type: 'postgres',
+    host,
+    port,
+    username,
+    password,
+    database,
+    ssl: dbRuntime.ssl,
+    entities: [],
+    migrations: [],
+    migrationsRun: false,
+    synchronize: false,
+    extra: {
+      max: dbRuntime.poolMax,
+      idleTimeoutMillis: dbRuntime.idleTimeoutMillis,
+      connectionTimeoutMillis: dbRuntime.connectionTimeoutMillis,
+      statement_timeout: dbRuntime.statementTimeoutMs,
+    },
+  };
+}
+
+/**
+ * Reads and validates automated maintenance scheduler configuration (`R08`, `R09`, `R35`, `R34`).
+ *
+ * - Defaults to `true` in production and fails closed if explicitly disabled (`false`).
+ * - Defaults to `false` in non-production (`development`, `test`, `staging`) so local/test runs
+ *   never execute destructive retention purges or provider cleanup operations automatically.
+ */
+export function readMaintenanceSchedulerConfiguration(
+  source: ConfigLookup,
+): MaintenanceSchedulerConfiguration {
+  const isProd = isProductionEnvironment(source);
+  const explicitEnabled = readOptionalBooleanFlag(
+    getConfigValue(source, 'MAINTENANCE_SCHEDULER_ENABLED'),
+    'MAINTENANCE_SCHEDULER_ENABLED',
+  );
+  if (isProd && explicitEnabled === false) {
+    throw new Error(
+      'MAINTENANCE_SCHEDULER_ENABLED cannot be disabled in production',
+    );
+  }
+  const enabled = explicitEnabled ?? isProd;
+  const retentionPurgeIntervalMs = readBoundedPositiveInteger(
+    getConfigValue(source, 'RETENTION_PURGE_INTERVAL_MS'),
+    'RETENTION_PURGE_INTERVAL_MS',
+    21_600_000,
+    60_000,
+    86_400_000,
+  );
+  const providerCleanupIntervalMs = readBoundedPositiveInteger(
+    getConfigValue(source, 'PROVIDER_CLEANUP_INTERVAL_MS'),
+    'PROVIDER_CLEANUP_INTERVAL_MS',
+    300_000,
+    30_000,
+    3_600_000,
+  );
+  const retentionBatchSize = readBoundedPositiveInteger(
+    getConfigValue(source, 'MAINTENANCE_RETENTION_BATCH_SIZE'),
+    'MAINTENANCE_RETENTION_BATCH_SIZE',
+    500,
+    1,
+    1_000,
+  );
+  const providerCleanupBatchSize = readBoundedPositiveInteger(
+    getConfigValue(source, 'MAINTENANCE_PROVIDER_CLEANUP_BATCH_SIZE'),
+    'MAINTENANCE_PROVIDER_CLEANUP_BATCH_SIZE',
+    25,
+    1,
+    100,
+  );
+
+  return {
+    enabled,
+    retentionPurgeIntervalMs,
+    providerCleanupIntervalMs,
+    retentionBatchSize,
+    providerCleanupBatchSize,
+  };
+}
+
+/**
+ * Resolves and validates the CORS `origin` allowlist (`R34`).
+ *
+ * - In production, fails closed unless `CORS_ALLOWED_ORIGINS` specifies at least one valid `https:`
+ *   origin (never falls back to reflecting arbitrary origins via `origin: true`).
+ * - In non-production (`development`, `test`, `staging`), falls back to `true` when unset or blank.
+ */
+export function resolveCorsAllowedOrigins(
+  rawOrigins: string | readonly string[] | undefined = process.env
+    .CORS_ALLOWED_ORIGINS,
+  envSource: ConfigLookup = process.env,
+): string[] | true {
+  const entries = Array.isArray(rawOrigins)
+    ? rawOrigins
+    : typeof rawOrigins === 'string'
+      ? rawOrigins.split(',')
+      : [];
+
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (typeof entry !== 'string') {
+      continue;
+    }
+    const trimmed = entry.trim();
+    if (!trimmed) {
+      continue;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error(
+        `Invalid CORS_ALLOWED_ORIGINS entry: "${trimmed}" must be a valid http(s) origin`,
+      );
+    }
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.origin === 'null' ||
+      (parsed.pathname !== '/' && parsed.pathname !== '') ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      throw new Error(
+        `Invalid CORS_ALLOWED_ORIGINS entry: "${trimmed}" must be a valid http(s) origin`,
+      );
+    }
+    if (!seen.has(parsed.origin)) {
+      seen.add(parsed.origin);
+      normalized.push(parsed.origin);
+    }
+  }
+
+  const isProd = isProductionEnvironment(envSource);
+  if (isProd) {
+    if (normalized.length === 0) {
+      throw new Error(
+        'CORS_ALLOWED_ORIGINS must be explicitly configured in production',
+      );
+    }
+    for (const origin of normalized) {
+      if (!origin.startsWith('https://')) {
+        throw new Error(
+          `Invalid CORS_ALLOWED_ORIGINS entry: "${origin}" requires https: protocol in production`,
+        );
+      }
+    }
+  }
+
+  return normalized.length > 0 ? normalized : true;
+}
+
 /**
  * Fail-closed environment guard for `AI_EXECUTION_MODE=synthetic_live` (`SEC-01`).
  *
@@ -417,16 +797,10 @@ export function readJobWorkerConfiguration(
 export function assertNonProductionEnvironmentForSyntheticLive(
   source: ConfigLookup,
 ): void {
-  for (const key of PRODUCTION_ENV_KEYS) {
-    const raw = getConfigValue(source, key);
-    if (
-      typeof raw === 'string' &&
-      PRODUCTION_ENV_ALIAS_PATTERN.test(raw.trim())
-    ) {
-      throw new Error(
-        'AI_EXECUTION_MODE=synthetic_live is forbidden in production',
-      );
-    }
+  if (isProductionEnvironment(source)) {
+    throw new Error(
+      'AI_EXECUTION_MODE=synthetic_live is forbidden in production',
+    );
   }
   const rawNodeEnv = getConfigValue(source, 'NODE_ENV');
   const normalizedNodeEnv =
@@ -947,6 +1321,35 @@ export function validateConfiguration(raw: Record<string, unknown>) {
       'TECH_UPDATE_DIRECT_DATABASE_URL (or DATABASE_DIRECT_URL) is required when TECH_UPDATE_SCHEDULER_ENABLED=true in pooled or production environments (R25)',
     );
   }
+  const isProd = isProductionEnvironment(raw);
+  if (isProd) {
+    if (url.protocol !== 'https:') {
+      throw new Error(
+        'Invalid SUPABASE_URL: production requires https: protocol',
+      );
+    }
+    if (raw.SUPABASE_JWKS_URL) {
+      const jwksUrl = new URL(String(raw.SUPABASE_JWKS_URL));
+      if (jwksUrl.protocol !== 'https:') {
+        throw new Error(
+          'Invalid SUPABASE_JWKS_URL: production requires https: protocol',
+        );
+      }
+    }
+    if (
+      raw.MAILPIT_URL !== undefined &&
+      raw.MAILPIT_URL !== null &&
+      String(raw.MAILPIT_URL).trim() !== ''
+    ) {
+      throw new Error('MAILPIT_URL is forbidden in production');
+    }
+  }
+  resolveCorsAllowedOrigins(
+    raw.CORS_ALLOWED_ORIGINS as string | readonly string[] | undefined,
+    raw,
+  );
+  readDatabaseRuntimeConfiguration(raw);
+  readMaintenanceSchedulerConfiguration(raw);
   trustedProxyCidrs(raw.AUTH_TRUSTED_PROXY_CIDRS);
   return raw;
 }

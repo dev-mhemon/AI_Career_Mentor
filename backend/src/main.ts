@@ -9,6 +9,7 @@ configureHttp(
   app,
   trustedProxyCidrs(configService.get<string>('AUTH_TRUSTED_PROXY_CIDRS')),
   configService.get<string>('CORS_ALLOWED_ORIGINS'),
+  configService,
 );
 app.enableShutdownHooks();
 await app.listen(process.env.PORT ?? 3200);
