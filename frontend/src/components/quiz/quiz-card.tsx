@@ -345,7 +345,7 @@ export function QuizCard({
                 : t('quiz.card.placeholderDefault')
             }
             className={cn(
-              'w-full rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 font-mono text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100 dark:focus:border-teal-400 dark:focus:bg-slate-900',
+              'w-full rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 font-mono text-sm leading-relaxed text-slate-900 placeholder:text-slate-500 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100 dark:placeholder:text-slate-400 dark:focus:border-teal-400 dark:focus:bg-slate-900',
             )}
           />
         </div>

@@ -723,7 +723,7 @@ const HeaderQuickSearch = memo(function HeaderQuickSearch({
             value={searchQuery}
             onFocus={onFocus}
             onChange={onChange}
-            className="min-w-0 w-full bg-transparent text-sm text-slate-800 placeholder:font-light placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
+            className="min-w-0 w-full bg-transparent text-sm text-slate-800 placeholder:font-light placeholder:text-slate-500 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-400"
           />
         </div>
 
@@ -744,7 +744,7 @@ const HeaderQuickSearch = memo(function HeaderQuickSearch({
                       className="flex items-center justify-between px-4 py-2 text-sm text-slate-700 transition-colors hover:bg-teal-50 hover:text-teal-700 dark:text-slate-200 dark:hover:bg-teal-500/10 dark:hover:text-teal-300 cursor-pointer"
                     >
                       <span className="font-medium">{route.label}</span>
-                      <span className="text-xs text-slate-400">{route.href}</span>
+                      <span className="text-xs text-slate-600 dark:text-slate-400">{route.href}</span>
                     </Link>
                   </li>
                 ))}

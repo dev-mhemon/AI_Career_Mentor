@@ -228,7 +228,7 @@ describe('QuizSessionView & QuizResultView (Screen 18 — EP-Q02..EP-Q07, EP-PR0
       name: 'Question 1 (Answered)',
     });
     expect(navBtn1After).toBeInTheDocument();
-    expect(navBtn1After.className).toContain('bg-teal-600');
+    expect(navBtn1After.className).toContain('bg-teal-700');
     const targetCard2 = document.getElementById('quiz-q-q-fr-1');
     expect(targetCard2).not.toBeNull();
     const scrollIntoViewMock = vi.fn();
@@ -295,7 +295,7 @@ describe('QuizSessionView & QuizResultView (Screen 18 — EP-Q02..EP-Q07, EP-PR0
     ).not.toBeInTheDocument();
     const masteryLink = screen.getByRole('link', { name: /^Skill Mastery$/i });
     expect(masteryLink).toBeInTheDocument();
-    expect(masteryLink.className).toContain('bg-teal-600');
+    expect(masteryLink.className).toContain('bg-teal-700');
     expect(
       screen.getByRole('link', { name: /Continue to Next Day/i }),
     ).toBeInTheDocument();

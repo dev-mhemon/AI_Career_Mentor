@@ -1046,6 +1046,11 @@ export function ProgressView({
 
                 return (
                   <div className="flex flex-col gap-3">
+                    <h2 className="sr-only">
+                      {activeTab === 'shared_skills'
+                        ? t('progress.view.tabs.sharedSkills')
+                        : t('progress.view.tabs.overview')}
+                    </h2>
                     {list.map((skill) => {
                       const skillLevelLabel =
                         skill.career_level in LEVEL_LABEL_KEYS

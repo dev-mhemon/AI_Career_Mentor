@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import Link from 'next/link';
 import { getAdminUser, type AdminUserDetailDTO } from '@/lib/api/client';
 import {
@@ -29,6 +29,7 @@ export type AdminUserDetailDrawerProps = {
   accessToken: string;
   externalDetail: AdminUserDetailDTO | null;
   disableEscape?: boolean;
+  returnFocusTo?: RefObject<HTMLElement | null>;
   onClose: () => void;
   onRequestStatusChange: (detail: AdminUserDetailDTO) => void;
 };
@@ -43,6 +44,7 @@ export function AdminUserDetailDrawer({
   accessToken,
   externalDetail,
   disableEscape = false,
+  returnFocusTo,
   onClose,
   onRequestStatusChange,
 }: AdminUserDetailDrawerProps) {
@@ -57,6 +59,7 @@ export function AdminUserDetailDrawer({
         externalDetail && externalDetail.id === userId ? externalDetail : null
       }
       disableEscape={disableEscape}
+      returnFocusTo={returnFocusTo}
       onClose={onClose}
       onRequestStatusChange={onRequestStatusChange}
     />
@@ -68,6 +71,7 @@ type DrawerInnerProps = {
   accessToken: string;
   externalDetail: AdminUserDetailDTO | null;
   disableEscape: boolean;
+  returnFocusTo?: RefObject<HTMLElement | null>;
   onClose: () => void;
   onRequestStatusChange: (detail: AdminUserDetailDTO) => void;
 };
@@ -77,6 +81,7 @@ function AdminUserDetailDrawerInner({
   accessToken,
   externalDetail,
   disableEscape,
+  returnFocusTo,
   onClose,
   onRequestStatusChange,
 }: DrawerInnerProps) {
@@ -97,13 +102,15 @@ function AdminUserDetailDrawerInner({
       : null,
   );
   const openerRef = useRef(opener);
+  const returnFocusToRef = useRef(returnFocusTo);
   const onCloseRef = useRef(onClose);
   const disableEscapeRef = useRef(disableEscape);
 
   useEffect(() => {
+    returnFocusToRef.current = returnFocusTo;
     onCloseRef.current = onClose;
     disableEscapeRef.current = disableEscape;
-  }, [onClose, disableEscape]);
+  }, [returnFocusTo, onClose, disableEscape]);
 
   // Focus drawer on mount, close on Escape, and restore opener focus on unmount.
   useEffect(() => {
@@ -122,13 +129,18 @@ function AdminUserDetailDrawerInner({
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
       if (!panelNode || !panelNode.isConnected) {
-        if (
-          openerNode &&
-          openerNode.isConnected &&
-          !openerNode.hasAttribute('disabled')
-        ) {
-          openerNode.focus();
-        }
+        const explicitTarget = returnFocusToRef.current?.current;
+        const target =
+          explicitTarget &&
+          explicitTarget.isConnected &&
+          !explicitTarget.hasAttribute('disabled')
+            ? explicitTarget
+            : openerNode &&
+                openerNode.isConnected &&
+                !openerNode.hasAttribute('disabled')
+              ? openerNode
+              : null;
+        target?.focus();
       }
     };
   }, []);

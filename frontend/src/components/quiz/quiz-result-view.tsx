@@ -61,7 +61,7 @@ const primaryLinkClass =
   'inline-flex h-10 min-h-11 w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-action-primary-background px-5 text-label-lg font-medium leading-none text-action-primary-foreground shadow-xs transition-colors duration-(--duration-fast) ease-standard hover:bg-action-primary-background-hover active:bg-action-primary-background-active sm:w-auto';
 
 const masteryPrimaryLinkClass =
-  'inline-flex h-10 min-h-11 w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-teal-600 px-4 text-label-md font-semibold leading-none text-white shadow-xs transition-colors duration-(--duration-fast) ease-standard hover:bg-teal-700 active:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 sm:w-auto';
+  'inline-flex h-10 min-h-11 w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-teal-700 px-4 text-label-md font-semibold leading-none text-white shadow-xs transition-colors duration-(--duration-fast) ease-standard hover:bg-teal-800 active:bg-teal-900 dark:bg-teal-700 dark:hover:bg-teal-600 sm:w-auto';
 
 const DETERMINISTIC_CLEAR_CODES = new Set([
   'INVALID_FORMAT',

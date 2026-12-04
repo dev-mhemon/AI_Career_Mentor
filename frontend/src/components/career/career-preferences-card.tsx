@@ -137,17 +137,15 @@ export function CareerPreferencesCard({
           <dl className="divide-y divide-border-subtle">
             {/* Learning style */}
             <div className="flex items-center justify-between gap-4 px-5 py-4">
-              <div className="flex min-w-0 items-center gap-3">
-                <div
+              <dt className="flex min-w-0 items-center gap-3 text-[13px] font-medium text-text-secondary">
+                <span
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-subtle text-text-secondary"
                   aria-hidden="true"
                 >
                   <LayersIcon className="h-4 w-4" />
-                </div>
-                <dt className="text-[13px] font-medium text-text-secondary">
-                  {t('careerGoals.preferences.learningStyleLabel')}
-                </dt>
-              </div>
+                </span>
+                <span>{t('careerGoals.preferences.learningStyleLabel')}</span>
+              </dt>
               <dd className="text-right text-[14.5px] font-semibold text-text-primary">
                 {profile.learning_preference
                   ? preferenceLabel(profile.learning_preference)
@@ -157,17 +155,15 @@ export function CareerPreferencesCard({
 
             {/* Daily study hours */}
             <div className="flex items-center justify-between gap-4 px-5 py-4">
-              <div className="flex min-w-0 items-center gap-3">
-                <div
+              <dt className="flex min-w-0 items-center gap-3 text-[13px] font-medium text-text-secondary">
+                <span
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-subtle text-text-secondary"
                   aria-hidden="true"
                 >
                   <ClockIcon className="h-4 w-4" />
-                </div>
-                <dt className="text-[13px] font-medium text-text-secondary">
-                  {t('careerGoals.preferences.dailyStudyHoursLabel')}
-                </dt>
-              </div>
+                </span>
+                <span>{t('careerGoals.preferences.dailyStudyHoursLabel')}</span>
+              </dt>
               <dd className="text-right font-mono text-[14.5px] font-semibold tabular-nums text-text-primary">
                 {profile.preferred_daily_hours !== null
                   ? t('careerGoals.preferences.hoursValue', {
@@ -179,17 +175,15 @@ export function CareerPreferencesCard({
 
             {/* Timezone */}
             <div className="flex items-center justify-between gap-4 px-5 py-4">
-              <div className="flex min-w-0 items-center gap-3">
-                <div
+              <dt className="flex min-w-0 items-center gap-3 text-[13px] font-medium text-text-secondary">
+                <span
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-surface-subtle text-text-secondary"
                   aria-hidden="true"
                 >
                   <GlobeIcon className="h-4 w-4" />
-                </div>
-                <dt className="text-[13px] font-medium text-text-secondary">
-                  {t('careerGoals.preferences.timezoneLabel')}
-                </dt>
-              </div>
+                </span>
+                <span>{t('careerGoals.preferences.timezoneLabel')}</span>
+              </dt>
               <dd className="truncate text-right font-mono text-[13.5px] font-medium text-text-primary">
                 {profile.timezone ?? t('careerGoals.preferences.notSet')}
               </dd>

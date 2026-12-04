@@ -14,9 +14,9 @@ export const PASSWORD_HELPER_TEXT =
 const STRENGTH_COLOR_CLASS: Record<PasswordStrength["score"], string> = {
   0: "text-red-600 dark:text-red-400",
   1: "text-red-600 dark:text-red-400",
-  2: "text-amber-600 dark:text-amber-400",
-  3: "text-teal-600 dark:text-teal-400",
-  4: "text-emerald-600 dark:text-emerald-400",
+  2: "text-amber-700 dark:text-amber-400",
+  3: "text-teal-700 dark:text-teal-400",
+  4: "text-emerald-700 dark:text-emerald-400",
 };
 
 /**

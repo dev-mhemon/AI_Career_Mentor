@@ -95,6 +95,7 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const drawerOpenerRef = useRef<HTMLElement | null>(null);
   const activeQueryRef = useRef<{
     filters: UserFilterState;
     cursor: string | undefined;
@@ -361,11 +362,12 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
                 contact: formatAdminUserContact(row),
               })}
               title={t('admin.users.table.inspectTitle')}
-              onClick={() => {
+              onClick={(e) => {
+                drawerOpenerRef.current = e.currentTarget;
                 setUpdatedDetail(null);
                 setSelectedUserId(row.id);
               }}
-              className="inline-flex h-10 w-10 min-h-10 min-w-10 cursor-pointer items-center justify-center rounded-lg border border-border-default bg-surface-raised text-text-secondary transition-colors hover:border-border-strong hover:bg-surface-subtle hover:text-text-primary focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
+              className="inline-flex h-11 w-11 min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-lg border border-border-default bg-surface-raised text-text-secondary transition-colors hover:border-border-strong hover:bg-surface-subtle hover:text-text-primary focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-focus"
             >
               <EyeIcon className="h-4 w-4" strokeWidth={1.75} />
             </button>
@@ -510,6 +512,7 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
         accessToken={accessToken}
         externalDetail={updatedDetail}
         disableEscape={Boolean(statusModalUser)}
+        returnFocusTo={drawerOpenerRef}
         onClose={() => setSelectedUserId(null)}
         onRequestStatusChange={(detail) => setStatusModalUser(detail)}
       />

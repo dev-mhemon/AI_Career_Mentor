@@ -1024,7 +1024,7 @@ export function DailyPlanView({
                           onClick={() =>
                             void handleSetFocusToStudy(loadedPlan.roadmap_id)
                           }
-                          className="inline-flex h-10 min-h-11 w-full shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent bg-teal-600 px-4 text-sm font-medium leading-none text-white shadow-sm transition-colors hover:bg-teal-700 dark:bg-teal-600 dark:hover:bg-teal-500 sm:w-auto"
+                          className="inline-flex h-10 min-h-11 w-full shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent bg-teal-700 px-4 text-sm font-medium leading-none text-white shadow-sm transition-colors hover:bg-teal-800 dark:bg-teal-700 dark:hover:bg-teal-600 sm:w-auto"
                         >
                           <CompassIcon className="block h-4 w-4 shrink-0" />
                           <span>{t('dailyPlan.actions.setAsFocusToStudy')}</span>

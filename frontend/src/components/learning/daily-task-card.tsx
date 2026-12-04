@@ -116,7 +116,7 @@ export function DailyTaskCard({
               className={cn(
                 'inline-flex items-center justify-center rounded-full border px-2.5 py-1 font-mono text-xs font-semibold leading-none tabular-nums',
                 isActiveDay
-                  ? 'border-teal-600 bg-teal-600 text-white dark:border-teal-500 dark:bg-teal-500 dark:text-slate-950'
+                  ? 'border-teal-700 bg-teal-700 text-white dark:border-teal-500 dark:bg-teal-500 dark:text-slate-950'
                   : meta.dayChipClass,
               )}
             >

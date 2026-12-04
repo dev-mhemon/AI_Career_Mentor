@@ -396,7 +396,7 @@ export function DatePicker({
           {/* Weekday Headers */}
           <div
             aria-hidden="true"
-            className="mb-1.5 grid grid-cols-7 text-center text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500"
+            className="mb-1.5 grid grid-cols-7 text-center text-[11px] font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400"
           >
             {WEEKDAY_KEYS.map((wd) => (
               <span key={wd} className="py-1">
@@ -419,7 +419,7 @@ export function DatePicker({
                 className={cn(
                   'inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-xs tabular-nums transition-colors focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-teal-600 disabled:cursor-not-allowed disabled:opacity-35',
                   cell.isSelected
-                    ? 'bg-teal-600 font-semibold text-white hover:bg-teal-700'
+                    ? 'bg-teal-700 font-semibold text-white hover:bg-teal-800'
                     : cell.inCurrentMonth
                       ? 'text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
                       : 'text-slate-400 hover:bg-slate-100/70 dark:text-slate-600 dark:hover:bg-slate-800/60',
