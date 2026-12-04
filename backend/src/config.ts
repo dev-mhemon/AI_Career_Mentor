@@ -172,17 +172,67 @@ export interface JobWorkerConfiguration {
   retryAfterSeconds: number;
 }
 
-export type AiExecutionModeConfig = 'real_user' | 'synthetic';
+export type AiExecutionModeConfig =
+  'real_user' | 'synthetic' | 'synthetic_live';
+
+export const DEFAULT_SYNTHETIC_LIVE_EMAIL_DOMAINS: readonly string[] = [
+  'synthetic.local',
+  'synthetic.invalid',
+];
+
+const RESERVED_SYNTHETIC_DOMAIN_SUFFIXES = [
+  '.local',
+  '.invalid',
+  '.test',
+  '.example',
+] as const;
+
+const DISALLOWED_PLACEHOLDER_IDENTITY_DOMAINS: ReadonlySet<string> = new Set([
+  'phone.invalid',
+  'synthetic.mentor',
+]);
+
+const ALLOWED_SYNTHETIC_LIVE_NODE_ENVS: ReadonlySet<string> = new Set([
+  'development',
+  'test',
+  'staging',
+]);
+
+const PRODUCTION_ENV_ALIAS_PATTERN = /^(?:prod|production|live)$/i;
+
+const PRODUCTION_ENV_KEYS = [
+  'NODE_ENV',
+  'APP_ENV',
+  'VERCEL_ENV',
+  'DEPLOY_ENV',
+  'ENVIRONMENT',
+] as const;
+
+const SYNTHETIC_DOMAIN_PATTERN =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+
+const SYNTHETIC_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface AiGatewayConfiguration {
   quotaCacheTtlMs: number;
   executionMode: AiExecutionModeConfig;
+  syntheticLiveApproved: boolean;
+  syntheticLiveAllowedEmailDomains: readonly string[];
+  syntheticLiveAllowedUserIds: readonly string[];
 }
 
-export interface GeminiProviderConfiguration {
+export type GoogleAiApiKeySource =
+  'GOOGLE_GENERATIVE_AI_API_KEY' | 'GEMINI_API_KEY';
+
+export interface GoogleAiProviderConfiguration {
   apiKey?: string;
+  apiKeySource?: GoogleAiApiKeySource;
   timeoutMs: number;
 }
+
+/** @deprecated Prefer `GoogleAiProviderConfiguration`. */
+export type GeminiProviderConfiguration = GoogleAiProviderConfiguration;
 
 export type TechnologyUpdateSourceMode = 'synthetic' | 'live';
 
@@ -352,7 +402,151 @@ export function readJobWorkerConfiguration(
 }
 
 /**
- * Reads and validates internal AI Gateway operating defaults (`R26`, `ADR-008`).
+ * Fail-closed environment guard for `AI_EXECUTION_MODE=synthetic_live` (`SEC-01`).
+ *
+ * - Rejects production aliases (`prod`, `production`, `live`) across `NODE_ENV`, `APP_ENV`,
+ *   `VERCEL_ENV`, `DEPLOY_ENV`, and `ENVIRONMENT`.
+ * - Requires `NODE_ENV` to be explicitly set to `development`, `test`, or `staging`
+ *   (missing, blank, or unknown values fail closed).
+ */
+export function assertNonProductionEnvironmentForSyntheticLive(
+  source: ConfigLookup,
+): void {
+  for (const key of PRODUCTION_ENV_KEYS) {
+    const raw = getConfigValue(source, key);
+    if (
+      typeof raw === 'string' &&
+      PRODUCTION_ENV_ALIAS_PATTERN.test(raw.trim())
+    ) {
+      throw new Error(
+        'AI_EXECUTION_MODE=synthetic_live is forbidden in production',
+      );
+    }
+  }
+  const rawNodeEnv = getConfigValue(source, 'NODE_ENV');
+  const normalizedNodeEnv =
+    typeof rawNodeEnv === 'string' ? rawNodeEnv.trim().toLowerCase() : '';
+  if (!ALLOWED_SYNTHETIC_LIVE_NODE_ENVS.has(normalizedNodeEnv)) {
+    throw new Error(
+      'AI_EXECUTION_MODE=synthetic_live requires NODE_ENV to be explicitly set to development, test, or staging',
+    );
+  }
+}
+
+function isLoopbackHostname(rawHost: unknown): boolean {
+  if (typeof rawHost !== 'string') {
+    return false;
+  }
+  return LOOPBACK_HOSTNAMES.has(rawHost.trim().toLowerCase());
+}
+
+function readOptionalBooleanFlag(
+  rawValue: unknown,
+  keyName: string,
+): boolean | undefined {
+  if (rawValue === undefined || rawValue === null) {
+    return undefined;
+  }
+  if (typeof rawValue === 'boolean') {
+    return rawValue;
+  }
+  if (typeof rawValue === 'string') {
+    const trimmed = rawValue.trim().toLowerCase();
+    if (trimmed === '') {
+      return undefined;
+    }
+    if (trimmed === 'true') {
+      return true;
+    }
+    if (trimmed === 'false') {
+      return false;
+    }
+  }
+  throw new Error(`Invalid ${keyName}`);
+}
+
+/**
+ * Returns true if the given email domain is a valid reserved non-routable synthetic domain
+ * (`.local`, `.invalid`, `.test`, or `.example` per RFC 2606 / RFC 6761) and does not collide
+ * with real-user phone-auth placeholder domains (`phone.invalid`, `synthetic.mentor`).
+ */
+export function isReservedSyntheticEmailDomain(domain: string): boolean {
+  const normalized = domain.trim().toLowerCase();
+  if (!SYNTHETIC_DOMAIN_PATTERN.test(normalized)) {
+    return false;
+  }
+  if (
+    DISALLOWED_PLACEHOLDER_IDENTITY_DOMAINS.has(normalized) ||
+    normalized.endsWith('.phone.invalid') ||
+    normalized.endsWith('.synthetic.mentor')
+  ) {
+    return false;
+  }
+  return RESERVED_SYNTHETIC_DOMAIN_SUFFIXES.some((suffix) =>
+    normalized.endsWith(suffix),
+  );
+}
+
+function readSyntheticLiveAllowedDomains(source: ConfigLookup): string[] {
+  const raw = getConfigValue(source, 'AI_SYNTHETIC_LIVE_ALLOWED_EMAIL_DOMAINS');
+  if (raw === undefined || raw === null) {
+    return [...DEFAULT_SYNTHETIC_LIVE_EMAIL_DOMAINS];
+  }
+  if (typeof raw !== 'string') {
+    throw new Error('Invalid AI_SYNTHETIC_LIVE_ALLOWED_EMAIL_DOMAINS');
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return [...DEFAULT_SYNTHETIC_LIVE_EMAIL_DOMAINS];
+  }
+  const domains = trimmed
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+  if (domains.length === 0) {
+    return [...DEFAULT_SYNTHETIC_LIVE_EMAIL_DOMAINS];
+  }
+  for (const domain of domains) {
+    if (!isReservedSyntheticEmailDomain(domain)) {
+      throw new Error(
+        'Invalid AI_SYNTHETIC_LIVE_ALLOWED_EMAIL_DOMAINS: must use reserved non-routable domains (.local, .invalid, .test, .example)',
+      );
+    }
+  }
+  return Array.from(new Set(domains));
+}
+
+function readSyntheticLiveAllowedUserIds(source: ConfigLookup): string[] {
+  const raw = getConfigValue(source, 'AI_SYNTHETIC_LIVE_ALLOWED_USER_IDS');
+  if (raw === undefined || raw === null) {
+    return [];
+  }
+  if (typeof raw !== 'string') {
+    throw new Error('Invalid AI_SYNTHETIC_LIVE_ALLOWED_USER_IDS');
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return [];
+  }
+  const ids = trimmed
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+  for (const id of ids) {
+    if (!SYNTHETIC_UUID_PATTERN.test(id)) {
+      throw new Error('Invalid AI_SYNTHETIC_LIVE_ALLOWED_USER_IDS');
+    }
+  }
+  return Array.from(new Set(ids));
+}
+
+/**
+ * Reads and validates internal AI Gateway operating defaults (`R26`, `ADR-008`, `C08` §18.1).
+ *
+ * Fail-closed security invariants for `AI_EXECUTION_MODE=synthetic_live`:
+ * - Forbidden in production (`NODE_ENV`, `APP_ENV`, `VERCEL_ENV`, or `DEPLOY_ENV` = `production`).
+ * - Requires explicit `AI_SYNTHETIC_LIVE_APPROVED=true`.
+ * - Enforces reserved non-routable synthetic email domains and optional server UUID allowlist.
  */
 export function readAiGatewayConfiguration(
   source: ConfigLookup,
@@ -372,36 +566,81 @@ export function readAiGatewayConfiguration(
     }
     const trimmed = rawMode.trim();
     if (trimmed !== '') {
-      if (trimmed !== 'real_user' && trimmed !== 'synthetic') {
+      if (
+        trimmed !== 'real_user' &&
+        trimmed !== 'synthetic' &&
+        trimmed !== 'synthetic_live'
+      ) {
         throw new Error('Invalid AI_EXECUTION_MODE');
       }
       executionMode = trimmed;
     }
   }
+
+  const syntheticLiveApproved =
+    readOptionalBooleanFlag(
+      getConfigValue(source, 'AI_SYNTHETIC_LIVE_APPROVED'),
+      'AI_SYNTHETIC_LIVE_APPROVED',
+    ) ?? false;
+  const syntheticLiveAllowedEmailDomains =
+    readSyntheticLiveAllowedDomains(source);
+  const syntheticLiveAllowedUserIds = readSyntheticLiveAllowedUserIds(source);
+
+  if (executionMode === 'synthetic_live') {
+    assertNonProductionEnvironmentForSyntheticLive(source);
+    if (!syntheticLiveApproved) {
+      throw new Error(
+        'AI_SYNTHETIC_LIVE_APPROVED=true is required when AI_EXECUTION_MODE=synthetic_live',
+      );
+    }
+  }
+
   return {
     quotaCacheTtlMs,
     executionMode,
+    syntheticLiveApproved,
+    syntheticLiveAllowedEmailDomains,
+    syntheticLiveAllowedUserIds,
   };
 }
 
-/**
- * Reads and validates optional Google Gemini provider configuration for `AI_EXECUTION_MODE=real_user`.
- * Never echoes `GEMINI_API_KEY` in errors or logs.
- */
-export function readGeminiProviderConfiguration(
+function readOptionalApiKey(
   source: ConfigLookup,
-): GeminiProviderConfiguration {
-  const rawApiKey = getConfigValue(source, 'GEMINI_API_KEY');
-  let apiKey: string | undefined;
-  if (rawApiKey !== undefined && rawApiKey !== null) {
-    if (typeof rawApiKey !== 'string') {
-      throw new Error('Invalid GEMINI_API_KEY');
-    }
-    const trimmed = rawApiKey.trim();
-    if (trimmed !== '' && !trimmed.startsWith('replace_')) {
-      apiKey = trimmed;
-    }
+  keyName: GoogleAiApiKeySource,
+): string | undefined {
+  const rawApiKey = getConfigValue(source, keyName);
+  if (rawApiKey === undefined || rawApiKey === null) {
+    return undefined;
   }
+  if (typeof rawApiKey !== 'string') {
+    throw new Error(`Invalid ${keyName}`);
+  }
+  const trimmed = rawApiKey.trim();
+  if (trimmed === '' || trimmed.startsWith('replace_')) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+/**
+ * Reads and validates Google Gemini provider configuration for Vercel AI SDK (`C08` §18.2).
+ * Uses `GOOGLE_GENERATIVE_AI_API_KEY` as the canonical key and falls back to deprecated
+ * `GEMINI_API_KEY` for backward compatibility. Never echoes credentials in errors or logs.
+ */
+export function readGoogleAiProviderConfiguration(
+  source: ConfigLookup,
+): GoogleAiProviderConfiguration {
+  const canonicalKey = readOptionalApiKey(
+    source,
+    'GOOGLE_GENERATIVE_AI_API_KEY',
+  );
+  const fallbackKey = readOptionalApiKey(source, 'GEMINI_API_KEY');
+  const apiKey = canonicalKey ?? fallbackKey;
+  const apiKeySource: GoogleAiApiKeySource | undefined = canonicalKey
+    ? 'GOOGLE_GENERATIVE_AI_API_KEY'
+    : fallbackKey
+      ? 'GEMINI_API_KEY'
+      : undefined;
   const timeoutMs = readBoundedPositiveInteger(
     getConfigValue(source, 'GEMINI_TIMEOUT_MS'),
     'GEMINI_TIMEOUT_MS',
@@ -410,9 +649,18 @@ export function readGeminiProviderConfiguration(
     120_000,
   );
   return {
-    ...(apiKey ? { apiKey } : {}),
+    ...(apiKey ? { apiKey, apiKeySource } : {}),
     timeoutMs,
   };
+}
+
+/**
+ * @deprecated Prefer `readGoogleAiProviderConfiguration`.
+ */
+export function readGeminiProviderConfiguration(
+  source: ConfigLookup,
+): GeminiProviderConfiguration {
+  return readGoogleAiProviderConfiguration(source);
 }
 
 /**
@@ -624,8 +872,28 @@ export function validateConfiguration(raw: Record<string, unknown>) {
   }
   readJobWorkerConfiguration(raw);
   const aiCfg = readAiGatewayConfiguration(raw);
-  readGeminiProviderConfiguration(raw);
+  const googleAiCfg = readGoogleAiProviderConfiguration(raw);
+  if (aiCfg.executionMode === 'synthetic_live') {
+    if (!googleAiCfg.apiKey) {
+      throw new Error(
+        'GOOGLE_GENERATIVE_AI_API_KEY (or deprecated GEMINI_API_KEY) is required when AI_EXECUTION_MODE=synthetic_live',
+      );
+    }
+    if (
+      (!isLoopbackHostname(raw.DB_HOST) || !isLoopbackHostname(url.hostname)) &&
+      aiCfg.syntheticLiveAllowedUserIds.length === 0
+    ) {
+      throw new Error(
+        'AI_SYNTHETIC_LIVE_ALLOWED_USER_IDS is required when AI_EXECUTION_MODE=synthetic_live targets a non-loopback database or Supabase host',
+      );
+    }
+  }
   const techCfg = readTechnologyUpdateConfiguration(raw);
+  if (techCfg.schedulerEnabled && aiCfg.executionMode === 'synthetic_live') {
+    throw new Error(
+      'TECH_UPDATE_SCHEDULER_ENABLED=true is forbidden when AI_EXECUTION_MODE=synthetic_live',
+    );
+  }
   if (
     techCfg.schedulerEnabled &&
     aiCfg.executionMode === 'real_user' &&

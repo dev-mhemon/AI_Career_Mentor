@@ -30,6 +30,13 @@ const SENSITIVE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   'privatekey',
   'authorization',
   'authheader',
+  'issynthetic',
+  'synthetic',
+  'syntheticuser',
+  'syntheticaccount',
+  'syntheticmode',
+  'executionmode',
+  'aiexecutionmode',
 ]);
 
 function normalizeContextKey(key: string): string {
