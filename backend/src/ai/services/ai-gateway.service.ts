@@ -1,8 +1,17 @@
-import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
+import {
+  HttpException,
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import { fail } from '../../common/http.js';
+import { readAiGatewayConfiguration } from '../../config.js';
 import {
   AI_TASKS,
+  type AiExecutionMode,
   type AIRequestDTO,
   type AIResponseDTO,
   type AiTask,
@@ -19,6 +28,7 @@ import {
   type ProviderInvocationResult,
 } from './provider.adapter.js';
 import { QuotaGuardService } from './quota-guard.service.js';
+import { SyntheticLiveBoundaryService } from './synthetic-live-boundary.service.js';
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -62,6 +72,7 @@ export interface AiGatewayExecuteOptions {
 @Injectable()
 export class AiGatewayService {
   private readonly logger = new Logger(AiGatewayService.name);
+  private readonly configuredExecutionMode: AiExecutionMode;
 
   constructor(
     @Inject(QuotaGuardService) private readonly quotaGuard: QuotaGuardService,
@@ -77,7 +88,38 @@ export class AiGatewayService {
     private readonly outputValidator: OutputValidatorService,
     @Inject(AI_PROVIDER_ADAPTER)
     private readonly providerAdapter: ProviderAdapter,
-  ) {}
+    @Optional()
+    @Inject(SyntheticLiveBoundaryService)
+    private readonly syntheticLiveBoundary?: SyntheticLiveBoundaryService,
+    @Optional() @Inject(ConfigService) configService?: ConfigService,
+  ) {
+    this.configuredExecutionMode = readAiGatewayConfiguration(
+      configService ?? process.env,
+    ).executionMode;
+  }
+
+  private resolveExecutionMode(
+    requestedMode?: AiExecutionMode,
+  ): AiExecutionMode | undefined {
+    if (this.configuredExecutionMode === 'synthetic_live') {
+      if (requestedMode && requestedMode !== 'synthetic_live') {
+        fail(
+          503,
+          'AI_SERVICE_ERROR',
+          'AI service encountered an error. Please try again later.',
+        );
+      }
+      return 'synthetic_live';
+    }
+    if (requestedMode === 'synthetic_live') {
+      fail(
+        503,
+        'AI_SERVICE_ERROR',
+        'AI service encountered an error. Please try again later.',
+      );
+    }
+    return requestedMode;
+  }
 
   private validateRequest(request: AIRequestDTO): AiTask {
     if (
@@ -146,6 +188,21 @@ export class AiGatewayService {
     const userId = request.user_id.trim();
     const outputSchema = request.output_schema.trim();
     const persistTelemetry = options.persistTelemetry ?? true;
+    const effectiveMode = this.resolveExecutionMode(request.mode);
+
+    if (effectiveMode === 'synthetic_live') {
+      if (!this.syntheticLiveBoundary) {
+        fail(
+          503,
+          'AI_SERVICE_ERROR',
+          'AI service encountered an error. Please try again later.',
+        );
+      }
+      await this.syntheticLiveBoundary.assertSyntheticLiveEligible(
+        userId,
+        request,
+      );
+    }
 
     const { reservationId, telemetryRequestId } =
       await this.quotaGuard.reserveUserQuota(
@@ -159,7 +216,10 @@ export class AiGatewayService {
     try {
       const prompt = await this.promptManager.resolvePrompt(task, outputSchema);
       const builtContext = this.contextBuilder.buildContext(request);
-      const route = await this.modelRouter.selectCandidates(task, request.mode);
+      const route = await this.modelRouter.selectCandidates(
+        task,
+        effectiveMode,
+      );
 
       if (route.totalApprovedCount === 0) {
         fail(
@@ -257,7 +317,7 @@ export class AiGatewayService {
             outputSchemaId: prompt.outputSchemaId,
             maxOutputUnits: request.budget.max_output_units,
             timeoutMs: candidateTimeoutMs,
-            mode: request.mode,
+            mode: effectiveMode,
             signal: options.signal,
           });
           break;

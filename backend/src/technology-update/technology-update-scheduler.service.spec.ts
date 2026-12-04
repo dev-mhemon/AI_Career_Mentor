@@ -1275,4 +1275,52 @@ describe('TechnologyUpdateSchedulerService (R25 Pinned-Session Advisory Lock Pro
     expect(emptyCandidates).toEqual([]);
     fetchSpy.mockRestore();
   });
+
+  it('refuses construction when TECH_UPDATE_SCHEDULER_ENABLED=true and AI_EXECUTION_MODE=synthetic_live (SEC-05)', () => {
+    const dataSource = {
+      createQueryRunner: vi.fn(),
+    } as unknown as DataSource;
+    const aiGateway = {
+      execute: vi.fn(),
+    } as unknown as AiGatewayService;
+    const sourceService = {
+      fetchFreshCandidates: vi.fn(),
+    } as unknown as TechnologyUpdateSourceService;
+
+    const forbiddenConfig = new ConfigService({
+      NODE_ENV: 'test',
+      TECH_UPDATE_SCHEDULER_ENABLED: 'true',
+      AI_EXECUTION_MODE: 'synthetic_live',
+      AI_SYNTHETIC_LIVE_APPROVED: 'true',
+    });
+
+    expect(
+      () =>
+        new TechnologyUpdateSchedulerService(
+          dataSource,
+          aiGateway,
+          sourceService,
+          forbiddenConfig,
+        ),
+    ).toThrow(
+      'TECH_UPDATE_SCHEDULER_ENABLED=true is forbidden when AI_EXECUTION_MODE=synthetic_live',
+    );
+
+    const disabledConfig = new ConfigService({
+      NODE_ENV: 'test',
+      TECH_UPDATE_SCHEDULER_ENABLED: 'false',
+      AI_EXECUTION_MODE: 'synthetic_live',
+      AI_SYNTHETIC_LIVE_APPROVED: 'true',
+    });
+
+    expect(
+      () =>
+        new TechnologyUpdateSchedulerService(
+          dataSource,
+          aiGateway,
+          sourceService,
+          disabledConfig,
+        ),
+    ).not.toThrow();
+  });
 });

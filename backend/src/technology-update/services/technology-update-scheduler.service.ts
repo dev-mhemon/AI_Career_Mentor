@@ -269,6 +269,11 @@ export class TechnologyUpdateSchedulerService
   ) {
     const techCfg = readTechnologyUpdateConfiguration(configService ?? {});
     const aiCfg = readAiGatewayConfiguration(configService ?? {});
+    if (techCfg.schedulerEnabled && aiCfg.executionMode === 'synthetic_live') {
+      throw new Error(
+        'TECH_UPDATE_SCHEDULER_ENABLED=true is forbidden when AI_EXECUTION_MODE=synthetic_live',
+      );
+    }
     this.schedulerEnabled = techCfg.schedulerEnabled;
     this.concurrency = techCfg.concurrency;
     this.externalTimeoutMs = techCfg.externalTimeoutMs;

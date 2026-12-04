@@ -1,10 +1,17 @@
 import { Logger } from '@nestjs/common';
 import {
-  ApiError,
-  GoogleGenAI,
-  ThinkingLevel,
-  type ThinkingConfig,
-} from '@google/genai';
+  createGoogleGenerativeAI,
+  type GoogleGenerativeAIProvider,
+  type GoogleGenerativeAIProviderOptions,
+} from '@ai-sdk/google';
+import {
+  APICallError,
+  NoObjectGeneratedError,
+  Output,
+  RetryError,
+  generateText,
+  type LanguageModelUsage,
+} from 'ai';
 import type { AiTask, UiLanguage } from '../ai.types.js';
 import {
   ProviderInvocationError,
@@ -13,12 +20,15 @@ import {
   type ProviderInvocationResult,
 } from './provider.adapter.js';
 
-export interface GeminiProviderAdapterOptions {
+export type LiveExecutionMode = 'real_user' | 'synthetic_live';
+
+export interface VercelAiProviderAdapterOptions {
   apiKey: string;
   defaultTimeoutMs?: number;
+  allowedMode?: LiveExecutionMode;
 }
 
-const DEFAULT_GEMINI_TIMEOUT_MS = 30_000;
+const DEFAULT_GOOGLE_TIMEOUT_MS = 30_000;
 const FAST_JSON_TASKS: ReadonlySet<AiTask> = new Set([
   'goal_interpretation',
   'mentor_chat',
@@ -27,12 +37,18 @@ const FAST_JSON_TASKS: ReadonlySet<AiTask> = new Set([
   'merge_proposal',
 ]);
 
-function buildFastTaskThinkingConfig(modelIdentifier: string): ThinkingConfig {
-  // Flash-Lite models support MINIMAL thinking; full Flash models (e.g. gemini-3.8-flash) use LOW.
+type GoogleThinkingConfig = NonNullable<
+  GoogleGenerativeAIProviderOptions['thinkingConfig']
+>;
+
+function buildFastTaskThinkingConfig(
+  modelIdentifier: string,
+): GoogleThinkingConfig {
+  // Flash-Lite models support minimal thinking; full Flash models (e.g. gemini-3.8-flash) use low.
   if (/flash-lite/i.test(modelIdentifier)) {
-    return { thinkingLevel: ThinkingLevel.MINIMAL };
+    return { thinkingLevel: 'minimal' };
   }
-  return { thinkingLevel: ThinkingLevel.LOW };
+  return { thinkingLevel: 'low' };
 }
 
 const TASK_JSON_CONTRACTS: Readonly<Record<AiTask, string>> = {
@@ -220,20 +236,27 @@ export function stripMarkdownJsonFences(raw: string): string {
   return (fenced ? fenced[1] : trimmed).trim();
 }
 
+function unwrapSdkError(error: unknown): unknown {
+  if (RetryError.isInstance(error) && error.lastError !== undefined) {
+    return error.lastError;
+  }
+  return error;
+}
+
 function extractHttpStatus(error: unknown): number | undefined {
-  if (error instanceof ApiError && Number.isInteger(error.status)) {
-    return error.status;
+  if (APICallError.isInstance(error) && Number.isInteger(error.statusCode)) {
+    return error.statusCode;
   }
   if (error && typeof error === 'object') {
     const rec = error as Record<string, unknown>;
-    if (typeof rec.status === 'number' && Number.isInteger(rec.status)) {
-      return rec.status;
-    }
     if (
       typeof rec.statusCode === 'number' &&
       Number.isInteger(rec.statusCode)
     ) {
       return rec.statusCode;
+    }
+    if (typeof rec.status === 'number' && Number.isInteger(rec.status)) {
+      return rec.status;
     }
     if (
       rec.error &&
@@ -247,17 +270,20 @@ function extractHttpStatus(error: unknown): number | undefined {
 }
 
 function extractErrorText(error: unknown): string {
+  const parts: Array<string | number> = [];
   if (error instanceof Error) {
-    return `${error.name} ${error.message}`;
+    parts.push(error.name, error.message);
   }
   if (error && typeof error === 'object') {
     const rec = error as Record<string, unknown>;
-    const parts = [rec.name, rec.code, rec.status, rec.message].filter(
-      (v) => typeof v === 'string' || typeof v === 'number',
-    );
-    return parts.join(' ');
+    for (const field of ['code', 'status', 'statusCode', 'responseBody']) {
+      const value = rec[field];
+      if (typeof value === 'string' || typeof value === 'number') {
+        parts.push(value);
+      }
+    }
   }
-  return '';
+  return parts.join(' ');
 }
 
 function isAbortError(error: unknown): boolean {
@@ -272,28 +298,42 @@ function isAbortError(error: unknown): boolean {
   return false;
 }
 
-function mapGeminiError(
+function mapVercelAiError(
   error: unknown,
   timedOut: boolean,
 ): ProviderInvocationError {
   if (error instanceof ProviderInvocationError) {
     return error;
   }
-  if (timedOut || isAbortError(error)) {
+
+  const unwrapped = unwrapSdkError(error);
+  if (unwrapped instanceof ProviderInvocationError) {
+    return unwrapped;
+  }
+
+  if (timedOut || isAbortError(unwrapped)) {
     return new ProviderInvocationError(
       'timeout',
-      'Gemini provider request timed out',
+      'Google Gemini provider request timed out',
       504,
     );
   }
 
-  const status = extractHttpStatus(error);
-  const text = extractErrorText(error);
+  if (NoObjectGeneratedError.isInstance(unwrapped)) {
+    return new ProviderInvocationError(
+      'provider_error',
+      'Google Gemini provider returned malformed JSON',
+      502,
+    );
+  }
+
+  const status = extractHttpStatus(unwrapped);
+  const text = extractErrorText(unwrapped);
 
   if (status === 429 || /RESOURCE_EXHAUSTED|RATE_LIMIT/i.test(text)) {
     return new ProviderInvocationError(
       'rate_limit',
-      'Gemini provider rate limit reached',
+      'Google Gemini provider rate limit reached',
       429,
     );
   }
@@ -301,7 +341,7 @@ function mapGeminiError(
   if (status === 503 || /\bUNAVAILABLE\b|OVERLOADED/i.test(text)) {
     return new ProviderInvocationError(
       'rate_limit',
-      'Gemini provider temporarily unavailable',
+      'Google Gemini provider temporarily unavailable',
       503,
     );
   }
@@ -309,11 +349,11 @@ function mapGeminiError(
   if (
     status === 401 ||
     status === 403 ||
-    /UNAUTHENTICATED|PERMISSION_DENIED/i.test(text)
+    /UNAUTHENTICATED|PERMISSION_DENIED|API_KEY_INVALID/i.test(text)
   ) {
     return new ProviderInvocationError(
       'provider_error',
-      'Gemini provider authentication failed',
+      'Google Gemini provider authentication failed',
       status ?? 401,
     );
   }
@@ -321,54 +361,178 @@ function mapGeminiError(
   if (status === 408 || status === 504 || /DEADLINE_EXCEEDED/i.test(text)) {
     return new ProviderInvocationError(
       'timeout',
-      'Gemini provider request timed out',
+      'Google Gemini provider request timed out',
       504,
     );
   }
 
   return new ProviderInvocationError(
     'provider_error',
-    'Gemini provider invocation failed',
+    'Google Gemini provider invocation failed',
     status ?? 502,
   );
 }
 
-/**
- * Real-user Google Gemini provider adapter powered by the official `@google/genai` SDK.
- *
- * Enforces structured JSON output, bounded timeouts, token usage accounting, and
- * sanitized free-tier error mapping so `AiGatewayService` can fail over across ranked
- * free-tier models (`gemini-3.8-flash` -> `gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite`).
- */
-export class GeminiProviderAdapter implements ProviderAdapter {
-  private readonly logger = new Logger(GeminiProviderAdapter.name);
-  private readonly client: GoogleGenAI;
-  private readonly defaultTimeoutMs: number;
+function extractUsageUnits(
+  usage: Partial<LanguageModelUsage> | undefined,
+  systemInstructionLength: number,
+  userEnvelopeLength: number,
+  serializedOutputLength: number,
+): { inputUnits: number; outputUnits: number } {
+  const rawInput = usage?.inputTokens;
+  const inputUnits =
+    typeof rawInput === 'number' && Number.isFinite(rawInput) && rawInput >= 0
+      ? Math.trunc(rawInput)
+      : Math.max(
+          1,
+          Math.ceil((systemInstructionLength + userEnvelopeLength) / 4),
+        );
 
-  constructor(options: GeminiProviderAdapterOptions) {
+  const rawOutput = usage?.outputTokens;
+  if (
+    typeof rawOutput === 'number' &&
+    Number.isFinite(rawOutput) &&
+    rawOutput >= 0
+  ) {
+    return { inputUnits, outputUnits: Math.trunc(rawOutput) };
+  }
+
+  const textTokens = usage?.outputTokenDetails?.textTokens;
+  const reasoningTokens = usage?.outputTokenDetails?.reasoningTokens;
+  const validText =
+    typeof textTokens === 'number' &&
+    Number.isFinite(textTokens) &&
+    textTokens >= 0
+      ? Math.trunc(textTokens)
+      : undefined;
+  const validReasoning =
+    typeof reasoningTokens === 'number' &&
+    Number.isFinite(reasoningTokens) &&
+    reasoningTokens >= 0
+      ? Math.trunc(reasoningTokens)
+      : 0;
+
+  const outputUnits =
+    validText !== undefined
+      ? validText + validReasoning
+      : Math.max(1, Math.ceil(serializedOutputLength / 4)) + validReasoning;
+
+  return { inputUnits, outputUnits };
+}
+
+function parseJsonResponseText(rawText: string): unknown {
+  const cleaned = stripMarkdownJsonFences(rawText);
+  if (!cleaned) {
+    throw new ProviderInvocationError(
+      'provider_error',
+      'Google Gemini provider returned empty response',
+      502,
+    );
+  }
+  try {
+    return JSON.parse(cleaned) as unknown;
+  } catch {
+    throw new ProviderInvocationError(
+      'provider_error',
+      'Google Gemini provider returned malformed JSON',
+      502,
+    );
+  }
+}
+
+/**
+ * Approved Vercel AI SDK provider adapter (`C08` §1.3, §4.3, `F-01`, `D-AI-01`).
+ *
+ * Routes live Google Gemini model calls through `ai` (`generateText` + `Output.json`)
+ * and `@ai-sdk/google` (`createGoogleGenerativeAI`), preserving structured JSON output,
+ * bounded timeouts, token usage accounting, strict execution-mode & model-approval checks,
+ * and sanitized error mapping without ever exposing credentials or user content.
+ */
+export class VercelAiProviderAdapter implements ProviderAdapter {
+  private readonly logger = new Logger(VercelAiProviderAdapter.name);
+  private readonly googleProvider: GoogleGenerativeAIProvider;
+  private readonly defaultTimeoutMs: number;
+  private readonly allowedMode?: LiveExecutionMode;
+
+  constructor(options: VercelAiProviderAdapterOptions) {
     const trimmedKey = options.apiKey.trim();
     if (!trimmedKey) {
-      throw new Error('GeminiProviderAdapter requires a non-empty API key');
+      throw new Error('VercelAiProviderAdapter requires a non-empty API key');
     }
     this.defaultTimeoutMs =
       typeof options.defaultTimeoutMs === 'number' &&
       Number.isInteger(options.defaultTimeoutMs) &&
       options.defaultTimeoutMs > 0
         ? options.defaultTimeoutMs
-        : DEFAULT_GEMINI_TIMEOUT_MS;
-    this.client = new GoogleGenAI({ apiKey: trimmedKey });
+        : DEFAULT_GOOGLE_TIMEOUT_MS;
+    this.allowedMode = options.allowedMode;
+    this.googleProvider = createGoogleGenerativeAI({ apiKey: trimmedKey });
+  }
+
+  private assertModeAndModelEligible(
+    request: ProviderInvocationRequest,
+  ): LiveExecutionMode {
+    if (request.mode === 'synthetic') {
+      throw new ProviderInvocationError(
+        'policy_rejected',
+        'Live Vercel AI provider adapter cannot serve offline synthetic requests',
+        503,
+      );
+    }
+
+    const effectiveMode: LiveExecutionMode =
+      request.mode ?? this.allowedMode ?? 'real_user';
+
+    if (this.allowedMode && effectiveMode !== this.allowedMode) {
+      throw new ProviderInvocationError(
+        'policy_rejected',
+        'Execution mode mismatch for configured Vercel AI provider adapter',
+        503,
+      );
+    }
+
+    const supportedGoogleProvider =
+      request.model.provider_key === 'google' ||
+      (effectiveMode === 'synthetic_live' &&
+        request.model.provider_key === 'google_synthetic_live');
+
+    if (!supportedGoogleProvider) {
+      throw new ProviderInvocationError(
+        'policy_rejected',
+        'Unsupported AI provider key for configured Vercel AI SDK adapter',
+        503,
+      );
+    }
+
+    if (
+      effectiveMode === 'real_user' &&
+      request.model.real_user_data_approved !== true
+    ) {
+      throw new ProviderInvocationError(
+        'policy_rejected',
+        'Model is not approved for real_user execution mode',
+        503,
+      );
+    }
+
+    if (
+      effectiveMode === 'synthetic_live' &&
+      request.model.real_user_data_approved !== false
+    ) {
+      throw new ProviderInvocationError(
+        'policy_rejected',
+        'synthetic_live execution mode requires models with real_user_data_approved=false',
+        503,
+      );
+    }
+
+    return effectiveMode;
   }
 
   async invoke(
     request: ProviderInvocationRequest,
   ): Promise<ProviderInvocationResult> {
-    if (request.mode === 'synthetic') {
-      throw new ProviderInvocationError(
-        'policy_rejected',
-        'Gemini provider adapter cannot serve synthetic requests',
-        503,
-      );
-    }
+    this.assertModeAndModelEligible(request);
 
     const startMs = Date.now();
     const effectiveTimeoutMs =
@@ -387,7 +551,7 @@ export class GeminiProviderAdapter implements ProviderAdapter {
       if (request.signal.aborted) {
         throw new ProviderInvocationError(
           'timeout',
-          'Gemini provider request aborted',
+          'Google Gemini provider request aborted',
           504,
         );
       }
@@ -402,98 +566,89 @@ export class GeminiProviderAdapter implements ProviderAdapter {
         reject(
           new ProviderInvocationError(
             'timeout',
-            'Gemini provider request timed out',
+            'Google Gemini provider request timed out',
             504,
           ),
         );
       }, effectiveTimeoutMs);
     });
 
+    const googleOptions: GoogleGenerativeAIProviderOptions | undefined =
+      FAST_JSON_TASKS.has(request.task)
+        ? {
+            thinkingConfig: buildFastTaskThinkingConfig(
+              request.model.model_identifier,
+            ),
+          }
+        : undefined;
+
     try {
-      const response = await Promise.race([
-        this.client.models.generateContent({
-          model: request.model.model_identifier,
-          contents: request.userEnvelope,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            maxOutputTokens: request.maxOutputUnits,
-            automaticContinuation: false,
-            ...(FAST_JSON_TASKS.has(request.task)
-              ? {
-                  thinkingConfig: buildFastTaskThinkingConfig(
-                    request.model.model_identifier,
-                  ),
-                }
-              : {}),
-            abortSignal: controller.signal,
-          },
-        }),
-        timeoutPromise,
-      ]);
+      let parsedOutput: unknown;
+      let rawTextLength = 0;
+      let usage: Partial<LanguageModelUsage> | undefined;
 
-      const rawText = typeof response.text === 'string' ? response.text : '';
-      const cleaned = stripMarkdownJsonFences(rawText);
-      if (!cleaned) {
-        throw new ProviderInvocationError(
-          'provider_error',
-          'Gemini provider returned empty response',
-          502,
-        );
-      }
-
-      let parsed: unknown;
       try {
-        parsed = JSON.parse(cleaned) as unknown;
-      } catch {
-        throw new ProviderInvocationError(
-          'provider_error',
-          'Gemini provider returned malformed JSON',
-          502,
-        );
+        const result = await Promise.race([
+          generateText({
+            model: this.googleProvider(request.model.model_identifier),
+            system: systemInstruction,
+            prompt: request.userEnvelope,
+            output: Output.json({ name: request.outputSchemaId }),
+            maxOutputTokens: request.maxOutputUnits,
+            maxRetries: 0,
+            abortSignal: controller.signal,
+            ...(googleOptions
+              ? { providerOptions: { google: googleOptions } }
+              : {}),
+          }),
+          timeoutPromise,
+        ]);
+
+        usage = result.usage;
+        const resultText = typeof result.text === 'string' ? result.text : '';
+        if (result.output !== undefined && result.output !== null) {
+          parsedOutput = result.output;
+          rawTextLength =
+            resultText.length || JSON.stringify(result.output).length;
+        } else {
+          parsedOutput = parseJsonResponseText(resultText);
+          rawTextLength = stripMarkdownJsonFences(resultText).length;
+        }
+      } catch (innerError) {
+        // Defensively recover if Gemini wrapped valid JSON in markdown code fences
+        // causing Output.json() to throw NoObjectGeneratedError while preserving raw text.
+        if (
+          !timedOut &&
+          NoObjectGeneratedError.isInstance(innerError) &&
+          typeof innerError.text === 'string' &&
+          innerError.text.trim().length > 0
+        ) {
+          parsedOutput = parseJsonResponseText(innerError.text);
+          rawTextLength = stripMarkdownJsonFences(innerError.text).length;
+          usage = innerError.usage;
+        } else {
+          throw innerError;
+        }
       }
 
-      const promptTokens = response.usageMetadata?.promptTokenCount;
-      const candidateTokens = response.usageMetadata?.candidatesTokenCount;
-      const thoughtTokens = response.usageMetadata?.thoughtsTokenCount;
-
-      const inputUnits =
-        typeof promptTokens === 'number' &&
-        Number.isFinite(promptTokens) &&
-        promptTokens >= 0
-          ? Math.trunc(promptTokens)
-          : Math.max(
-              1,
-              Math.ceil(
-                (systemInstruction.length + request.userEnvelope.length) / 4,
-              ),
-            );
-
-      const validThoughtTokens =
-        typeof thoughtTokens === 'number' &&
-        Number.isFinite(thoughtTokens) &&
-        thoughtTokens >= 0
-          ? Math.trunc(thoughtTokens)
-          : 0;
-
-      const outputUnits =
-        typeof candidateTokens === 'number' &&
-        Number.isFinite(candidateTokens) &&
-        candidateTokens >= 0
-          ? Math.trunc(candidateTokens) + validThoughtTokens
-          : Math.max(1, Math.ceil(cleaned.length / 4)) + validThoughtTokens;
+      const { inputUnits, outputUnits } = extractUsageUnits(
+        usage,
+        systemInstruction.length,
+        request.userEnvelope.length,
+        rawTextLength,
+      );
 
       return {
-        output: parsed,
+        output: parsedOutput,
         inputUnits,
         outputUnits,
         latencyMs: Math.max(1, Date.now() - startMs),
       };
     } catch (error) {
-      const mapped = mapGeminiError(error, timedOut);
+      const mapped = mapVercelAiError(error, timedOut);
       const latencyMs = Math.max(1, Date.now() - startMs);
       this.logger.warn(
-        `Gemini candidate failed model=${request.model.model_identifier} task=${request.task} latencyMs=${latencyMs} kind=${mapped.kind} status=${mapped.statusCode ?? 'unknown'}`,
+        `Vercel AI candidate failed provider=${request.model.provider_key} model=${request.model.model_identifier} task=${request.task} latencyMs=${latencyMs} kind=${mapped.kind} status=${mapped.statusCode ?? 'unknown'}`,
       );
       throw mapped;
     } finally {

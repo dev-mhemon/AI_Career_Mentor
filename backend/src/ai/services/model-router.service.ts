@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DatabaseService } from '../../auth/services/database.service.js';
+import { fail } from '../../common/http.js';
 import { readAiGatewayConfiguration } from '../../config.js';
 import type { AiExecutionMode, AiModelRecord, AiTask } from '../ai.types.js';
 import { CircuitBreakerService } from './circuit-breaker.service.js';
@@ -12,11 +13,14 @@ export interface RouteSelectionResult {
 }
 
 /**
- * Resolves ordered model candidates from `public.ai_models` (`PRD` §47, `C08` §4.3).
+ * Resolves ordered model candidates from `public.ai_models` (`PRD` §47, `C08` §4.3, §18.1).
  *
  * Enforces:
  * - `is_active = true` and `task = ANY(approved_tasks)`
- * - `real_user_data_approved = true` whenever `mode !== 'synthetic'` (fail closed)
+ * - `real_user` mode: `real_user_data_approved = true AND provider_key <> 'synthetic'`
+ * - `synthetic_live` mode: `real_user_data_approved = false AND provider_key <> 'synthetic'`
+ * - `synthetic` mode: offline synthetic execution (unchanged)
+ * - No silent mode switching between `synthetic_live` and `real_user`
  * - Deterministic ordering by `fallback_rank ASC NULLS LAST`, then lowest input price
  * - `CircuitBreakerService` skip for quarantined (`OPEN`) models
  */
@@ -50,6 +54,33 @@ export class ModelRouterService {
     return operation(this.database);
   }
 
+  private resolveEffectiveMode(
+    requestedMode?: AiExecutionMode,
+  ): AiExecutionMode {
+    if (this.defaultMode === 'synthetic_live') {
+      if (requestedMode && requestedMode !== 'synthetic_live') {
+        fail(
+          503,
+          'AI_SERVICE_ERROR',
+          'AI service encountered an error. Please try again later.',
+        );
+      }
+      return 'synthetic_live';
+    }
+
+    if (requestedMode === 'synthetic_live') {
+      fail(
+        503,
+        'AI_SERVICE_ERROR',
+        'AI service encountered an error. Please try again later.',
+      );
+    }
+
+    return (requestedMode ?? this.defaultMode) === 'synthetic'
+      ? 'synthetic'
+      : 'real_user';
+  }
+
   /**
    * Selects active, task-approved, privacy-compliant models ordered by `fallback_rank`
    * and filters out currently quarantined circuit-breaker entries.
@@ -58,14 +89,35 @@ export class ModelRouterService {
     task: AiTask,
     requestedMode?: AiExecutionMode,
   ): Promise<RouteSelectionResult> {
-    const effectiveMode: AiExecutionMode =
-      (requestedMode ?? this.defaultMode) === 'synthetic'
-        ? 'synthetic'
-        : 'real_user';
-    const requireRealUserApproval = effectiveMode !== 'synthetic';
+    const effectiveMode = this.resolveEffectiveMode(requestedMode);
 
-    const rows = await this.runRead((db) =>
-      db.query<AiModelRecord[]>(
+    const rows = await this.runRead((db) => {
+      if (effectiveMode === 'synthetic_live') {
+        return db.query<AiModelRecord[]>(
+          `SELECT id,
+                  provider_key,
+                  model_identifier,
+                  display_name,
+                  input_price_per_m_units::float8 AS input_price_per_m_units,
+                  output_price_per_m_units::float8 AS output_price_per_m_units,
+                  approved_tasks::text[] AS approved_tasks,
+                  real_user_data_approved,
+                  fallback_rank,
+                  is_active
+             FROM public.ai_models
+            WHERE is_active = true
+              AND $1::public.ai_task = ANY(approved_tasks)
+              AND real_user_data_approved = false
+              AND provider_key <> 'synthetic'
+            ORDER BY fallback_rank ASC NULLS LAST,
+                     input_price_per_m_units ASC,
+                     id ASC`,
+          [task],
+        );
+      }
+
+      const requireRealUserApproval = effectiveMode !== 'synthetic';
+      return db.query<AiModelRecord[]>(
         `SELECT id,
                 provider_key,
                 model_identifier,
@@ -79,13 +131,13 @@ export class ModelRouterService {
            FROM public.ai_models
           WHERE is_active = true
             AND $1::public.ai_task = ANY(approved_tasks)
-            AND ($2::boolean = false OR real_user_data_approved = true)
+            AND ($2::boolean = false OR (real_user_data_approved = true AND provider_key <> 'synthetic'))
           ORDER BY fallback_rank ASC NULLS LAST,
                    input_price_per_m_units ASC,
                    id ASC`,
         [task, requireRealUserApproval],
-      ),
-    );
+      );
+    });
 
     const eligible = (rows ?? [])
       .filter((row) => {
@@ -98,8 +150,17 @@ export class ModelRouterService {
         ) {
           return false;
         }
-        if (requireRealUserApproval && row.real_user_data_approved !== true) {
-          return false;
+        if (effectiveMode === 'synthetic_live') {
+          return (
+            row.real_user_data_approved === false &&
+            row.provider_key !== 'synthetic'
+          );
+        }
+        if (effectiveMode === 'real_user') {
+          return (
+            row.real_user_data_approved === true &&
+            row.provider_key !== 'synthetic'
+          );
         }
         return true;
       })

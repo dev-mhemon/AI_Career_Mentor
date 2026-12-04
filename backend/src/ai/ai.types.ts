@@ -26,8 +26,8 @@ export type FeatureKey =
 /** Canonical `public.ui_language` enum values (`001_enums.sql`). */
 export type UiLanguage = 'bn' | 'en' | 'mixed';
 
-/** Gateway execution mode gating `real_user_data_approved` (`PRD` §47). */
-export type AiExecutionMode = 'real_user' | 'synthetic';
+/** Gateway execution mode gating `real_user_data_approved` (`PRD` §47, `C08` §18.1). */
+export type AiExecutionMode = 'real_user' | 'synthetic' | 'synthetic_live';
 
 export interface AiBudgetDto {
   max_input_units: number;

@@ -1057,3 +1057,19 @@ export class UnconfiguredRealUserProviderAdapter implements ProviderAdapter {
     );
   }
 }
+
+/**
+ * Fail-closed provider adapter bound when `AI_EXECUTION_MODE=synthetic_live` and no live provider
+ * credentials are configured, ensuring execution never silently falls back to offline synthetic or real_user mode.
+ */
+export class UnconfiguredSyntheticLiveProviderAdapter implements ProviderAdapter {
+  invoke(): Promise<ProviderInvocationResult> {
+    return Promise.reject(
+      new ProviderInvocationError(
+        'policy_rejected',
+        'No synthetic_live AI provider credentials are configured',
+        503,
+      ),
+    );
+  }
+}

@@ -546,6 +546,12 @@ describe('Public runtime key boundary', () => {
     ).toEqual({
       quotaCacheTtlMs: 5_000,
       executionMode: 'real_user',
+      syntheticLiveApproved: false,
+      syntheticLiveAllowedEmailDomains: [
+        'synthetic.local',
+        'synthetic.invalid',
+      ],
+      syntheticLiveAllowedUserIds: [],
     });
 
     expect(() =>
@@ -592,6 +598,114 @@ describe('Public runtime key boundary', () => {
         AI_EXECUTION_MODE: 'free_tier',
       }),
     ).toThrow('Invalid AI_EXECUTION_MODE');
+
+    // synthetic_live requires explicit opt-in, non-production env, and live credentials
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        NODE_ENV: 'test',
+        AI_EXECUTION_MODE: 'synthetic_live',
+      }),
+    ).toThrow(
+      'AI_SYNTHETIC_LIVE_APPROVED=true is required when AI_EXECUTION_MODE=synthetic_live',
+    );
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        NODE_ENV: 'production',
+        AI_EXECUTION_MODE: 'synthetic_live',
+        AI_SYNTHETIC_LIVE_APPROVED: 'true',
+        GOOGLE_GENERATIVE_AI_API_KEY: 'test-key',
+      }),
+    ).toThrow('AI_EXECUTION_MODE=synthetic_live is forbidden in production');
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        NODE_ENV: 'test',
+        AI_EXECUTION_MODE: 'synthetic_live',
+        AI_SYNTHETIC_LIVE_APPROVED: 'true',
+      }),
+    ).toThrow(
+      'GOOGLE_GENERATIVE_AI_API_KEY (or deprecated GEMINI_API_KEY) is required when AI_EXECUTION_MODE=synthetic_live',
+    );
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        NODE_ENV: 'test',
+        AI_EXECUTION_MODE: 'synthetic_live',
+        AI_SYNTHETIC_LIVE_APPROVED: 'true',
+        GOOGLE_GENERATIVE_AI_API_KEY: 'test-key',
+      }),
+    ).not.toThrow();
+
+    // SEC-01: missing NODE_ENV and prod/live aliases fail closed
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        NODE_ENV: undefined,
+        AI_EXECUTION_MODE: 'synthetic_live',
+        AI_SYNTHETIC_LIVE_APPROVED: 'true',
+        GOOGLE_GENERATIVE_AI_API_KEY: 'test-key',
+      }),
+    ).toThrow(
+      'AI_EXECUTION_MODE=synthetic_live requires NODE_ENV to be explicitly set to development, test, or staging',
+    );
+
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        NODE_ENV: 'development',
+        ENVIRONMENT: 'prod',
+        AI_EXECUTION_MODE: 'synthetic_live',
+        AI_SYNTHETIC_LIVE_APPROVED: 'true',
+        GOOGLE_GENERATIVE_AI_API_KEY: 'test-key',
+      }),
+    ).toThrow('AI_EXECUTION_MODE=synthetic_live is forbidden in production');
+
+    // SEC-03: placeholder identity domains phone.invalid and synthetic.mentor are rejected
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        NODE_ENV: 'test',
+        AI_EXECUTION_MODE: 'synthetic_live',
+        AI_SYNTHETIC_LIVE_APPROVED: 'true',
+        GOOGLE_GENERATIVE_AI_API_KEY: 'test-key',
+        AI_SYNTHETIC_LIVE_ALLOWED_EMAIL_DOMAINS: 'phone.invalid',
+      }),
+    ).toThrow(
+      'Invalid AI_SYNTHETIC_LIVE_ALLOWED_EMAIL_DOMAINS: must use reserved non-routable domains (.local, .invalid, .test, .example)',
+    );
+
+    // SEC-04: non-loopback staging requires explicit AI_SYNTHETIC_LIVE_ALLOWED_USER_IDS
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        NODE_ENV: 'staging',
+        DB_HOST: 'db.staging.supabase.co',
+        AI_EXECUTION_MODE: 'synthetic_live',
+        AI_SYNTHETIC_LIVE_APPROVED: 'true',
+        GOOGLE_GENERATIVE_AI_API_KEY: 'test-key',
+      }),
+    ).toThrow(
+      'AI_SYNTHETIC_LIVE_ALLOWED_USER_IDS is required when AI_EXECUTION_MODE=synthetic_live targets a non-loopback database or Supabase host',
+    );
+
+    // SEC-05: background tech update scheduler is forbidden in synthetic_live mode
+    expect(() =>
+      validateConfiguration({
+        ...base,
+        NODE_ENV: 'test',
+        AI_EXECUTION_MODE: 'synthetic_live',
+        AI_SYNTHETIC_LIVE_APPROVED: 'true',
+        GOOGLE_GENERATIVE_AI_API_KEY: 'test-key',
+        TECH_UPDATE_SCHEDULER_ENABLED: 'true',
+      }),
+    ).toThrow(
+      'TECH_UPDATE_SCHEDULER_ENABLED=true is forbidden when AI_EXECUTION_MODE=synthetic_live',
+    );
   });
 
   it('validates R25 technology update scheduler configuration keys and defaults', () => {
