@@ -222,6 +222,11 @@ export interface AiGatewayConfiguration {
   syntheticLiveAllowedUserIds: readonly string[];
 }
 
+export interface AiModelCooldownConfiguration {
+  baseMs: number;
+  maxMs: number;
+}
+
 export type GoogleAiApiKeySource =
   'GOOGLE_GENERATIVE_AI_API_KEY' | 'GEMINI_API_KEY';
 
@@ -604,6 +609,35 @@ export function readAiGatewayConfiguration(
   };
 }
 
+/**
+ * Reads and validates per-model transient failure cooldown defaults (`R32` Finding #1).
+ * Defaults: `baseMs = 15_000` (`1s..60s`), `maxMs = 120_000` (`5s..600s`, `>= baseMs`).
+ */
+export function readAiModelCooldownConfiguration(
+  source: ConfigLookup,
+): AiModelCooldownConfiguration {
+  const baseMs = readBoundedPositiveInteger(
+    getConfigValue(source, 'AI_MODEL_COOLDOWN_BASE_MS'),
+    'AI_MODEL_COOLDOWN_BASE_MS',
+    15_000,
+    1_000,
+    60_000,
+  );
+  const maxMs = readBoundedPositiveInteger(
+    getConfigValue(source, 'AI_MODEL_COOLDOWN_MAX_MS'),
+    'AI_MODEL_COOLDOWN_MAX_MS',
+    120_000,
+    5_000,
+    600_000,
+  );
+  if (maxMs < baseMs) {
+    throw new Error(
+      'AI_MODEL_COOLDOWN_MAX_MS must be greater than or equal to AI_MODEL_COOLDOWN_BASE_MS',
+    );
+  }
+  return { baseMs, maxMs };
+}
+
 function readOptionalApiKey(
   source: ConfigLookup,
   keyName: GoogleAiApiKeySource,
@@ -872,6 +906,7 @@ export function validateConfiguration(raw: Record<string, unknown>) {
   }
   readJobWorkerConfiguration(raw);
   const aiCfg = readAiGatewayConfiguration(raw);
+  readAiModelCooldownConfiguration(raw);
   const googleAiCfg = readGoogleAiProviderConfiguration(raw);
   if (aiCfg.executionMode === 'synthetic_live') {
     if (!googleAiCfg.apiKey) {

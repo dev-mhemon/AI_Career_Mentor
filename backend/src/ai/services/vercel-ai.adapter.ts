@@ -205,7 +205,27 @@ const TASK_JSON_CONTRACTS: Readonly<Record<AiTask, string>> = {
   ].join('\n'),
 };
 
-function languageDirective(language: UiLanguage): string {
+function buildMentorLanguageDirective(language: UiLanguage): string {
+  const sharedRule =
+    'CURRENT-TURN LANGUAGE PRIORITY: The current turn language strictly governs this reply. Prior conversation history (recent_turns, episodic_summary, context_records) and learner_profile.learning_preference are provided ONLY for semantic context and continuity — NEVER let historical message language override the current turn language. Keep JSON keys and enum values in exact English.';
+  switch (language) {
+    case 'bn':
+      return `${sharedRule} Required response language for THIS turn: "bn" (Bangla). Write "content" primarily in natural Bangla and set "language": "bn". Standard English technical terminology and code snippets may remain in English. Do NOT switch to English prose even if earlier turns were in English.`;
+    case 'mixed':
+      return `${sharedRule} Required response language for THIS turn: "mixed" (Bangla-English code-switching). Write "content" in natural Bangla-English mixed style matching the learner's current message and set "language": "mixed". Preserve technical terminology, code snippets, and contextual continuity regardless of prior turns' language.`;
+    case 'en':
+    default:
+      return `${sharedRule} Required response language for THIS turn: "en" (English). Write "content" strictly in clear English and set "language": "en". Avoid unnecessary Bangla script even when recent_turns or episodic_summary contain Bangla. Preserve technical terminology, code snippets, and contextual continuity from conversation history.`;
+  }
+}
+
+export function buildLanguageDirective(
+  language: UiLanguage,
+  task?: AiTask,
+): string {
+  if (task === 'mentor_chat') {
+    return buildMentorLanguageDirective(language);
+  }
   switch (language) {
     case 'bn':
       return 'Write user-facing prose fields in natural Bengali (bn). Keep JSON keys and enum values in exact English.';
@@ -217,11 +237,13 @@ function languageDirective(language: UiLanguage): string {
   }
 }
 
-function buildSystemInstruction(request: ProviderInvocationRequest): string {
+export function buildSystemInstruction(
+  request: ProviderInvocationRequest,
+): string {
   return [
     request.systemPrompt.trim(),
     `Output schema ID: ${request.outputSchemaId}.`,
-    languageDirective(request.language),
+    buildLanguageDirective(request.language, request.task),
     TASK_JSON_CONTRACTS[request.task],
     'Output strictly raw JSON with no markdown code fences or surrounding commentary.',
   ].join('\n\n');
@@ -298,9 +320,201 @@ function isAbortError(error: unknown): boolean {
   return false;
 }
 
+function parseRetryAfterHeaderValue(
+  rawHeader: string,
+  nowMs: number,
+): number | undefined {
+  const trimmed = rawHeader.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds > 0
+      ? Math.ceil(seconds * 1_000)
+      : undefined;
+  }
+  const parsedDateMs = Date.parse(trimmed);
+  if (Number.isFinite(parsedDateMs)) {
+    const deltaMs = parsedDateMs - nowMs;
+    return deltaMs > 0 ? Math.ceil(deltaMs) : undefined;
+  }
+  return undefined;
+}
+
+function parseGoogleDurationMs(rawDuration: string): number | undefined {
+  const trimmed = rawDuration.trim();
+  const msMatch = /^(\d+(?:\.\d+)?)ms$/i.exec(trimmed);
+  if (msMatch) {
+    const ms = Number(msMatch[1]);
+    return Number.isFinite(ms) && ms > 0 ? Math.ceil(ms) : undefined;
+  }
+  const secMatch = /^(\d+(?:\.\d+)?)s$/i.exec(trimmed);
+  if (secMatch) {
+    const sec = Number(secMatch[1]);
+    return Number.isFinite(sec) && sec > 0 ? Math.ceil(sec * 1_000) : undefined;
+  }
+  return undefined;
+}
+
+function extractRetryDelayFromObject(
+  value: unknown,
+  depth = 0,
+): number | undefined {
+  if (depth > 6 || !value || typeof value !== 'object') {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = extractRetryDelayFromObject(item, depth + 1);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+    return undefined;
+  }
+  const rec = value as Record<string, unknown>;
+  for (const key of ['retryDelay', 'retry_delay']) {
+    const candidate = rec[key];
+    if (typeof candidate === 'string') {
+      const parsed = parseGoogleDurationMs(candidate);
+      if (parsed !== undefined) {
+        return parsed;
+      }
+    } else if (
+      candidate &&
+      typeof candidate === 'object' &&
+      !Array.isArray(candidate)
+    ) {
+      const dur = candidate as { seconds?: unknown; nanos?: unknown };
+      const secs =
+        typeof dur.seconds === 'number' || typeof dur.seconds === 'string'
+          ? Number(dur.seconds)
+          : 0;
+      const nanos =
+        typeof dur.nanos === 'number' || typeof dur.nanos === 'string'
+          ? Number(dur.nanos)
+          : 0;
+      const totalMs = secs * 1_000 + nanos / 1_000_000;
+      if (Number.isFinite(totalMs) && totalMs > 0) {
+        return Math.ceil(totalMs);
+      }
+    }
+  }
+  for (const nestedKey of ['error', 'details', 'data']) {
+    if (nestedKey in rec) {
+      const found = extractRetryDelayFromObject(rec[nestedKey], depth + 1);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts bounded provider retry delay (in milliseconds) from HTTP `Retry-After` headers
+ * (delta-seconds or RFC 9110 HTTP-date) or Google `RetryInfo.retryDelay` payload metadata.
+ * Never returns raw payload strings.
+ */
+export function extractProviderRetryAfterMs(
+  error: unknown,
+  nowMs = Date.now(),
+): number | undefined {
+  const unwrapped = unwrapSdkError(error);
+  if (!unwrapped || typeof unwrapped !== 'object') {
+    return undefined;
+  }
+  const rec = unwrapped as Record<string, unknown>;
+
+  // 1. HTTP Retry-After header (APICallError.responseHeaders or generic headers)
+  const rawHeaders = rec.responseHeaders ?? rec.headers;
+  if (rawHeaders && typeof rawHeaders === 'object') {
+    const entries =
+      typeof (rawHeaders as { entries?: unknown }).entries === 'function'
+        ? Array.from(
+            (rawHeaders as { entries(): Iterable<[string, string]> }).entries(),
+          )
+        : Object.entries(rawHeaders as Record<string, unknown>);
+    for (const [key, value] of entries) {
+      if (key.toLowerCase() === 'retry-after') {
+        const headerVal = Array.isArray(value) ? value[0] : value;
+        if (typeof headerVal === 'string') {
+          const parsed = parseRetryAfterHeaderValue(headerVal, nowMs);
+          if (parsed !== undefined) {
+            return parsed;
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Structured Google RetryInfo metadata (`data` or JSON `responseBody`)
+  const fromObject = extractRetryDelayFromObject(rec);
+  if (fromObject !== undefined) {
+    return fromObject;
+  }
+
+  if (typeof rec.responseBody === 'string' && rec.responseBody.trim()) {
+    try {
+      const parsedBody = JSON.parse(rec.responseBody) as unknown;
+      const fromBody = extractRetryDelayFromObject(parsedBody);
+      if (fromBody !== undefined) {
+        return fromBody;
+      }
+    } catch {
+      const regexMatch = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?(?:ms|s))"/i.exec(
+        rec.responseBody,
+      );
+      if (regexMatch) {
+        return parseGoogleDurationMs(regexMatch[1]);
+      }
+    }
+  }
+
+  return undefined;
+}
+
+const TRANSIENT_NETWORK_ERROR_PATTERN =
+  /\b(?:ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_SOCKET|fetch\s+failed|socket\s+hang\s+up|network\s+error|connection\s+reset)\b/i;
+
+function isTransientNetworkError(error: unknown, depth = 0): boolean {
+  if (depth > 4 || !error) {
+    return false;
+  }
+  if (error instanceof Error) {
+    if (
+      TRANSIENT_NETWORK_ERROR_PATTERN.test(`${error.name} ${error.message}`)
+    ) {
+      return true;
+    }
+    const cause = (error as { cause?: unknown }).cause;
+    if (cause && isTransientNetworkError(cause, depth + 1)) {
+      return true;
+    }
+  }
+  if (typeof error === 'object') {
+    const rec = error as Record<string, unknown>;
+    for (const field of ['code', 'errno', 'message', 'name']) {
+      const val = rec[field];
+      if (
+        typeof val === 'string' &&
+        TRANSIENT_NETWORK_ERROR_PATTERN.test(val)
+      ) {
+        return true;
+      }
+    }
+    if (rec.cause && isTransientNetworkError(rec.cause, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function mapVercelAiError(
   error: unknown,
   timedOut: boolean,
+  nowMs = Date.now(),
 ): ProviderInvocationError {
   if (error instanceof ProviderInvocationError) {
     return error;
@@ -311,11 +525,15 @@ function mapVercelAiError(
     return unwrapped;
   }
 
+  const retryAfterMs = extractProviderRetryAfterMs(unwrapped, nowMs);
+
   if (timedOut || isAbortError(unwrapped)) {
     return new ProviderInvocationError(
       'timeout',
       'Google Gemini provider request timed out',
       504,
+      undefined,
+      { classification: 'timeout', retryAfterMs },
     );
   }
 
@@ -324,6 +542,8 @@ function mapVercelAiError(
       'provider_error',
       'Google Gemini provider returned malformed JSON',
       502,
+      undefined,
+      { classification: 'provider_5xx' },
     );
   }
 
@@ -335,6 +555,8 @@ function mapVercelAiError(
       'rate_limit',
       'Google Gemini provider rate limit reached',
       429,
+      undefined,
+      { classification: 'rate_limit', retryAfterMs },
     );
   }
 
@@ -343,6 +565,8 @@ function mapVercelAiError(
       'rate_limit',
       'Google Gemini provider temporarily unavailable',
       503,
+      undefined,
+      { classification: 'provider_unavailable', retryAfterMs },
     );
   }
 
@@ -355,6 +579,22 @@ function mapVercelAiError(
       'provider_error',
       'Google Gemini provider authentication failed',
       status ?? 401,
+      undefined,
+      { classification: 'auth_error' },
+    );
+  }
+
+  if (
+    status === 400 ||
+    status === 422 ||
+    /INVALID_ARGUMENT|FAILED_PRECONDITION/i.test(text)
+  ) {
+    return new ProviderInvocationError(
+      'provider_error',
+      'Google Gemini provider rejected invalid request',
+      status ?? 400,
+      undefined,
+      { classification: 'invalid_request' },
     );
   }
 
@@ -363,6 +603,18 @@ function mapVercelAiError(
       'timeout',
       'Google Gemini provider request timed out',
       504,
+      undefined,
+      { classification: 'timeout', retryAfterMs },
+    );
+  }
+
+  if (status === undefined && isTransientNetworkError(unwrapped)) {
+    return new ProviderInvocationError(
+      'provider_error',
+      'Google Gemini provider transient network failure',
+      502,
+      undefined,
+      { classification: 'network_error', retryAfterMs },
     );
   }
 
@@ -370,6 +622,8 @@ function mapVercelAiError(
     'provider_error',
     'Google Gemini provider invocation failed',
     status ?? 502,
+    undefined,
+    { classification: 'provider_5xx' },
   );
 }
 
@@ -648,7 +902,7 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
       const mapped = mapVercelAiError(error, timedOut);
       const latencyMs = Math.max(1, Date.now() - startMs);
       this.logger.warn(
-        `Vercel AI candidate failed provider=${request.model.provider_key} model=${request.model.model_identifier} task=${request.task} latencyMs=${latencyMs} kind=${mapped.kind} status=${mapped.statusCode ?? 'unknown'}`,
+        `Vercel AI candidate failed provider=${request.model.provider_key} model=${request.model.model_identifier} task=${request.task} latencyMs=${latencyMs} kind=${mapped.kind} classification=${mapped.classification} status=${mapped.statusCode ?? 'unknown'} retryAfterMs=${mapped.retryAfterMs ?? 'none'}`,
       );
       throw mapped;
     } finally {

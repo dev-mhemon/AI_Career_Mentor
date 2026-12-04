@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { PrivacyRetentionService } from '../../account/services/privacy-retention.service.js';
+import type { UiLanguage } from '../../ai/ai.types.js';
 import { redactPiiText } from '../../ai/services/context-builder.service.js';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import type { ConversationContextType } from '../dto/mentor.dto.js';
@@ -24,6 +25,7 @@ export interface AssembleMentorContextInput {
   userId: string;
   conversation: MentorConversationScope;
   currentUserMessageId: string;
+  currentTurnLanguage?: UiLanguage;
   now?: Date;
 }
 
@@ -439,6 +441,14 @@ export class MentorContextAssemblerService {
             ? truncateSafe(conversation.title, 200)
             : null,
         },
+        ...(input.currentTurnLanguage
+          ? {
+              current_turn_language: {
+                required_language: input.currentTurnLanguage,
+                history_language_override_forbidden: true,
+              },
+            }
+          : {}),
         learner_profile: profile
           ? {
               current_role: profile.current_role_title

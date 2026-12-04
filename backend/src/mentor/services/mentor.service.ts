@@ -57,6 +57,30 @@ function assertValidCursorTimestamptz(raw: string): string {
   return trimmed;
 }
 
+const SUPPORTED_UI_LANGUAGES: ReadonlySet<string> = new Set<UiLanguage>([
+  'bn',
+  'en',
+  'mixed',
+]);
+
+/**
+ * Resolves the response language for the current mentor turn (`R32` Finding #2):
+ * 1. Explicit supported language (`'en' | 'bn' | 'mixed'`) supplied with the current request takes priority.
+ * 2. Otherwise infer strictly from the current user message text — NEVER from historical turns or profile preferences.
+ */
+export function resolveMentorTurnLanguage(
+  currentMessage: string,
+  explicitLanguage?: string | null,
+): UiLanguage {
+  if (typeof explicitLanguage === 'string') {
+    const normalized = explicitLanguage.trim().toLowerCase();
+    if (SUPPORTED_UI_LANGUAGES.has(normalized)) {
+      return normalized as UiLanguage;
+    }
+  }
+  return detectUiLanguage(currentMessage);
+}
+
 const MENTOR_CHAT_SCHEMA_ID = 'mentor_chat.v1';
 const MENTOR_CHAT_TIMEOUT_MS = 10_000;
 const MENTOR_CHAT_MAX_INPUT_UNITS = 8_000;
@@ -750,7 +774,7 @@ export class MentorService {
   async sendMessage(
     rawUserId: string,
     dto: MessageRequestDTO,
-    options: { signal?: AbortSignal; now?: Date } = {},
+    options: { signal?: AbortSignal; now?: Date; language?: UiLanguage } = {},
   ): Promise<MessageResponseDTO> {
     const userId = this.assertValidUserId(rawUserId);
 
@@ -840,9 +864,12 @@ export class MentorService {
     conversationId: string,
     clientMessageId: string,
     trimmedContent: string,
-    options: { signal?: AbortSignal; now?: Date },
+    options: { signal?: AbortSignal; now?: Date; language?: UiLanguage },
   ): Promise<MessageResponseDTO> {
-    const detectedLanguage = detectUiLanguage(trimmedContent);
+    const resolvedLanguage = resolveMentorTurnLanguage(
+      trimmedContent,
+      options.language,
+    );
 
     const retentionDays = this.privacyRetention.getMentorMessageRetentionDays();
 
@@ -950,7 +977,9 @@ export class MentorService {
             kind: 'proceed',
             conversation,
             userMessageId: existingUserMsg.id,
-            userLanguage: existingUserMsg.language,
+            userLanguage: options.language
+              ? resolvedLanguage
+              : existingUserMsg.language,
             preflightNow: tx1Now,
           };
         }
@@ -982,7 +1011,7 @@ export class MentorService {
             conversationId,
             userId,
             trimmedContent,
-            detectedLanguage,
+            resolvedLanguage,
             clientMessageId,
             retentionDays,
           ],
@@ -998,7 +1027,7 @@ export class MentorService {
           kind: 'proceed',
           conversation,
           userMessageId: insertedUser.id,
-          userLanguage: detectedLanguage,
+          userLanguage: resolvedLanguage,
           preflightNow: tx1Now,
         };
       },
@@ -1019,6 +1048,7 @@ export class MentorService {
         title: preflight.conversation.title,
       },
       currentUserMessageId: preflight.userMessageId,
+      currentTurnLanguage: preflight.userLanguage,
       ...(options.now ? { now: options.now } : {}),
     });
 

@@ -24,7 +24,9 @@ import { PromptManagerService } from './prompt-manager.service.js';
 import {
   AI_PROVIDER_ADAPTER,
   ProviderInvocationError,
+  isTransientCooldownClassification,
   type ProviderAdapter,
+  type ProviderFailureClassification,
   type ProviderInvocationResult,
 } from './provider.adapter.js';
 import { QuotaGuardService } from './quota-guard.service.js';
@@ -232,6 +234,19 @@ export class AiGatewayService {
       }
 
       if (route.candidates.length === 0) {
+        const allSkippedByCooldown =
+          typeof route.cooldownSkippedCount === 'number' &&
+          route.cooldownSkippedCount > 0 &&
+          route.cooldownSkippedCount === route.quarantinedCount;
+        if (allSkippedByCooldown) {
+          fail(
+            503,
+            'AI_BUDGET_EXHAUSTED',
+            'AI capacity is temporarily unavailable. Existing data remains accessible.',
+            undefined,
+            true,
+          );
+        }
         fail(
           502,
           'AI_SERVICE_ERROR',
@@ -251,7 +266,15 @@ export class AiGatewayService {
       let chosenModel = route.candidates[0];
       let chosenCanaryToken: string | null = null;
       let chosenGeneration: number | undefined;
-      let fallbackUsed = route.quarantinedCount > 0;
+      const skippedHigherRankCount =
+        route.skippedHigherRankCount ?? route.quarantinedCount;
+      let fallbackUsed = skippedHigherRankCount > 0;
+      const failedAttempts: Array<{
+        failedModel: string;
+        classification: ProviderFailureClassification;
+        cooldownActivated: boolean;
+        cooldownMs: number;
+      }> = [];
 
       const gatewayDeadlineMs = Date.now() + request.budget.timeout_ms;
 
@@ -332,24 +355,79 @@ export class AiGatewayService {
           }
           if (error instanceof ProviderInvocationError) {
             lastFailureKind = error.kind;
-            if (error.kind === 'timeout' || error.kind === 'provider_error') {
-              this.circuitBreaker.recordFailure(
+            const classification = error.classification;
+
+            if (isTransientCooldownClassification(classification)) {
+              const cooldown = this.circuitBreaker.recordTransientCooldown(
                 candidate.id,
-                admission.canaryToken,
-                admission.generation,
+                classification,
+                {
+                  retryAfterMs: error.retryAfterMs,
+                  canaryToken: admission.canaryToken,
+                  generation: admission.generation,
+                },
+              );
+              failedAttempts.push({
+                failedModel: candidate.model_identifier,
+                classification,
+                cooldownActivated: cooldown.activated,
+                cooldownMs: cooldown.cooldownMs,
+              });
+              this.logger.warn(
+                `AI candidate transient failure task=${task} failedModel=${candidate.model_identifier} classification=${classification} status=${error.statusCode ?? 'unknown'} cooldownActivated=${cooldown.activated} cooldownMs=${cooldown.cooldownMs} consecutiveFailures=${cooldown.consecutiveFailures}`,
               );
               continue;
             }
-            this.circuitBreaker.releaseCanary(
-              candidate.id,
-              admission.canaryToken,
-            );
+
+            if (
+              classification === 'invalid_request' ||
+              classification === 'auth_error'
+            ) {
+              this.circuitBreaker.releaseCanary(
+                candidate.id,
+                admission.canaryToken,
+              );
+              failedAttempts.push({
+                failedModel: candidate.model_identifier,
+                classification,
+                cooldownActivated: false,
+                cooldownMs: 0,
+              });
+              this.logger.warn(
+                `AI candidate non-transient failure task=${task} failedModel=${candidate.model_identifier} classification=${classification} status=${error.statusCode ?? 'unknown'} cooldownActivated=false`,
+              );
+              break;
+            }
+
             if (
               error.kind === 'policy_rejected' ||
               error.kind === 'budget_exceeded'
             ) {
+              this.circuitBreaker.releaseCanary(
+                candidate.id,
+                admission.canaryToken,
+              );
+              failedAttempts.push({
+                failedModel: candidate.model_identifier,
+                classification,
+                cooldownActivated: false,
+                cooldownMs: 0,
+              });
               break;
             }
+
+            // Generic 5xx server failure follows C08 §14.2 5-failure/60s circuit breaker.
+            this.circuitBreaker.recordFailure(
+              candidate.id,
+              admission.canaryToken,
+              admission.generation,
+            );
+            failedAttempts.push({
+              failedModel: candidate.model_identifier,
+              classification,
+              cooldownActivated: false,
+              cooldownMs: 0,
+            });
             continue;
           }
           lastFailureKind = 'provider_error';
@@ -358,6 +436,12 @@ export class AiGatewayService {
             admission.canaryToken,
             admission.generation,
           );
+          failedAttempts.push({
+            failedModel: candidate.model_identifier,
+            classification: 'provider_5xx',
+            cooldownActivated: false,
+            cooldownMs: 0,
+          });
         }
       }
 
@@ -450,6 +534,21 @@ export class AiGatewayService {
         chosenCanaryToken,
         chosenGeneration,
       );
+
+      if (fallbackUsed) {
+        const attemptSummary =
+          failedAttempts.length > 0
+            ? failedAttempts
+                .map(
+                  (a) =>
+                    `${a.failedModel}:${a.classification}:cooldown=${a.cooldownActivated}(${a.cooldownMs}ms)`,
+                )
+                .join(',')
+            : 'skipped_prior_cooldown_or_quarantine';
+        this.logger.log(
+          `AI fallback selected task=${task} selectedModel=${chosenModel.model_identifier} fallbackUsed=true skippedHigherRank=${skippedHigherRankCount} failedAttempts=${attemptSummary}`,
+        );
+      }
 
       const estimatedCost = Number(
         (

@@ -348,7 +348,8 @@ describe('ModelRouterService & CircuitBreakerService (Approval Gate, Fallback & 
     expect(primaryRes.model_id).toBe(PRIMARY_MODEL_ID);
     expect(circuitBreaker.isAvailable(SECONDARY_MODEL_ID)).toBe(true);
 
-    // Rate-limited HALF_OPEN canary releases its slot instead of deadlocking
+    // Rate-limited HALF_OPEN canary activates bounded transient cooldown (honoring Retry-After: 30s)
+    // and releases its canary slot so it becomes available again upon cooldown expiry without deadlocking.
     modelsFromDb = [SECONDARY_APPROVED];
     syntheticAdapter.setModelRule(SECONDARY_MODEL_ID, 'rate_limit');
     await expect(
@@ -367,6 +368,13 @@ describe('ModelRouterService & CircuitBreakerService (Approval Gate, Fallback & 
       }),
     ).rejects.toBeInstanceOf(HttpException);
     expect(circuitBreaker.getState(SECONDARY_MODEL_ID)).toBe('HALF_OPEN');
+    expect(circuitBreaker.isInCooldown(SECONDARY_MODEL_ID)).toBe(true);
+    expect(circuitBreaker.isAvailable(SECONDARY_MODEL_ID)).toBe(false);
+
+    // Once the 30s Retry-After cooldown expires, the released HALF_OPEN canary slot is immediately available again
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(circuitBreaker.getState(SECONDARY_MODEL_ID)).toBe('HALF_OPEN');
+    expect(circuitBreaker.isInCooldown(SECONDARY_MODEL_ID)).toBe(false);
     expect(circuitBreaker.isAvailable(SECONDARY_MODEL_ID)).toBe(true);
   });
 

@@ -47,19 +47,112 @@ export type ProviderErrorKind =
   | 'policy_rejected'
   | 'budget_exceeded';
 
+export type TransientCooldownReason =
+  'rate_limit' | 'provider_unavailable' | 'timeout' | 'network_error';
+
+export type ProviderFailureClassification =
+  | TransientCooldownReason
+  | 'provider_5xx'
+  | 'invalid_request'
+  | 'auth_error'
+  | 'policy_rejected'
+  | 'budget_exceeded';
+
+const TRANSIENT_COOLDOWN_CLASSIFICATIONS: ReadonlySet<ProviderFailureClassification> =
+  new Set<TransientCooldownReason>([
+    'rate_limit',
+    'provider_unavailable',
+    'timeout',
+    'network_error',
+  ]);
+
+/** Returns true when a provider failure classification should trigger per-model transient cooldown. */
+export function isTransientCooldownClassification(
+  classification: ProviderFailureClassification,
+): classification is TransientCooldownReason {
+  return TRANSIENT_COOLDOWN_CLASSIFICATIONS.has(classification);
+}
+
+function inferFailureClassification(
+  kind: ProviderErrorKind,
+  statusCode?: number,
+): ProviderFailureClassification {
+  switch (kind) {
+    case 'timeout':
+      return 'timeout';
+    case 'rate_limit':
+      return statusCode === 503 ? 'provider_unavailable' : 'rate_limit';
+    case 'policy_rejected':
+      return 'policy_rejected';
+    case 'budget_exceeded':
+      return 'budget_exceeded';
+    case 'provider_error':
+    default:
+      if (statusCode === 401 || statusCode === 403) {
+        return 'auth_error';
+      }
+      if (statusCode === 400 || statusCode === 422) {
+        return 'invalid_request';
+      }
+      if (statusCode === 503) {
+        return 'provider_unavailable';
+      }
+      if (statusCode === 429) {
+        return 'rate_limit';
+      }
+      if (statusCode === 408 || statusCode === 504) {
+        return 'timeout';
+      }
+      return 'provider_5xx';
+  }
+}
+
+export interface ProviderInvocationErrorOptions {
+  classification?: ProviderFailureClassification;
+  retryAfterMs?: number;
+}
+
 /**
- * Typed provider failure surfaced internally to `AiGatewayService` for circuit breaking and failover.
- * Never forwarded verbatim to clients.
+ * Typed provider failure surfaced internally to `AiGatewayService` for circuit breaking,
+ * per-model transient cooldown, and failover. Never forwarded verbatim to clients.
  */
 export class ProviderInvocationError extends Error {
+  public readonly classification: ProviderFailureClassification;
+  public readonly retryAfterMs?: number;
+  public readonly retryAfterSeconds?: number;
+
   constructor(
     public readonly kind: ProviderErrorKind,
     message: string,
     public readonly statusCode?: number,
-    public readonly retryAfterSeconds?: number,
+    retryAfterSeconds?: number,
+    options?: ProviderInvocationErrorOptions,
   ) {
     super(message);
     this.name = 'ProviderInvocationError';
+    this.classification =
+      options?.classification ?? inferFailureClassification(kind, statusCode);
+    const explicitMs =
+      typeof options?.retryAfterMs === 'number' &&
+      Number.isFinite(options.retryAfterMs) &&
+      options.retryAfterMs > 0
+        ? Math.ceil(options.retryAfterMs)
+        : undefined;
+    const secondsMs =
+      typeof retryAfterSeconds === 'number' &&
+      Number.isFinite(retryAfterSeconds) &&
+      retryAfterSeconds > 0
+        ? Math.ceil(retryAfterSeconds * 1000)
+        : undefined;
+    this.retryAfterMs = explicitMs ?? secondsMs;
+    this.retryAfterSeconds =
+      typeof retryAfterSeconds === 'number' &&
+      Number.isFinite(retryAfterSeconds) &&
+      retryAfterSeconds > 0
+        ? retryAfterSeconds
+        : this.retryAfterMs !== undefined
+          ? Math.ceil(this.retryAfterMs / 1000)
+          : undefined;
   }
 }
 
@@ -751,7 +844,12 @@ export function buildSyntheticMentorChat(
 ): MentorChatOutput {
   const latestRaw = extractLatestMentorMessage(userEnvelope);
   const latestNfc = latestRaw.normalize('NFC');
-  const language = detectMentorLanguage(latestNfc, requestedLanguage);
+  const language: UiLanguage =
+    requestedLanguage === 'bn' ||
+    requestedLanguage === 'en' ||
+    requestedLanguage === 'mixed'
+      ? requestedLanguage
+      : detectMentorLanguage(latestNfc, 'en');
 
   // 1. Personal distress / crisis safety redirection (PRD §37)
   if (isPersonalDistressEn(latestNfc) || isPersonalDistressBn(latestNfc)) {

@@ -10,6 +10,8 @@ export interface RouteSelectionResult {
   candidates: AiModelRecord[];
   totalApprovedCount: number;
   quarantinedCount: number;
+  cooldownSkippedCount?: number;
+  skippedHigherRankCount?: number;
 }
 
 /**
@@ -180,6 +182,8 @@ export class ModelRouterService {
 
     const candidates: AiModelRecord[] = [];
     let quarantinedCount = 0;
+    let cooldownSkippedCount = 0;
+    let skippedHigherRankCount = 0;
 
     for (const model of eligible) {
       if (this.circuitBreaker.isAvailable(model.id)) {
@@ -190,6 +194,15 @@ export class ModelRouterService {
         });
       } else {
         quarantinedCount += 1;
+        if (candidates.length === 0) {
+          skippedHigherRankCount += 1;
+        }
+        if (
+          typeof this.circuitBreaker.isInCooldown === 'function' &&
+          this.circuitBreaker.isInCooldown(model.id)
+        ) {
+          cooldownSkippedCount += 1;
+        }
       }
     }
 
@@ -197,6 +210,8 @@ export class ModelRouterService {
       candidates,
       totalApprovedCount: eligible.length,
       quarantinedCount,
+      cooldownSkippedCount,
+      skippedHigherRankCount,
     };
   }
 }
