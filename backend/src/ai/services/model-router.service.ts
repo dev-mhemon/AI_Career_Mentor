@@ -11,7 +11,10 @@ export interface RouteSelectionResult {
   totalApprovedCount: number;
   quarantinedCount: number;
   cooldownSkippedCount?: number;
+  probeInFlightSkippedCount?: number;
   skippedHigherRankCount?: number;
+  eligibleModelIds?: string[];
+  retryAfterSeconds?: number;
 }
 
 /**
@@ -181,11 +184,15 @@ export class ModelRouterService {
       });
 
     const candidates: AiModelRecord[] = [];
+    const eligibleModelIds: string[] = [];
     let quarantinedCount = 0;
     let cooldownSkippedCount = 0;
+    let probeInFlightSkippedCount = 0;
     let skippedHigherRankCount = 0;
+    let minCooldownRemainingMs = Number.POSITIVE_INFINITY;
 
     for (const model of eligible) {
+      eligibleModelIds.push(model.id);
       if (this.circuitBreaker.isAvailable(model.id)) {
         candidates.push({
           ...model,
@@ -197,21 +204,54 @@ export class ModelRouterService {
         if (candidates.length === 0) {
           skippedHigherRankCount += 1;
         }
-        if (
-          typeof this.circuitBreaker.isInCooldown === 'function' &&
-          this.circuitBreaker.isInCooldown(model.id)
-        ) {
+        const reason =
+          typeof this.circuitBreaker.getUnavailabilityReason === 'function'
+            ? this.circuitBreaker.getUnavailabilityReason(model.id)
+            : typeof this.circuitBreaker.isInCooldown === 'function' &&
+                this.circuitBreaker.isInCooldown(model.id)
+              ? 'cooldown_active'
+              : null;
+
+        if (reason === 'cooldown_active') {
           cooldownSkippedCount += 1;
+          if (typeof this.circuitBreaker.getCooldownState === 'function') {
+            const remainingMs = this.circuitBreaker.getCooldownState(
+              model.id,
+            ).remainingMs;
+            if (remainingMs > 0) {
+              minCooldownRemainingMs = Math.min(
+                minCooldownRemainingMs,
+                remainingMs,
+              );
+            }
+          }
+        } else if (
+          reason === 'cooldown_probe_in_flight' ||
+          reason === 'half_open_probe_in_flight'
+        ) {
+          probeInFlightSkippedCount += 1;
         }
       }
     }
+
+    const retryAfterSeconds =
+      candidates.length === 0 &&
+      quarantinedCount > 0 &&
+      cooldownSkippedCount === quarantinedCount &&
+      Number.isFinite(minCooldownRemainingMs) &&
+      minCooldownRemainingMs > 0
+        ? Math.max(1, Math.ceil(minCooldownRemainingMs / 1_000))
+        : undefined;
 
     return {
       candidates,
       totalApprovedCount: eligible.length,
       quarantinedCount,
       cooldownSkippedCount,
+      probeInFlightSkippedCount,
       skippedHigherRankCount,
+      eligibleModelIds,
+      retryAfterSeconds,
     };
   }
 }

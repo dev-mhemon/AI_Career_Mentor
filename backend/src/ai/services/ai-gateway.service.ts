@@ -171,6 +171,48 @@ export class AiGatewayService {
     return request.task as AiTask;
   }
 
+  private isTemporarilyUnavailableByCooldownOrProbe(modelId: string): boolean {
+    if (typeof this.circuitBreaker.getUnavailabilityReason === 'function') {
+      const reason = this.circuitBreaker.getUnavailabilityReason(modelId);
+      return (
+        reason === 'cooldown_active' ||
+        reason === 'cooldown_probe_in_flight' ||
+        reason === 'half_open_probe_in_flight'
+      );
+    }
+    return (
+      typeof this.circuitBreaker.isInCooldown === 'function' &&
+      this.circuitBreaker.isInCooldown(modelId)
+    );
+  }
+
+  /**
+   * Computes bounded `retryAfterSeconds` ONLY when every eligible model in the pool
+   * is actively cooling down with a known positive remaining delay. Never invents
+   * artificial retry durations when any model is actively probing or healthy.
+   */
+  private computePoolCooldownRetryAfterSeconds(
+    modelIds: readonly string[],
+  ): number | undefined {
+    if (
+      modelIds.length === 0 ||
+      typeof this.circuitBreaker.getCooldownState !== 'function'
+    ) {
+      return undefined;
+    }
+    let minRemainingMs = Number.POSITIVE_INFINITY;
+    for (const modelId of modelIds) {
+      const state = this.circuitBreaker.getCooldownState(modelId);
+      if (!state.active || state.remainingMs <= 0) {
+        return undefined;
+      }
+      minRemainingMs = Math.min(minRemainingMs, state.remainingMs);
+    }
+    return Number.isFinite(minRemainingMs) && minRemainingMs > 0
+      ? Math.max(1, Math.ceil(minRemainingMs / 1_000))
+      : undefined;
+  }
+
   /**
    * Executes one AI workflow through quota guard -> prompt SHA-256 verification ->
    * PII-redacted/injection-isolated context -> approved model routing -> circuit breaker fallback ->
@@ -214,6 +256,7 @@ export class AiGatewayService {
         dbRequestId,
       );
     let reservationSettled = false;
+    let activeProbe: { modelId: string; canaryToken: string } | null = null;
 
     try {
       const prompt = await this.promptManager.resolvePrompt(task, outputSchema);
@@ -234,17 +277,24 @@ export class AiGatewayService {
       }
 
       if (route.candidates.length === 0) {
-        const allSkippedByCooldown =
-          typeof route.cooldownSkippedCount === 'number' &&
-          route.cooldownSkippedCount > 0 &&
-          route.cooldownSkippedCount === route.quarantinedCount;
-        if (allSkippedByCooldown) {
+        const cooldownOrProbeSkippedCount =
+          (typeof route.cooldownSkippedCount === 'number'
+            ? route.cooldownSkippedCount
+            : 0) +
+          (typeof route.probeInFlightSkippedCount === 'number'
+            ? route.probeInFlightSkippedCount
+            : 0);
+        const allSkippedByCooldownOrProbe =
+          cooldownOrProbeSkippedCount > 0 &&
+          cooldownOrProbeSkippedCount === route.quarantinedCount;
+        if (allSkippedByCooldownOrProbe) {
           fail(
             503,
             'AI_BUDGET_EXHAUSTED',
             'AI capacity is temporarily unavailable. Existing data remains accessible.',
             undefined,
             true,
+            route.retryAfterSeconds,
           );
         }
         fail(
@@ -269,6 +319,11 @@ export class AiGatewayService {
       const skippedHigherRankCount =
         route.skippedHigherRankCount ?? route.quarantinedCount;
       let fallbackUsed = skippedHigherRankCount > 0;
+      let providerAttempts = 0;
+      let admissionDeniedCount = 0;
+      let admissionDeniedByCooldownOrProbeCount = 0;
+      const eligibleModelIds =
+        route.eligibleModelIds ?? route.candidates.map((c) => c.id);
       const failedAttempts: Array<{
         failedModel: string;
         classification: ProviderFailureClassification;
@@ -292,8 +347,15 @@ export class AiGatewayService {
         const admission = this.circuitBreaker.acquireAttempt(candidate.id);
         if (!admission.allowed) {
           fallbackUsed = true;
+          admissionDeniedCount += 1;
+          if (this.isTemporarilyUnavailableByCooldownOrProbe(candidate.id)) {
+            admissionDeniedByCooldownOrProbeCount += 1;
+          }
           continue;
         }
+        activeProbe = admission.canaryToken
+          ? { modelId: candidate.id, canaryToken: admission.canaryToken }
+          : null;
         chosenModel = candidate;
         chosenCanaryToken = admission.canaryToken;
         chosenGeneration = admission.generation;
@@ -307,6 +369,7 @@ export class AiGatewayService {
                 candidate.id,
                 admission.canaryToken,
               );
+              activeProbe = null;
               throw touchError;
             }
           }
@@ -318,6 +381,7 @@ export class AiGatewayService {
             candidate.id,
             admission.canaryToken,
           );
+          activeProbe = null;
           lastFailureKind = 'timeout';
           break;
         }
@@ -328,6 +392,7 @@ export class AiGatewayService {
           postTouchRemainingMs,
           remainingCandidates,
         );
+        providerAttempts += 1;
 
         try {
           lastInvocation = await this.providerAdapter.invoke({
@@ -350,6 +415,7 @@ export class AiGatewayService {
               candidate.id,
               admission.canaryToken,
             );
+            activeProbe = null;
             lastFailureKind = 'timeout';
             break;
           }
@@ -367,6 +433,7 @@ export class AiGatewayService {
                   generation: admission.generation,
                 },
               );
+              activeProbe = null;
               failedAttempts.push({
                 failedModel: candidate.model_identifier,
                 classification,
@@ -387,6 +454,7 @@ export class AiGatewayService {
                 candidate.id,
                 admission.canaryToken,
               );
+              activeProbe = null;
               failedAttempts.push({
                 failedModel: candidate.model_identifier,
                 classification,
@@ -407,6 +475,7 @@ export class AiGatewayService {
                 candidate.id,
                 admission.canaryToken,
               );
+              activeProbe = null;
               failedAttempts.push({
                 failedModel: candidate.model_identifier,
                 classification,
@@ -422,6 +491,7 @@ export class AiGatewayService {
               admission.canaryToken,
               admission.generation,
             );
+            activeProbe = null;
             failedAttempts.push({
               failedModel: candidate.model_identifier,
               classification,
@@ -436,6 +506,7 @@ export class AiGatewayService {
             admission.canaryToken,
             admission.generation,
           );
+          activeProbe = null;
           failedAttempts.push({
             failedModel: candidate.model_identifier,
             classification: 'provider_5xx',
@@ -455,16 +526,32 @@ export class AiGatewayService {
             true,
           );
         }
+        const routeSkippedByCooldownOrProbe =
+          (typeof route.cooldownSkippedCount === 'number'
+            ? route.cooldownSkippedCount
+            : 0) +
+          (typeof route.probeInFlightSkippedCount === 'number'
+            ? route.probeInFlightSkippedCount
+            : 0);
+        const allCandidatesTemporarilyUnavailable =
+          providerAttempts === 0 &&
+          admissionDeniedCount > 0 &&
+          admissionDeniedByCooldownOrProbeCount === admissionDeniedCount &&
+          routeSkippedByCooldownOrProbe === route.quarantinedCount;
         if (
+          allCandidatesTemporarilyUnavailable ||
           lastFailureKind === 'rate_limit' ||
           lastFailureKind === 'budget_exceeded'
         ) {
+          const retryAfterSeconds =
+            this.computePoolCooldownRetryAfterSeconds(eligibleModelIds);
           fail(
             503,
             'AI_BUDGET_EXHAUSTED',
             'AI capacity is temporarily unavailable. Existing data remains accessible.',
             undefined,
             true,
+            retryAfterSeconds,
           );
         }
         fail(
@@ -489,6 +576,7 @@ export class AiGatewayService {
           chosenCanaryToken,
           chosenGeneration,
         );
+        activeProbe = null;
         const validationCode =
           validationError instanceof HttpException &&
           typeof (validationError.getResponse() as { code?: unknown })?.code ===
@@ -534,6 +622,7 @@ export class AiGatewayService {
         chosenCanaryToken,
         chosenGeneration,
       );
+      activeProbe = null;
 
       if (fallbackUsed) {
         const attemptSummary =
@@ -614,6 +703,13 @@ export class AiGatewayService {
         }
       }
       throw error;
+    } finally {
+      if (activeProbe) {
+        this.circuitBreaker.releaseCanary(
+          activeProbe.modelId,
+          activeProbe.canaryToken,
+        );
+      }
     }
   }
 }

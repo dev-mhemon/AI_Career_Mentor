@@ -6,6 +6,12 @@ import type { TransientCooldownReason } from './provider.adapter.js';
 
 export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 
+export type CircuitUnavailabilityReason =
+  | 'cooldown_active'
+  | 'cooldown_probe_in_flight'
+  | 'half_open_probe_in_flight'
+  | 'circuit_open';
+
 /** Injection token for overriding clock in unit tests. */
 export const CIRCUIT_BREAKER_CLOCK = Symbol('CIRCUIT_BREAKER_CLOCK');
 
@@ -181,25 +187,33 @@ export class CircuitBreakerService {
   }
 
   /**
-   * Read-only availability check for candidate routing without consuming a recovery probe slot.
+   * Read-only classification of why `modelId` is currently unavailable, or `null` when eligible.
+   * Does not consume a recovery probe slot.
    */
-  isAvailable(modelId: string): boolean {
+  getUnavailabilityReason(modelId: string): CircuitUnavailabilityReason | null {
     const entry = this.getOrCreate(modelId);
     const now = this.nowFn();
     this.syncState(entry, now);
     if (entry.state === 'OPEN') {
-      return false;
+      return 'circuit_open';
     }
     if (entry.cooldownUntilMs !== null && now < entry.cooldownUntilMs) {
-      return false;
+      return 'cooldown_active';
     }
     if (entry.state === 'HALF_OPEN' && entry.canaryInFlight) {
-      return false;
+      return 'half_open_probe_in_flight';
     }
     if (entry.cooldownPendingProbe && entry.cooldownProbeInFlight) {
-      return false;
+      return 'cooldown_probe_in_flight';
     }
-    return true;
+    return null;
+  }
+
+  /**
+   * Read-only availability check for candidate routing without consuming a recovery probe slot.
+   */
+  isAvailable(modelId: string): boolean {
+    return this.getUnavailabilityReason(modelId) === null;
   }
 
   /**
