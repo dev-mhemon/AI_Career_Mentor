@@ -359,6 +359,36 @@ async function runAxeAudit(
 }
 
 test.describe('R32-APP-UX-AI — Slice 03A: WCAG 2.1 AA Accessibility Qualification', () => {
+  test.beforeEach(async ({ page, browserName }) => {
+    // Work around Mozilla Bug 2090055 / Playwright #43967 & #44135:
+    // In Firefox 159, reading ARIA Element Reflection properties (ariaLabelledByElements, etc.)
+    // across Playwright's utility world (getByRole/getByLabel) and main-world axe-core triggers a
+    // Gecko content-process null-pointer crash (Signal 11). Removing only the JS reflection getters
+    // in the Firefox test harness causes axe-core to evaluate standard aria-* IDREF attributes
+    // directly with full WCAG 2.1 AA rule coverage and zero app-code impact.
+    if (browserName === 'firefox') {
+      await page.addInitScript(() => {
+        const reflectionProps = [
+          'ariaLabelledByElements',
+          'ariaDescribedByElements',
+          'ariaControlsElements',
+          'ariaOwnsElements',
+          'ariaActiveDescendantElement',
+          'ariaDetailsElements',
+          'ariaErrorMessageElements',
+          'ariaFlowToElements',
+        ] as const;
+        for (const prop of reflectionProps) {
+          try {
+            delete (Element.prototype as unknown as Record<string, unknown>)[prop];
+          } catch {
+            // Ignore non-configurable properties
+          }
+        }
+      });
+    }
+  });
+
   test.afterAll(() => {
     if (AUDIT_REPORT_PATH) {
       fs.mkdirSync(path.dirname(AUDIT_REPORT_PATH), { recursive: true });
