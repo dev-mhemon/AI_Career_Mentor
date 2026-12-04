@@ -1256,7 +1256,7 @@ export function LandingPageContent({
             <div className="md:col-span-5">
               <Link
                 href="/"
-                className="inline-flex items-center gap-2.5 text-heading-sm font-semibold text-text-primary"
+                className="inline-flex min-h-11 items-center gap-2.5 text-heading-sm font-semibold text-text-primary"
               >
                 <span
                   aria-hidden="true"
@@ -1305,7 +1305,7 @@ export function LandingPageContent({
                 <li>
                   <Link
                     href={signInHref}
-                    className="inline-flex min-h-11 items-center hover:text-text-primary"
+                    className="inline-flex min-h-11 min-w-11 items-center hover:text-text-primary"
                   >
                     {t("landing.footer.signIn")}
                   </Link>

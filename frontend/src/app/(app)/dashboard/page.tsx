@@ -454,7 +454,7 @@ export default async function DashboardPage() {
           {/* Welcome Card */}
           <article className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-600 dark:text-teal-400">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-400">
                 {t('dashboard.kpi.welcome.overline')}
               </p>
               <h2 className="mt-1 truncate text-lg font-semibold text-slate-900 dark:text-slate-100">

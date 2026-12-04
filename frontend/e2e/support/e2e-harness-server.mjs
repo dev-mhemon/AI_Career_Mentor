@@ -2851,6 +2851,221 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (pathname === '/api/v1/account/deletion-requests/current' && method === 'GET') {
+    sendJson(res, 404, {
+      success: false,
+      error: {
+        code: 'DELETION_REQUEST_NOT_FOUND',
+        message: 'No active account deletion request found.',
+      },
+    });
+    return;
+  }
+
+  // ─── Admin Console Synthetic C05 Fixtures (EP-AD01..EP-AD08) ──
+  if (pathname === '/api/v1/admin/usage' && method === 'GET') {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const groupBy = url.searchParams.get('group_by') || 'day';
+    const byDay = [
+      {
+        day: todayIso,
+        requests: 42,
+        failures: 1,
+        fallbacks_used: 0,
+        input_units: 18400,
+        output_units: 9200,
+        estimated_cost_usd: 0.14,
+      },
+    ];
+    const byFeature = [
+      { feature_key: 'roadmap_generator', requests: 18, estimated_cost_usd: 0.08 },
+      { feature_key: 'ai_mentor', requests: 24, estimated_cost_usd: 0.06 },
+    ];
+    const byProvider = [
+      { provider_id: 'gemini', requests: 42, estimated_cost_usd: 0.14 },
+    ];
+    const buckets =
+      groupBy === 'feature'
+        ? byFeature.map((f) => ({
+            key: f.feature_key,
+            requests: f.requests,
+            estimated_cost_usd: f.estimated_cost_usd,
+            failures: null,
+            fallbacks_used: null,
+            input_units: null,
+            output_units: null,
+          }))
+        : groupBy === 'provider'
+          ? byProvider.map((p) => ({
+              key: p.provider_id,
+              requests: p.requests,
+              estimated_cost_usd: p.estimated_cost_usd,
+              failures: null,
+              fallbacks_used: null,
+              input_units: null,
+              output_units: null,
+            }))
+          : byDay.map((d) => ({
+              key: d.day,
+              requests: d.requests,
+              estimated_cost_usd: d.estimated_cost_usd,
+              failures: d.failures,
+              fallbacks_used: d.fallbacks_used,
+              input_units: d.input_units,
+              output_units: d.output_units,
+            }));
+    sendJson(res, 200, {
+      success: true,
+      data: {
+        range: { from: todayIso, to: todayIso },
+        series: { group_by: groupBy, buckets },
+        users: { total: 128, active_last_7_days: 47 },
+        counts: {
+          roadmaps_locked: 64,
+          quizzes_submitted: 215,
+          mentor_messages: 412,
+          technology_updates_generated: 0,
+        },
+        ai: {
+          requests: 42,
+          failures: 1,
+          fallbacks_used: 0,
+          usage_units: { input: 18400, output: 9200 },
+          estimated_cost_usd: 0.14,
+          by_day: byDay,
+          by_feature: byFeature,
+          by_provider: byProvider,
+        },
+      },
+    });
+    return;
+  }
+
+  if (pathname === '/api/v1/admin/users' && method === 'GET') {
+    const nowIso = new Date().toISOString();
+    sendJson(res, 200, {
+      success: true,
+      data: {
+        items: [
+          {
+            id: USER_ID,
+            email: 'learner@example.com',
+            phone: null,
+            contact_masked: 'l*****r@example.com',
+            status: 'active',
+            created_at: nowIso,
+            last_active_at: nowIso,
+            roadmap_count: 1,
+            technology_update_enabled: false,
+          },
+          {
+            id: 'bbbbbbbb-2222-4222-8222-222222222222',
+            email: 'suspended@example.com',
+            phone: null,
+            contact_masked: 's*******d@example.com',
+            status: 'suspended',
+            created_at: nowIso,
+            last_active_at: null,
+            roadmap_count: 0,
+            technology_update_enabled: false,
+          },
+        ],
+        meta: { limit: 20, next_cursor: null },
+      },
+      meta: { limit: 20, next_cursor: null },
+    });
+    return;
+  }
+
+  if (pathname.startsWith('/api/v1/admin/users/') && method === 'GET') {
+    const targetId = pathname.split('/')[5] || USER_ID;
+    const nowIso = new Date().toISOString();
+    const featureKeys = [
+      'roadmap_generator',
+      'daily_plan',
+      'quiz_practice',
+      'ai_practice_review',
+      'progress_tracking',
+      'ai_mentor',
+      'technology_update',
+    ];
+    sendJson(res, 200, {
+      success: true,
+      data: {
+        id: targetId,
+        email: targetId === USER_ID ? 'learner@example.com' : 'suspended@example.com',
+        phone: null,
+        contact_masked: targetId === USER_ID ? 'l*****r@example.com' : 's*******d@example.com',
+        status: targetId === USER_ID ? 'active' : 'suspended',
+        created_at: nowIso,
+        last_active_at: nowIso,
+        roadmap_count: 1,
+        technology_update_enabled: false,
+        counts: {
+          roadmaps: 1,
+          quizzes_submitted: 4,
+          mentor_messages: 12,
+          ai_requests: 19,
+        },
+        feature_access: featureKeys.map((k) => ({
+          feature_key: k,
+          global_enabled: k !== 'technology_update',
+          user_override: null,
+          effective: k !== 'technology_update',
+        })),
+      },
+    });
+    return;
+  }
+
+  if (pathname === '/api/v1/admin/features' && method === 'GET') {
+    const nowIso = new Date().toISOString();
+    const featureKeys = [
+      'roadmap_generator',
+      'daily_plan',
+      'quiz_practice',
+      'ai_practice_review',
+      'progress_tracking',
+      'ai_mentor',
+      'technology_update',
+    ];
+    sendJson(res, 200, {
+      success: true,
+      data: featureKeys.map((k) => ({
+        feature_key: k,
+        enabled: k !== 'technology_update',
+        updated_at: nowIso,
+        updated_by: '99999999-9999-4999-8999-999999999999',
+      })),
+    });
+    return;
+  }
+
+  if (pathname === '/api/v1/admin/audit-logs' && method === 'GET') {
+    const nowIso = new Date().toISOString();
+    sendJson(res, 200, {
+      success: true,
+      data: {
+        items: [
+          {
+            id: '88888888-8888-4888-8888-888888888881',
+            actor_id: '99999999-9999-4999-8999-999999999999',
+            action: 'feature_control.updated',
+            target_type: 'feature_control',
+            target_id: 'technology_update',
+            before: { enabled: false },
+            after: { enabled: false },
+            request_id: 'req_audit_001',
+            created_at: nowIso,
+          },
+        ],
+        meta: { limit: 20, next_cursor: null },
+      },
+      meta: { limit: 20, next_cursor: null },
+    });
+    return;
+  }
+
   sendJson(res, 404, {
     success: false,
     error: {

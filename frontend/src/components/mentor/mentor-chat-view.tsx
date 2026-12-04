@@ -1972,7 +1972,7 @@ export function MentorChatView({
                                   className={cn(
                                     'block h-4 w-4 shrink-0 transition-colors',
                                     isSelected
-                                      ? 'text-teal-600 dark:text-teal-300'
+                                      ? 'text-teal-700 dark:text-teal-300'
                                       : 'text-slate-400 group-hover:text-slate-600 dark:text-slate-500 dark:group-hover:text-slate-300',
                                   )}
                                 />
@@ -2315,16 +2315,16 @@ export function MentorChatView({
                         : t('mentor.chat.composerDisabledPlaceholder')
                     }
                     aria-invalid={isOverLimit || Boolean(composerError)}
-                    className="block min-h-[48px] w-full resize-none bg-transparent text-sm leading-5 text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-500 dark:text-slate-100"
+                    className="block min-h-[48px] w-full resize-none bg-transparent text-sm leading-5 text-slate-900 placeholder:text-slate-500 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-500 dark:text-slate-100 dark:placeholder:text-slate-400"
                   />
 
                   <div className="mt-2 flex items-center justify-between gap-2">
                     <span
                       className={cn(
-                        'font-mono text-xs tabular-nums text-slate-400 dark:text-slate-500',
+                        'font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400',
                         isNearLimit &&
                           !isOverLimit &&
-                          'font-medium text-amber-600 dark:text-amber-400',
+                          'font-medium text-amber-700 dark:text-amber-400',
                         isOverLimit &&
                           'font-semibold text-rose-600 dark:text-rose-400',
                       )}
@@ -2342,7 +2342,7 @@ export function MentorChatView({
                         isOverLimit
                       }
                       onClick={() => void handleSendNewMessage()}
-                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-teal-600 px-4 text-sm font-semibold leading-tight text-white shadow-xs transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-4 text-sm font-semibold leading-tight text-white shadow-xs transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {isSending ? (
                         <SpinnerIcon className="block h-4 w-4 shrink-0 -translate-y-[0.5px]" />

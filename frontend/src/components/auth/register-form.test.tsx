@@ -230,14 +230,14 @@ describe("RegisterForm", () => {
 
     fireEvent.change(passwordInput, { target: { value: "Abcd1234" } });
     const fairLabel = screen.getByText("Fair");
-    expect(fairLabel).toHaveClass("font-semibold", "tracking-wide", "text-amber-600");
+    expect(fairLabel).toHaveClass("font-semibold", "tracking-wide", "text-amber-700");
 
     fireEvent.change(passwordInput, { target: { value: "Abcd1234!xyz" } });
     const strongLabel = screen.getByText("Strong");
     expect(strongLabel).toHaveClass(
       "font-semibold",
       "tracking-wide",
-      "text-emerald-600",
+      "text-emerald-700",
     );
 
     fireEvent.change(confirmInput, { target: { value: "A" } });

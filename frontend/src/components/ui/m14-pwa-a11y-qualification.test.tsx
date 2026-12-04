@@ -4,12 +4,17 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import manifest from '@/app/manifest';
 import { AIRecommendationCard } from '@/components/ai/ai-recommendation-card';
+import { CareerPreferencesCard } from '@/components/career/career-preferences-card';
 import { MilestoneCard } from '@/components/roadmap/milestone-card';
 import { RoadmapPhaseCard } from '@/components/roadmap/roadmap-phase-card';
 import { AppShell } from './app-shell';
 import { BottomNavigation } from './bottom-navigation';
 import { Header } from './header';
+import { LanguageSwitcher } from './language-switcher';
+import { Modal } from './modal';
+import { Sidebar } from './sidebar';
 import { SkillBadge } from './skill-badge';
+import { ToggleSwitch } from './toggle-switch';
 import {
   clearTelemetryEvents,
   getTelemetryEvents,
@@ -397,6 +402,81 @@ describe('M14-C Cross-Screen PWA, Responsive (360/768/1024+), WCAG 2.1 AA, R16 &
       expect(serialized).not.toContain('01712_345678');
       expect(serialized).not.toContain('UltraSecretPassword');
       expect(serialized).not.toContain('eyJhbGci');
+    });
+  });
+
+  describe('6. R32 Slice 03A WCAG 2.1 AA Remediation Regressions', () => {
+    it('uses accessible teal-700 (>= 4.5:1) on active LanguageSwitcher button in light mode', () => {
+      render(<LanguageSwitcher />);
+      const activeBtn = screen.getByRole('button', { pressed: true });
+      expect(activeBtn.className).toContain('bg-teal-700');
+      expect(activeBtn.className).not.toContain('bg-teal-600');
+    });
+
+    it('uses >= 4.5:1 contrast classes and >= 44px brand link touch target in Sidebar', () => {
+      render(
+        <Sidebar
+          isCollapsed={false}
+          onToggleCollapse={() => {}}
+          isMobileOpen={false}
+          onCloseMobile={() => {}}
+          pathname="/dashboard"
+        />,
+      );
+      const sectionHeading = screen.getByText('MAIN');
+      const classes = sectionHeading.className.split(/\s+/);
+      expect(classes).toContain('text-slate-600');
+      expect(classes).toContain('dark:text-slate-400');
+      expect(classes).not.toContain('text-slate-400');
+      const brandLink = screen.getByRole('link', { name: 'AI Career Mentor' });
+      expect(brandLink.className).toContain('min-h-11');
+    });
+
+    it('enforces >= 44x44px touch targets on ModalClose and ToggleSwitch', () => {
+      render(
+        <>
+          <Modal open onClose={() => {}} title="Confirm action" onConfirm={() => {}} />
+          <ToggleSwitch
+            checked={false}
+            onCheckedChange={() => {}}
+            label="Beginner none"
+          />
+        </>,
+      );
+      const closeBtn = screen.getByRole('button', { name: /close dialog/i });
+      expect(closeBtn.className).toContain('h-11');
+      expect(closeBtn.className).toContain('w-11');
+
+      const toggle = screen.getByRole('switch', { name: /beginner none/i });
+      expect(toggle.className).toContain('after:h-11');
+      expect(toggle.className).toContain('after:w-11');
+    });
+
+    it('renders valid WCAG 1.3.1 <dl> -> <div> -> <dt>/<dd> structure in CareerPreferencesCard', () => {
+      const { container } = render(
+        <CareerPreferencesCard
+          profile={{
+            id: '11111111-1111-4111-8111-111111111111',
+            full_name: 'Amina Rahman',
+            current_role: 'CS Graduate',
+            experience_level: 'beginner',
+            education: null,
+            learning_preference: 'hands_on',
+            preferred_daily_hours: 2,
+            timezone: 'Asia/Dhaka',
+          }}
+          pending={false}
+          onStartEditPreferences={() => {}}
+          onOpenEditHours={() => {}}
+        />,
+      );
+      const dl = container.querySelector('dl');
+      expect(dl).not.toBeNull();
+      const dts = container.querySelectorAll('dl > div > dt');
+      const dds = container.querySelectorAll('dl > div > dd');
+      expect(dts.length).toBe(3);
+      expect(dds.length).toBe(3);
+      expect(container.querySelectorAll('dl > div > div')).toHaveLength(0);
     });
   });
 });

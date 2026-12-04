@@ -44,7 +44,7 @@ export const LanguageSwitcher = memo(function LanguageSwitcher({
         className={cn(
           'inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 sm:px-2.5',
           isBn
-            ? 'bg-teal-600 text-white shadow-2xs dark:bg-teal-500 dark:text-slate-950'
+            ? 'bg-teal-700 text-white shadow-2xs dark:bg-teal-500 dark:text-slate-950'
             : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white',
         )}
       >
@@ -60,7 +60,7 @@ export const LanguageSwitcher = memo(function LanguageSwitcher({
         className={cn(
           'inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 sm:px-2.5',
           isEn
-            ? 'bg-teal-600 text-white shadow-2xs dark:bg-teal-500 dark:text-slate-950'
+            ? 'bg-teal-700 text-white shadow-2xs dark:bg-teal-500 dark:text-slate-950'
             : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white',
         )}
       >

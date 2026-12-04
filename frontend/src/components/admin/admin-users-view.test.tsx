@@ -482,4 +482,27 @@ describe('AdminUsersView (Screen 24 /admin/users — EP-AD01..EP-AD03)', () => {
       expect.any(Object),
     );
   });
+
+  it('restores focus to the Inspect button on Escape even when mouse click did not focus the button (WebKit R32 Slice 03A)', async () => {
+    render(<AdminUsersView accessToken="admin-token" />);
+
+    const tableRegion = await screen.findByRole('region', {
+      name: 'Admin users table',
+    });
+    const inspectBtn = within(tableRegion).getAllByRole('button', {
+      name: /inspect/i,
+    })[0];
+
+    // Simulate WebKit/Safari mouse click where document.activeElement remains document.body
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(inspectBtn);
+
+    await screen.findByRole('dialog', { name: 'User Account Detail' });
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(
+      screen.queryByRole('dialog', { name: 'User Account Detail' }),
+    ).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(inspectBtn);
+  });
 });

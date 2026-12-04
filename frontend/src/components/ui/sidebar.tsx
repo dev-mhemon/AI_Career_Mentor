@@ -282,7 +282,7 @@ export function Sidebar({
             href={variant === 'admin' ? '/admin' : '/'}
             onClick={onCloseMobile}
             title={isCollapsed ? messages.common.brandName : undefined}
-            className="flex min-w-0 items-center gap-2.5 rounded-lg py-1 cursor-pointer"
+            className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg py-1 cursor-pointer"
           >
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-teal-600 to-teal-500 text-white shadow-xs">
               <BrandBadgeIcon />
@@ -336,7 +336,7 @@ export function Sidebar({
               <div key={section.title}>
                 <p
                   className={cn(
-                    'mb-2 px-5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500',
+                    'mb-2 px-5 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400',
                     isCollapsed && 'md:sr-only',
                   )}
                 >
@@ -438,7 +438,7 @@ export function Sidebar({
         >
           <p
             className={cn(
-              'truncate text-xs text-slate-400 dark:text-slate-500',
+              'truncate text-xs text-slate-600 dark:text-slate-400',
               isCollapsed && 'md:hidden',
             )}
           >
@@ -447,7 +447,7 @@ export function Sidebar({
           {isCollapsed && (
             <p
               aria-hidden="true"
-              className="hidden text-center text-[11px] text-slate-400 dark:text-slate-500 md:block"
+              className="hidden text-center text-[11px] text-slate-600 dark:text-slate-400 md:block"
             >
               {messages.footer.copyrightShort}
             </p>

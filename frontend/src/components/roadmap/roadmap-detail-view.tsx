@@ -132,7 +132,7 @@ const MERGE_STATUS_CARD_STYLES: Record<MergeStatus, MergeCardStyle> = {
       'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-200',
     summaryClass: 'text-text-primary',
     triggerClass:
-      'border-transparent bg-teal-600 text-white shadow-xs hover:bg-teal-700 dark:bg-teal-600 dark:hover:bg-teal-500',
+      'border-transparent bg-teal-700 text-white shadow-xs hover:bg-teal-800 dark:bg-teal-700 dark:hover:bg-teal-600',
   },
   accepted: {
     cardClass:
@@ -2673,7 +2673,7 @@ export function RoadmapDetailView({
                   className={cn(
                     'inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3.5 py-2 text-sm font-medium leading-none whitespace-nowrap transition-colors',
                     currentRoadmap.is_focus
-                      ? 'border-teal-600 bg-teal-600 text-white hover:bg-teal-700 dark:border-teal-500 dark:bg-teal-600 dark:hover:bg-teal-500'
+                      ? 'border-teal-700 bg-teal-700 text-white hover:bg-teal-800 dark:border-teal-600 dark:bg-teal-700 dark:hover:bg-teal-600'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800',
                   )}
                 >

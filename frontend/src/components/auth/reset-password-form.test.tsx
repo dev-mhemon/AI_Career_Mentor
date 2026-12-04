@@ -353,7 +353,7 @@ describe("ResetPasswordForm", () => {
     expect(screen.getByText("Good")).toHaveClass(
       "font-semibold",
       "tracking-wide",
-      "text-teal-600",
+      "text-teal-700",
     );
 
     fireEvent.change(confirmPasswordInput, { target: { value: "A" } });

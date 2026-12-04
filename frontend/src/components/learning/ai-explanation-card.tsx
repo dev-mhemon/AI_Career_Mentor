@@ -192,9 +192,14 @@ function MarkdownContent({
     <div className="flex flex-col gap-3.5 text-body-md leading-relaxed text-slate-700 dark:text-slate-300">
       {blocks.map((block, idx) => {
         if (block.type === 'heading') {
-          // Normalize relative to card's h2 (or Q&A h3): `#`/`##` -> baseHeadingLevel, `###` -> baseHeadingLevel + 1
+          // Normalize relative to card's h2 (or Q&A h3) without skipping a level (e.g. h2 -> h4)
+          const hasPriorBaseHeading = blocks
+            .slice(0, idx)
+            .some((b) => b.type === 'heading' && b.level <= 2);
           const resolvedLevel =
-            block.level <= 2 ? baseHeadingLevel : baseHeadingLevel + 1;
+            block.level <= 2 || !hasPriorBaseHeading
+              ? baseHeadingLevel
+              : baseHeadingLevel + 1;
           if (resolvedLevel === 3) {
             return (
               <h3

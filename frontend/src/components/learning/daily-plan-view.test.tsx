@@ -681,7 +681,7 @@ describe('DailyPlanView', () => {
       name: 'Set as Focus to Study',
     });
     expect(setFocusBtn).toBeInTheDocument();
-    expect(setFocusBtn).toHaveClass('bg-teal-600', 'text-white', 'shadow-sm');
+    expect(setFocusBtn).toHaveClass('bg-teal-700', 'text-white', 'shadow-sm');
     expect(setFocusBtn.querySelector('svg')).toHaveClass('block', 'shrink-0');
 
     fireEvent.click(setFocusBtn);

@@ -1202,6 +1202,12 @@ export function LoginForm({
             if (Object.keys(errors).length) {
               e.preventDefault();
               setClientErrors(errors);
+              const firstInvalidInput = errors.identifier
+                ? tabSnapshot === "email"
+                  ? emailInputRef.current
+                  : phoneInputRef.current
+                : passwordInputRef.current;
+              firstInvalidInput?.focus();
               return;
             }
             setClientErrors({});

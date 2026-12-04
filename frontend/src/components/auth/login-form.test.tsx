@@ -1594,4 +1594,20 @@ describe("LoginForm", () => {
       vi.useRealTimers();
     }
   });
+
+  it("focuses the first invalid field when submit-time validation blocks sign-in (R32 Slice 03A)", () => {
+    render(<LoginForm />);
+    const emailInput = screen.getByLabelText(/^email$/i);
+    const passwordInput = screen.getByLabelText(/^password$/i);
+    const submitBtn = screen.getByRole("button", { name: /^sign in$/i });
+
+    fireEvent.click(submitBtn);
+    expect(emailInput).toHaveAttribute("aria-invalid", "true");
+    expect(document.activeElement).toBe(emailInput);
+
+    fireEvent.change(emailInput, { target: { value: "learner@example.com" } });
+    fireEvent.click(submitBtn);
+    expect(passwordInput).toHaveAttribute("aria-invalid", "true");
+    expect(document.activeElement).toBe(passwordInput);
+  });
 });

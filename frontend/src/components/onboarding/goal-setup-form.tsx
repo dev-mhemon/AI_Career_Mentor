@@ -903,7 +903,7 @@ export function GoalSetupForm({
                     }
                   }}
                   className={cn(
-                    'min-h-11 w-full rounded-md border bg-surface-default py-2 pl-3 pr-10 text-body text-text-primary placeholder:font-light placeholder:text-slate-400 dark:placeholder:text-slate-500',
+                    'min-h-11 w-full rounded-md border bg-surface-default py-2 pl-3 pr-11 text-body text-text-primary placeholder:font-light placeholder:text-slate-500 dark:placeholder:text-slate-400',
                     'transition-colors duration-(--duration-fast) ease-standard',
                     'focus:outline-none focus:ring-2 read-only:bg-surface-subtle',
                     showValidation
@@ -924,7 +924,7 @@ export function GoalSetupForm({
                     setActiveIndex(-1);
                     inputRef.current?.focus();
                   }}
-                  className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center text-text-muted transition-colors duration-(--duration-fast) hover:text-text-primary disabled:cursor-not-allowed disabled:text-text-disabled"
+                  className="absolute inset-y-0 right-0 flex w-11 cursor-pointer items-center justify-center text-text-muted transition-colors duration-(--duration-fast) hover:text-text-primary disabled:cursor-not-allowed disabled:text-text-disabled"
                 >
                   <ChevronDownIcon
                     className={cn(
@@ -987,7 +987,7 @@ export function GoalSetupForm({
               value={dailyHours}
               error={showHoursValidation && !hoursCheck.ok ? hoursCheck.error : undefined}
               placeholder={t('onboarding.goal.dailyHoursPlaceholder')}
-              className="placeholder:text-slate-400 dark:placeholder:text-slate-500"
+              className="placeholder:text-slate-500 dark:placeholder:text-slate-400"
               onChange={(e) => {
                 const nextHours = e.target.value;
                 writeGoalDraft(
@@ -1024,7 +1024,7 @@ export function GoalSetupForm({
               }
               className={
                 targetLevel === ''
-                  ? 'font-light text-slate-400 dark:text-slate-500'
+                  ? 'font-light text-slate-500 dark:text-slate-400'
                   : undefined
               }
               onChange={(e) => {

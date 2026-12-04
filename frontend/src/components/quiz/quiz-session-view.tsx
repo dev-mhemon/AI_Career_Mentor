@@ -1230,7 +1230,7 @@ export function QuizSessionView({
                               ? 'border-indigo-600 bg-indigo-600 text-white shadow-2xs hover:bg-indigo-700 dark:border-indigo-500 dark:bg-indigo-500 dark:text-white'
                               : 'border-indigo-200 bg-indigo-50/60 text-indigo-700 hover:border-indigo-400 hover:bg-indigo-100/60 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-200 dark:hover:border-indigo-500 dark:hover:bg-indigo-900/50'
                             : answered
-                              ? 'border-teal-600 bg-teal-600 text-white shadow-2xs hover:bg-teal-700 dark:border-teal-500 dark:bg-teal-500 dark:text-slate-950'
+                              ? 'border-teal-700 bg-teal-700 text-white shadow-2xs hover:bg-teal-800 dark:border-teal-500 dark:bg-teal-500 dark:text-slate-950'
                               : 'border-slate-200 bg-white text-slate-700 hover:border-teal-400 hover:bg-teal-50/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-teal-500 dark:hover:bg-teal-500/15',
                         )}
                       >
@@ -1307,6 +1307,7 @@ export function QuizSessionView({
 
             {/* Left Main Column: Question Cards List + Bottom Submit Bar */}
             <div className="order-2 flex min-w-0 flex-col gap-4 lg:order-1 lg:col-span-8">
+              <h2 className="sr-only">{t('quiz.session.quizQuestionsAria')}</h2>
               {questions.map((question, idx) => (
                 <QuizCard
                   key={question.question_id}

@@ -97,7 +97,7 @@ export function AIChatMessage({
               deliveryState === 'failed_retryable' ||
                 deliveryState === 'failed_permanent'
                 ? 'border border-rose-300 bg-rose-50 text-rose-950 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100'
-                : 'bg-teal-600 text-white dark:bg-teal-600',
+                : 'bg-teal-700 text-white dark:bg-teal-700',
             )}
           >
             <p className="select-text whitespace-pre-wrap break-words" dir="auto">
