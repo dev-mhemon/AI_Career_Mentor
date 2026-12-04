@@ -1,0 +1,17 @@
+# Exclude secrets, local state, tests, and build artifacts from Docker build context
+.env
+.env.*
+!.env.example
+node_modules
+dist
+coverage
+test
+**/*.spec.ts
+**/*.test.ts
+**/*.e2e-spec.ts
+.git
+.gitignore
+*.log
+*.md
+Dockerfile
+.dockerignore

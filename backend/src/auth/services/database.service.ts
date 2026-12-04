@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, type QueryRunner } from 'typeorm';
 import { fail } from '../../common/http.js';
 @Injectable()
 export class DatabaseService {
@@ -8,6 +8,9 @@ export class DatabaseService {
   constructor(private readonly source: DataSource) {}
   async query<T = any>(query: string, parameters?: unknown[]): Promise<T> {
     return this.source.query(query, parameters);
+  }
+  createQueryRunner(): QueryRunner {
+    return this.source.createQueryRunner();
   }
   /** All application writes use a real transaction; the lock precedes data access. */
   async transaction<T>(

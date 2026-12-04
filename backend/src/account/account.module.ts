@@ -6,6 +6,7 @@ import { AccountController } from './controllers/account.controller.js';
 import { DeletionReceiptGuard } from './guards/deletion-receipt.guard.js';
 import { AccountDeletionService } from './services/account-deletion.service.js';
 import { DeletionReceiptService } from './services/deletion-receipt.service.js';
+import { MaintenanceSchedulerService } from './services/maintenance-scheduler.service.js';
 import { PrivacyRetentionService } from './services/privacy-retention.service.js';
 import { ProviderCleanupService } from './services/provider-cleanup.service.js';
 import { ReauthVerificationService } from './services/reauth-verification.service.js';
@@ -26,6 +27,7 @@ import { ReauthVerificationService } from './services/reauth-verification.servic
     ReauthVerificationService,
     ProviderCleanupService,
     PrivacyRetentionService,
+    MaintenanceSchedulerService,
     AccountDeletionService,
     DeletionReceiptGuard,
   ],
@@ -35,6 +37,7 @@ import { ReauthVerificationService } from './services/reauth-verification.servic
     ReauthVerificationService,
     ProviderCleanupService,
     PrivacyRetentionService,
+    MaintenanceSchedulerService,
     DeletionReceiptGuard,
     SupabaseAuthGuard,
   ],
