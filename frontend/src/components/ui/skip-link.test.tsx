@@ -11,6 +11,7 @@ describe('SkipLink (C09 §2.1 Component 01, WCAG 2.1 AA 2.4.1)', () => {
 
     const link = screen.getByRole('link', { name: en.common.skipToMainContent });
     expect(link).toHaveAttribute('href', '#main-content');
+    expect(link).toHaveAttribute('tabindex', '0');
     expect(link.className).toContain('sr-only');
     expect(link.className).toContain('focus:not-sr-only');
   });

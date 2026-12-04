@@ -433,12 +433,33 @@ export const PublicHeader = memo(function PublicHeader({
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
       const activeEl = document.activeElement;
-      if (!isNodeInDisclosure(activeEl)) {
+      const focusInDisclosure = isNodeInDisclosure(activeEl);
+      const targetNode = event.target as Node | null;
+      const focusOnDocument =
+        !activeEl ||
+        activeEl === document.body ||
+        activeEl === document.documentElement;
+      const targetOnDocumentOrDisclosure =
+        !targetNode ||
+        targetNode === document ||
+        targetNode === document.body ||
+        targetNode === document.documentElement ||
+        isNodeInDisclosure(targetNode);
+      const focusInHeader = Boolean(
+        activeEl && headerRef.current?.contains(activeEl),
+      );
+      if (
+        !focusInDisclosure &&
+        !focusInHeader &&
+        !(focusOnDocument && targetOnDocumentOrDisclosure)
+      ) {
         return;
       }
       event.preventDefault();
       setIsMobileMenuOpen(false);
-      mobileMenuTriggerRef.current?.focus();
+      if (focusInDisclosure) {
+        mobileMenuTriggerRef.current?.focus();
+      }
     }
 
     document.addEventListener('pointerdown', handlePointerDown);
@@ -691,7 +712,7 @@ const HeaderQuickSearch = memo(function HeaderQuickSearch({
             : 'hidden sm:block',
         )}
       >
-        <div className="flex min-w-0 w-full items-center gap-2 rounded-full border border-slate-200/80 bg-slate-100/80 px-3.5 py-1.5 text-sm transition-colors focus-within:border-teal-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-teal-500/20 dark:border-slate-700/70 dark:bg-slate-800/80 dark:focus-within:bg-slate-900">
+        <div className="flex min-w-0 w-full items-center gap-2 rounded-full border border-slate-200/80 bg-slate-100/80 px-3.5 py-1.5 text-sm transition-colors focus-within:border-teal-500 focus-within:bg-white focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring focus-within:ring-2 focus-within:ring-teal-500/20 dark:border-slate-700/70 dark:bg-slate-800/80 dark:focus-within:bg-slate-900">
           <SearchIcon className="h-4 w-4 shrink-0 text-slate-400" />
           <input
             ref={inputRef}

@@ -598,4 +598,67 @@ describe("RegisterForm", () => {
       screen.getByText(/enter a valid bangladesh mobile number/i),
     ).toBeInTheDocument();
   });
+
+  it("preserves pre-hydration DOM email input when React hydrates and subsequent fields are edited (WebKit R32-WK-03)", async () => {
+    const { renderToString } = await import("react-dom/server");
+    const { hydrateRoot } = await import("react-dom/client");
+
+    const container = document.createElement("div");
+    container.innerHTML = renderToString(<RegisterForm />);
+    document.body.appendChild(container);
+
+    try {
+      // Simulate user typing into SSR email input before React hydration completes
+      const preHydrationEmail = container.querySelector<HTMLInputElement>(
+        'input[name="identifier"]',
+      );
+      expect(preHydrationEmail).not.toBeNull();
+      preHydrationEmail!.value = "pre.hydration@example.com";
+
+      let root: ReturnType<typeof hydrateRoot> | null = null;
+      await act(async () => {
+        root = hydrateRoot(container, <RegisterForm />);
+      });
+
+      // Editing subsequent fields must not wipe the pre-hydration email value
+      const pwInput = container.querySelector<HTMLInputElement>(
+        'input[name="password"]',
+      )!;
+      const confirmInput = container.querySelector<HTMLInputElement>(
+        'input[name="confirmPassword"]',
+      )!;
+      const consentInput = container.querySelector<HTMLInputElement>(
+        'input[name="privacy_consent"]',
+      )!;
+
+      await act(async () => {
+        fireEvent.change(pwInput, { target: { value: "StrongPass123!" } });
+        fireEvent.change(confirmInput, { target: { value: "StrongPass123!" } });
+        fireEvent.click(consentInput);
+      });
+
+      expect(preHydrationEmail!.value).toBe("pre.hydration@example.com");
+
+      await act(async () => {
+        fireEvent.submit(preHydrationEmail!.closest("form")!);
+      });
+
+      await waitFor(() => {
+        expect(registerAction).toHaveBeenCalledTimes(1);
+      });
+      expect(mockSaveVerificationDraft).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: "email",
+          identifier: "pre.hydration@example.com",
+          context: "registration",
+        }),
+      );
+
+      await act(async () => {
+        root?.unmount();
+      });
+    } finally {
+      container.remove();
+    }
+  });
 });

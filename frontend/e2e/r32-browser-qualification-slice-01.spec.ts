@@ -228,6 +228,52 @@ async function assertBottomNavNoClipping(page: Page, label: string) {
   expect(navAudit.overlaps, `[${label}] BottomNavigation links overlap`).toEqual([]);
 }
 
+async function gotoAndWaitForRouteReady(page: Page, route: string) {
+  const isGetOk = (urlPart: string) => (res: { url(): string; request(): { method(): string }; status(): number }) =>
+    res.request().method() === 'GET' && res.url().includes(urlPart) && res.status() < 500;
+
+  if (route === '/today') {
+    const todayRes = page.waitForResponse(isGetOk('/api/v1/learning/today'));
+    const resourcesRes = page.waitForResponse(isGetOk('/api/v1/learning/resources'));
+    await page.goto(route);
+    await Promise.all([todayRes, resourcesRes]);
+    await expect(page.getByRole('banner')).toBeVisible();
+    await expect(page.locator('#main-content h2').first()).toBeVisible();
+    return;
+  }
+
+  if (route === '/progress') {
+    const roadmapsRes = page.waitForResponse(isGetOk('/api/v1/roadmaps'));
+    const progressRes = page.waitForResponse(
+      (res) =>
+        res.request().method() === 'GET' &&
+        res.url().includes('/api/v1/progress') &&
+        !res.url().includes('/api/v1/progress/history') &&
+        res.status() < 500,
+    );
+    const historyRes = page.waitForResponse(isGetOk('/api/v1/progress/history'));
+    await page.goto(route);
+    await Promise.all([roadmapsRes, progressRes, historyRes]);
+    await expect(page.getByRole('banner')).toBeVisible();
+    await expect(page.locator('#main-content h1')).toBeVisible();
+    await expect(page.locator('#main-content article').first()).toBeVisible();
+    return;
+  }
+
+  if (route === '/daily-plan') {
+    const planRes = page.waitForResponse(isGetOk('/api/v1/learning/daily-plan'));
+    await page.goto(route);
+    await planRes;
+    await expect(page.getByRole('banner')).toBeVisible();
+    await expect(page.locator('#main-content h1')).toBeVisible();
+    return;
+  }
+
+  await page.goto(route);
+  await expect(page.getByRole('banner')).toBeVisible();
+  await expect(page.locator('#main-content h1')).toBeVisible();
+}
+
 test.describe('R32-APP-UX-AI — Browser Qualification Slice 01', () => {
   test('Public landing (EN/BN, light/dark), unauthenticated route protection, and registration/verify R16 & R18 safeguards', async ({
     page,
@@ -384,8 +430,22 @@ test.describe('R32-APP-UX-AI — Browser Qualification Slice 01', () => {
     await page.getByRole('button', { name: /lock roadmap/i }).first().click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
+    const todayAfterLockRes = page.waitForResponse(
+      (res) =>
+        res.request().method() === 'GET' &&
+        res.url().includes('/api/v1/learning/today') &&
+        res.status() < 500,
+    );
+    const resourcesAfterLockRes = page.waitForResponse(
+      (res) =>
+        res.request().method() === 'GET' &&
+        res.url().includes('/api/v1/learning/resources') &&
+        res.status() < 500,
+    );
     await dialog.locator('button[type="submit"]').click();
     await page.waitForURL(/\/today/, { timeout: 20_000 });
+    await Promise.all([todayAfterLockRes, resourcesAfterLockRes]);
+    await expect(page.locator('#main-content h2').first()).toBeVisible();
 
     // Career Profile check
     await page.goto('/career-profile');
@@ -440,9 +500,8 @@ test.describe('R32-APP-UX-AI — Browser Qualification Slice 01', () => {
     }
 
     // Today specific checks: zero "Mark Complete" buttons and non-truncated topic heading (R32-UX-07)
-    await page.goto('/today');
     await setPreferences(page, { locale: 'en', theme: 'dark' });
-    await page.reload();
+    await gotoAndWaitForRouteReady(page, '/today');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await assertNoHorizontalOverflow(page, 'mobile-en-dark-today');
     await expect(page.getByRole('button', { name: /Mark Complete/i })).toHaveCount(0);
@@ -459,7 +518,7 @@ test.describe('R32-APP-UX-AI — Browser Qualification Slice 01', () => {
     await page.setViewportSize({ width: 768, height: 1024 });
     await setPreferences(page, { locale: 'en', theme: 'light' });
     for (const route of ['/dashboard', '/today', '/progress']) {
-      await page.goto(route);
+      await gotoAndWaitForRouteReady(page, route);
       await assertNoHorizontalOverflow(page, `tablet-en-${route}`);
       await assertSkipLinkPresent(page, `tablet-en-${route}`);
       await assertHeaderControlsFitAndDoNotOverlap(page, `tablet-en-${route}`);
@@ -468,7 +527,7 @@ test.describe('R32-APP-UX-AI — Browser Qualification Slice 01', () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await setPreferences(page, { locale: 'bn', theme: 'dark' });
     for (const route of ['/dashboard', '/daily-plan', '/progress']) {
-      await page.goto(route);
+      await gotoAndWaitForRouteReady(page, route);
       await assertNoHorizontalOverflow(page, `desktop-bn-dark-${route}`);
       await assertSkipLinkPresent(page, `desktop-bn-dark-${route}`);
       await assertHeaderControlsFitAndDoNotOverlap(page, `desktop-bn-dark-${route}`);
@@ -716,6 +775,8 @@ test.describe('R32-APP-UX-AI — Browser Qualification Slice 01', () => {
     });
     await signIn(page, 'en', 'light');
     await page.waitForURL(/\/dashboard/);
+    await expect(page.getByRole('banner')).toBeVisible();
+    await expect(page.locator('#main-content h1')).toBeVisible();
     await assertNoHorizontalOverflow(page, 'remediation-dashboard-360');
     await assertHeaderControlsFitAndDoNotOverlap(page, 'remediation-dashboard-360');
     await assertBottomNavNoClipping(page, 'remediation-dashboard-360');
@@ -852,6 +913,10 @@ test.describe('R32-APP-UX-AI — Browser Qualification Slice 01', () => {
         const el = document.activeElement as HTMLElement | null;
         if (!el || el === document.body) return null;
         const style = window.getComputedStyle(el);
+        const parentStyle =
+          el.tagName === 'INPUT' && el.parentElement
+            ? window.getComputedStyle(el.parentElement)
+            : null;
         return {
           label:
             el.getAttribute('aria-label') ||
@@ -859,7 +924,12 @@ test.describe('R32-APP-UX-AI — Browser Qualification Slice 01', () => {
             el.tagName,
           hasVisibleFocus:
             (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0) ||
-            style.boxShadow !== 'none',
+            style.boxShadow !== 'none' ||
+            Boolean(
+              parentStyle &&
+                parentStyle.outlineStyle !== 'none' &&
+                parseFloat(parentStyle.outlineWidth) > 0,
+            ),
         };
       });
       if (focused) tabSequence.push(focused);
