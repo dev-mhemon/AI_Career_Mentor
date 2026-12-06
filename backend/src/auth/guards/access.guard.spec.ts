@@ -223,7 +223,6 @@ describe('Reviewed AccessGuard policy order', () => {
           session_approved: false,
           unrevoked_session_approved: false,
           session_revoked: true,
-          auth_session_exists: false,
         },
       ],
     ]);
@@ -241,8 +240,7 @@ describe('Reviewed AccessGuard policy order', () => {
           verified_contact: false,
           session_approved: false,
           unrevoked_session_approved: false,
-          session_revoked: false,
-          auth_session_exists: false,
+          session_revoked: true,
         },
       ],
     ]);
@@ -261,7 +259,6 @@ describe('Reviewed AccessGuard policy order', () => {
           session_approved: false,
           unrevoked_session_approved: false,
           session_revoked: true,
-          auth_session_exists: false,
         },
       ],
     ]);
@@ -277,7 +274,6 @@ describe('Reviewed AccessGuard policy order', () => {
           session_approved: false,
           unrevoked_session_approved: false,
           session_revoked: true,
-          auth_session_exists: false,
         },
       ],
     ]);
@@ -285,5 +281,27 @@ describe('Reviewed AccessGuard policy order', () => {
       status: 401,
       response: { code: 'INVALID_TOKEN' },
     });
+  });
+
+  it('R37-003: never queries restricted auth.sessions directly under service_role and preserves valid approved sessions', async () => {
+    const f = fixture({}, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: true,
+          unrevoked_session_approved: true,
+          session_revoked: false,
+        },
+      ],
+    ]);
+    expect(await f.guard.canActivate(f.context)).toBe(true);
+    const executedSql = f.query.mock.calls
+      .map((call) => String(call[0]))
+      .join('\n');
+    expect(executedSql).toContain('private.has_approved_session');
+    expect(executedSql).toContain('private.approved_auth_sessions');
+    expect(executedSql).not.toMatch(/\bauth\.sessions\b/i);
+    expect(executedSql).not.toMatch(/\bFROM\s+auth\./i);
   });
 });
