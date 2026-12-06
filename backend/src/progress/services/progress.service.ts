@@ -528,21 +528,39 @@ export class ProgressService {
           }
         }
 
-        // Load recent evidence for weak_area detection
+        // Load bounded top-2 recent evidence per (skill_id, career_level) for weak_area detection (R37-026)
         const evidenceRows = await db.query<EvidenceSummaryRow[]>(
           `SELECT id,
                   skill_id,
-                  career_level::text AS career_level,
+                  career_level,
                   topic_id,
-                  source_type::text AS source_type,
+                  source_type,
                   source_id,
                   score_summary,
-                  performance_level::text AS performance_level,
+                  performance_level,
                   attempt_no,
                   occurred_at
-             FROM public.learning_evidence
-            WHERE user_id = $1
-            ORDER BY occurred_at DESC, created_at DESC`,
+             FROM (
+               SELECT id,
+                      skill_id,
+                      career_level::text AS career_level,
+                      topic_id,
+                      source_type::text AS source_type,
+                      source_id,
+                      score_summary,
+                      performance_level::text AS performance_level,
+                      attempt_no,
+                      occurred_at,
+                      ROW_NUMBER() OVER (
+                        PARTITION BY skill_id, career_level
+                        ORDER BY occurred_at DESC, created_at DESC, id DESC
+                      ) AS rn
+                 FROM public.learning_evidence
+                WHERE user_id = $1
+             ) ranked
+            WHERE rn <= 2
+            ORDER BY occurred_at DESC, id DESC
+            LIMIT 1000`,
           [normalizedUserId],
         );
         const evidenceBySkillLevel = new Map<string, EvidenceSummaryRow[]>();
@@ -722,7 +740,8 @@ export class ProgressService {
              FROM public.learning_evidence
             WHERE user_id = $1
               AND skill_id = $2${levelClause}
-            ORDER BY occurred_at DESC, created_at DESC`,
+            ORDER BY occurred_at DESC, created_at DESC, id DESC
+            LIMIT 200`,
           progressParams,
         );
 

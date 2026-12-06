@@ -543,6 +543,109 @@ describe('R31 against real disposable Redis, independent application clients', (
     await rejected(first, 401, 'INVALID_CREDENTIALS');
   });
 
+  it('R37-021: releases login:busy atomically on confirmed transient TimeoutError while preserving failure counters and bounding busy TTL', async () => {
+    const { a, b, loginKey } = fixture({
+      AUTH_LOGIN_MAX_FAILURES: 3,
+      AUTH_LOGIN_WINDOW_SECONDS: 900,
+      AUTH_LOGIN_LOCKOUT_SECONDS: 900,
+      AUTH_LOGIN_BUSY_SECONDS: 20,
+    });
+    const c = contact();
+
+    // Seed 1 legitimate authentication failure first
+    await rejected(
+      a.login(c, ip, async () => ({ success: false as const })),
+      401,
+      'INVALID_CREDENTIALS',
+    );
+    expect(await admin.get(loginKey('failures', c))).toBe('1');
+
+    // Inspect real Redis PTTL while a login call is in-flight: must be <= 20s (NOT 900s)
+    let observedBusyPttl = 0;
+    const timeoutErr = Object.assign(
+      new Error('GoTrue HTTP request timed out'),
+      {
+        name: 'TimeoutError',
+      },
+    );
+    await rejected(
+      a.login(c, ip, async () => {
+        observedBusyPttl = await admin.pTTL(loginKey('busy', c));
+        throw timeoutErr;
+      }),
+      503,
+      'SERVICE_UNAVAILABLE',
+    );
+    expect(observedBusyPttl).toBeGreaterThan(0);
+    expect(observedBusyPttl).toBeLessThanOrEqual(20_000);
+
+    // Busy lock was atomically cleared on confirmed TimeoutError, while failure counter remains 1
+    expect(await admin.get(loginKey('busy', c))).toBeNull();
+    expect(await admin.get(loginKey('failures', c))).toBe('1');
+
+    // Legitimate retry succeeds immediately (no 15-minute lockout) and resets failure counter
+    await expect(
+      b.login(c, ip, async () => ({ success: true as const, value: 'ok' })),
+    ).resolves.toBe('ok');
+    expect(await admin.get(loginKey('failures', c))).toBeNull();
+  });
+
+  it('R37-021: fences a late transient abort so request A never deletes concurrent request B login:busy lock', async () => {
+    const { a, b, loginKey } = fixture({
+      AUTH_LOGIN_WINDOW_SECONDS: 1,
+      AUTH_LOGIN_BUSY_SECONDS: 15,
+    });
+    const c = contact();
+    let releaseOld!: () => void;
+    let oldStarted!: () => void;
+    const oldRunning = new Promise<void>((resolve) => {
+      oldStarted = resolve;
+    });
+    const old = a.login(c, ip, async () => {
+      oldStarted();
+      await new Promise<void>((resolve) => {
+        releaseOld = resolve;
+      });
+      throw Object.assign(new Error('late network reset'), {
+        code: 'ECONNRESET',
+      });
+    });
+    await oldRunning;
+    // Wait for 1s clamped busy lease to expire
+    await pause(1100);
+
+    let releaseNew!: () => void;
+    let newStarted!: () => void;
+    const newRunning = new Promise<void>((resolve) => {
+      newStarted = resolve;
+    });
+    const current = b.login(c, ip, async () => {
+      newStarted();
+      await new Promise<void>((resolve) => {
+        releaseNew = resolve;
+      });
+      return { success: true as const, value: 'winner' };
+    });
+    await newRunning;
+    const activeToken = await admin.get(loginKey('busy', c));
+    expect(activeToken).toBeTruthy();
+
+    // Late abort from request A must NOT delete request B's busy lock
+    releaseOld();
+    await rejected(old, 503, 'SERVICE_UNAVAILABLE');
+    expect(await admin.get(loginKey('busy', c))).toBe(activeToken);
+
+    const thirdProvider = vi.fn(async () => ({
+      success: true as const,
+      value: 'should-not-run',
+    }));
+    await rejected(a.login(c, ip, thirdProvider), 503, 'SERVICE_UNAVAILABLE');
+    expect(thirdProvider).not.toHaveBeenCalled();
+
+    releaseNew();
+    await expect(current).resolves.toBe('winner');
+  });
+
   it('fails closed on a real connection failure, emits retry headers and hides sensitive values', async () => {
     // Reserve then release a loopback port, yielding a real refused connection without touching Redis state.
     const server = createServer();

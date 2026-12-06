@@ -1,8 +1,28 @@
 import { Injectable } from '@nestjs/common';
 import { fail } from '../../common/http.js';
-import type { AiTask } from '../ai.types.js';
+import type { AiTask, UiLanguage } from '../ai.types.js';
 
-const HTTP_URL_PATTERN = /^https?:\/\/.+/i;
+const STRICT_HTTP_URL_TOKEN_PATTERN =
+  /^https?:\/\/[^/\s<>"'`\\]+[^\s<>"'`\\]*$/i;
+function isValidHttpUrl(rawUrl: string): boolean {
+  if (hasInvalidUnicodeText(rawUrl)) {
+    return false;
+  }
+  if (!STRICT_HTTP_URL_TOKEN_PATTERN.test(rawUrl)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      parsed.hostname.trim().length > 0 &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CAREER_LEVELS = new Set(['junior', 'mid', 'senior']);
@@ -231,8 +251,57 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function assertSharedTextSafety(value: string): void {
+  if (hasInvalidUnicodeText(value)) {
+    validationFail();
+  }
+  const normalizedNfc = value.normalize('NFC');
+  if (MENTOR_PROMPT_LEAK_PATTERN.test(normalizedNfc)) {
+    validationFail();
+  }
+  if (
+    hasProhibitedJobGuaranteeEn(normalizedNfc) ||
+    JOB_GUARANTEE_BN_PATTERN.test(normalizedNfc)
+  ) {
+    validationFail();
+  }
+}
+
+function assertSharedOutputSafety(value: unknown, depth = 0): void {
+  if (depth > 32) {
+    validationFail();
+  }
+  if (typeof value === 'string') {
+    assertSharedTextSafety(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      assertSharedOutputSafety(item, depth + 1);
+    }
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const [key, entry] of Object.entries(
+      value as Record<string, unknown>,
+    )) {
+      if (hasInvalidUnicodeText(key)) {
+        validationFail();
+      }
+      if (
+        (key === 'url' || key === 'source_url') &&
+        typeof entry === 'string' &&
+        !isValidHttpUrl(entry.trim())
+      ) {
+        validationFail();
+      }
+      assertSharedOutputSafety(entry, depth + 1);
+    }
+  }
+}
+
 function asNonEmptyString(value: unknown, maxLen = 20_000): string {
-  if (typeof value !== 'string') {
+  if (typeof value !== 'string' || hasInvalidUnicodeText(value)) {
     validationFail();
   }
   const trimmed = value.trim();
@@ -489,7 +558,7 @@ function validateRoadmap(raw: Record<string, unknown>): void {
         const src = asRecord(rawSrc);
         asNonEmptyString(src.publisher, 200);
         const url = asNonEmptyString(src.url, 2_000);
-        if (!HTTP_URL_PATTERN.test(url)) {
+        if (!isValidHttpUrl(url)) {
           validationFail();
         }
       }
@@ -748,7 +817,7 @@ function validateTopicContent(raw: Record<string, unknown>): void {
     asNonEmptyString(src.title, 300);
     asNonEmptyString(src.publisher, 200);
     const url = asNonEmptyString(src.url, 2_000);
-    if (!HTTP_URL_PATTERN.test(url)) {
+    if (!isValidHttpUrl(url)) {
       validationFail();
     }
     if (!isEnumValue(RESOURCE_TYPES, src.resource_type)) {
@@ -767,6 +836,13 @@ function validateQuizGenerate(raw: Record<string, unknown>): void {
   ) {
     validationFail();
   }
+  if (
+    raw.mcq_questions.length + raw.free_response_questions.length === 0 ||
+    raw.mcq_questions.length > 20 ||
+    raw.free_response_questions.length > 10
+  ) {
+    validationFail();
+  }
   if (!raw.is_reduced) {
     if (
       raw.mcq_questions.length !== 20 ||
@@ -776,15 +852,20 @@ function validateQuizGenerate(raw: Record<string, unknown>): void {
       validationFail();
     }
   }
+  const mcqSortOrders = new Set<number>();
   for (const rawMcq of raw.mcq_questions) {
     const mcq = asRecord(rawMcq);
     if (
       typeof mcq.sort_order !== 'number' ||
+      !Number.isSafeInteger(mcq.sort_order) ||
+      mcq.sort_order < 1 ||
+      mcqSortOrders.has(mcq.sort_order) ||
       !isEnumValue(QUESTION_DIFFICULTIES, mcq.difficulty) ||
       typeof mcq.allow_i_dont_know !== 'boolean'
     ) {
       validationFail();
     }
+    mcqSortOrders.add(mcq.sort_order);
     asNonEmptyString(mcq.prompt, 4_000);
     asNonEmptyString(mcq.explanation, 4_000);
     if (
@@ -798,6 +879,9 @@ function validateQuizGenerate(raw: Record<string, unknown>): void {
     for (const rawOpt of mcq.options) {
       const opt = asRecord(rawOpt);
       const optionId = asNonEmptyString(opt.option_id, 64);
+      if (optionIds.has(optionId)) {
+        validationFail();
+      }
       asNonEmptyString(opt.text, 1_000);
       optionIds.add(optionId);
     }
@@ -806,10 +890,14 @@ function validateQuizGenerate(raw: Record<string, unknown>): void {
       validationFail();
     }
   }
+  const frSortOrders = new Set<number>();
   for (const rawFr of raw.free_response_questions) {
     const fr = asRecord(rawFr);
     if (
       typeof fr.sort_order !== 'number' ||
+      !Number.isSafeInteger(fr.sort_order) ||
+      fr.sort_order < 1 ||
+      frSortOrders.has(fr.sort_order) ||
       !isEnumValue(QUESTION_DIFFICULTIES, fr.difficulty) ||
       !isEnumValue(RESPONSE_HINTS, fr.response_hint) ||
       typeof fr.allow_i_dont_know !== 'boolean' ||
@@ -819,6 +907,7 @@ function validateQuizGenerate(raw: Record<string, unknown>): void {
     ) {
       validationFail();
     }
+    frSortOrders.add(fr.sort_order);
     asNonEmptyString(fr.prompt, 4_000);
     const rubric = asRecord(fr.rubric);
     asStringArray(rubric.correctness_criteria);
@@ -857,14 +946,10 @@ function validatePracticeReview(raw: Record<string, unknown>): void {
       validationFail();
     }
   }
-  if (
-    !Array.isArray(raw.strengths) ||
-    !Array.isArray(raw.mistakes) ||
-    !Array.isArray(raw.weaknesses) ||
-    !Array.isArray(raw.improvement_recommendations)
-  ) {
-    validationFail();
-  }
+  asStringArray(raw.strengths);
+  asStringArray(raw.mistakes);
+  asStringArray(raw.weaknesses);
+  asStringArray(raw.improvement_recommendations);
 }
 
 function validateMentorChat(raw: Record<string, unknown>): void {
@@ -925,20 +1010,8 @@ function validateMentorChat(raw: Record<string, unknown>): void {
   }
 }
 
-const TECH_UPDATE_HTTP_URL_PATTERN = /^https?:\/\/\S+$/i;
 function isValidTechUpdateHttpUrl(rawUrl: string): boolean {
-  if (!TECH_UPDATE_HTTP_URL_PATTERN.test(rawUrl)) {
-    return false;
-  }
-  try {
-    const parsed = new URL(rawUrl);
-    return (
-      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
-      parsed.hostname.trim().length > 0
-    );
-  } catch {
-    return false;
-  }
+  return isValidHttpUrl(rawUrl);
 }
 const TECH_UPDATE_RUMOR_AS_FACT_PATTERN =
   /\b(?:unverified\s+rumou?rs?\s+(?:confirm(?:ed|s)?|prove[ds]?|establish(?:ed|es)?)|rumou?red\s+to\s+be\s+officially\s+confirmed|confirmed\s+fact\s+based\s+on\s+rumou?rs?|anonymous\s+leaks?\s+officially\s+confirm)\b/i;
@@ -1046,7 +1119,12 @@ function validateTechnologyUpdate(raw: Record<string, unknown>): void {
  */
 @Injectable()
 export class OutputValidatorService {
-  validate<T>(task: AiTask, _outputSchemaId: string, rawOutput: unknown): T {
+  validate<T>(
+    task: AiTask,
+    _outputSchemaId: string,
+    rawOutput: unknown,
+    requestedLanguage?: UiLanguage,
+  ): T {
     const raw = asRecord(rawOutput);
     switch (task) {
       case 'goal_interpretation':
@@ -1074,6 +1152,20 @@ export class OutputValidatorService {
       case 'technology_update':
         validateTechnologyUpdate(raw);
         break;
+    }
+    assertSharedOutputSafety(raw);
+    if (requestedLanguage !== undefined) {
+      if (!isEnumValue(UI_LANGUAGES, requestedLanguage)) {
+        validationFail();
+      }
+      if (
+        (task === 'mentor_chat' ||
+          task === 'topic_content' ||
+          raw.language !== undefined) &&
+        raw.language !== requestedLanguage
+      ) {
+        validationFail();
+      }
     }
     return raw as T;
   }

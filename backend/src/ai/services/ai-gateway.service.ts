@@ -343,6 +343,7 @@ export class AiGatewayService {
       }> = [];
 
       const gatewayDeadlineMs = Date.now() + request.budget.timeout_ms;
+      const skippedProviders = new Set<string>();
 
       for (let i = 0; i < route.candidates.length; i += 1) {
         if (options.signal?.aborted) {
@@ -355,6 +356,10 @@ export class AiGatewayService {
           break;
         }
         const candidate = route.candidates[i];
+        if (skippedProviders.has(candidate.provider_key)) {
+          fallbackUsed = true;
+          continue;
+        }
         const admission = this.circuitBreaker.acquireAttempt(candidate.id);
         if (!admission.allowed) {
           fallbackUsed = true;
@@ -424,6 +429,7 @@ export class AiGatewayService {
               task,
               prompt.outputSchemaId,
               invocation.output,
+              request.language,
             );
             lastInvocation = invocation;
             break;
@@ -483,10 +489,36 @@ export class AiGatewayService {
               continue;
             }
 
-            if (
-              classification === 'invalid_request' ||
-              classification === 'auth_error'
-            ) {
+            if (classification === 'auth_error') {
+              this.circuitBreaker.releaseCanary(
+                candidate.id,
+                admission.canaryToken,
+              );
+              activeProbe = null;
+              skippedProviders.add(candidate.provider_key);
+              failedAttempts.push({
+                failedModel: candidate.model_identifier,
+                classification,
+                cooldownActivated: false,
+                cooldownMs: 0,
+              });
+              const hasAlternativeProvider = route.candidates
+                .slice(i + 1)
+                .some(
+                  (nextCandidate) =>
+                    !skippedProviders.has(nextCandidate.provider_key),
+                );
+              this.logger.warn(
+                `AI candidate auth failure task=${task} provider=${candidate.provider_key} failedModel=${candidate.model_identifier} status=${error.statusCode ?? 'unknown'} crossProviderFallbackAvailable=${hasAlternativeProvider}`,
+              );
+              if (hasAlternativeProvider) {
+                fallbackUsed = true;
+                continue;
+              }
+              break;
+            }
+
+            if (classification === 'invalid_request') {
               this.circuitBreaker.releaseCanary(
                 candidate.id,
                 admission.canaryToken,
@@ -504,10 +536,38 @@ export class AiGatewayService {
               break;
             }
 
-            if (
-              error.kind === 'policy_rejected' ||
-              error.kind === 'budget_exceeded'
-            ) {
+            if (error.kind === 'policy_rejected') {
+              this.circuitBreaker.releaseCanary(
+                candidate.id,
+                admission.canaryToken,
+              );
+              activeProbe = null;
+              failedAttempts.push({
+                failedModel: candidate.model_identifier,
+                classification,
+                cooldownActivated: false,
+                cooldownMs: 0,
+              });
+              if (error.providerScoped) {
+                skippedProviders.add(candidate.provider_key);
+                const hasAlternativeProvider = route.candidates
+                  .slice(i + 1)
+                  .some(
+                    (nextCandidate) =>
+                      !skippedProviders.has(nextCandidate.provider_key),
+                  );
+                this.logger.warn(
+                  `AI provider-scoped policy rejection task=${task} provider=${candidate.provider_key} failedModel=${candidate.model_identifier} crossProviderFallbackAvailable=${hasAlternativeProvider}`,
+                );
+                if (hasAlternativeProvider) {
+                  fallbackUsed = true;
+                  continue;
+                }
+              }
+              break;
+            }
+
+            if (error.kind === 'budget_exceeded') {
               this.circuitBreaker.releaseCanary(
                 candidate.id,
                 admission.canaryToken,

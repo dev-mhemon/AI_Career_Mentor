@@ -22,7 +22,14 @@ export interface PurgeExecutionResult {
   purgeLagMs: number;
   /** Total wall-clock execution time for the purge run in milliseconds. */
   durationMs: number;
+  /** True when the purge cycle stopped early due to AbortSignal cancellation (`R37-024`). */
+  aborted?: boolean;
+  /** Number of purge batches executed during this cycle (`R37-024`). */
+  batchesExecuted?: number;
 }
+
+export const DEFAULT_MAX_BATCHES_PER_CYCLE = 50;
+export const MAX_ALLOWED_BATCHES_PER_CYCLE = 1_000;
 
 /** Default and clamped retention ceilings per PRD §52 and DDD R08/R09. */
 export const DEFAULT_RAW_RESPONSE_DAYS = 90;
@@ -198,12 +205,71 @@ export class PrivacyRetentionService {
    * @param options - Execution options including reference time and batch size.
    * @returns Structured `PurgeExecutionResult`.
    */
+  private async runServiceRole<T>(
+    operation: (db: {
+      query<R = unknown>(sql: string, params?: unknown[]): Promise<R>;
+    }) => Promise<T>,
+  ): Promise<T> {
+    if (typeof this.database.serviceRoleTransaction === 'function') {
+      return this.database.serviceRoleTransaction((db) => operation(db));
+    }
+    if (typeof this.database.transaction === 'function') {
+      return this.database.transaction(
+        null,
+        (db) => operation(db),
+        false,
+        false,
+        true,
+      );
+    }
+    return operation(this.database);
+  }
+
+  /**
+   * Resolves and validates `maxBatchesPerCycle` (`1..1000`, default `50`).
+   */
+  private resolveMaxBatchesPerCycle(explicit?: number): number {
+    if (explicit !== undefined) {
+      if (
+        typeof explicit !== 'number' ||
+        !Number.isInteger(explicit) ||
+        explicit < 1 ||
+        explicit > MAX_ALLOWED_BATCHES_PER_CYCLE
+      ) {
+        throw new Error(
+          `Invalid maxBatchesPerCycle: expected an integer between 1 and ${MAX_ALLOWED_BATCHES_PER_CYCLE}`,
+        );
+      }
+      return explicit;
+    }
+    const raw = this.config.get<number | string>(
+      'PRIVACY_RETENTION_MAX_BATCHES_PER_CYCLE',
+    );
+    if (raw === undefined || raw === null || String(raw).trim() === '') {
+      return DEFAULT_MAX_BATCHES_PER_CYCLE;
+    }
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed)) {
+      return DEFAULT_MAX_BATCHES_PER_CYCLE;
+    }
+    return Math.min(Math.max(parsed, 1), MAX_ALLOWED_BATCHES_PER_CYCLE);
+  }
+
   async purgeExpiredData(
-    options: { now?: Date; batchSize?: number } = {},
+    options: {
+      now?: Date;
+      batchSize?: number;
+      maxBatchesPerCycle?: number;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<PurgeExecutionResult> {
     const startTime = Date.now();
     const now = options.now ?? new Date();
     const batchSize = Math.max(1, options.batchSize ?? 1000);
+    const maxBatchesPerCycle = this.resolveMaxBatchesPerCycle(
+      options.maxBatchesPerCycle,
+    );
+    const signal = options.signal;
     const rawDays = this.getRawResponseRetentionDays();
     const messageDays = this.getMentorMessageRetentionDays();
     const aiDays = this.getAiOperationalRetentionDays();
@@ -214,18 +280,39 @@ export class PrivacyRetentionService {
     );
     const aiCutoff = new Date(now.getTime() - aiDays * 24 * 60 * 60 * 1000);
 
-    // 1. Measure oldest retained timestamp and pre-purge lag
     let oldestTimestamp: string | null = null;
     let purgeLagMs = 0;
+    let rawAnswersPurged = 0;
+    let messagesDeleted = 0;
+    let aiRequestsDeleted = 0;
+    let aiContextRecordsDeleted = 0;
+    let outboxExpiredCount = 0;
+    let batchesExecuted = 0;
 
+    if (signal?.aborted) {
+      return {
+        rawAnswersPurged,
+        messagesDeleted,
+        aiRequestsDeleted,
+        aiContextRecordsDeleted,
+        outboxExpiredCount,
+        oldestRetainedTimestamp: oldestTimestamp,
+        purgeLagMs,
+        durationMs: Date.now() - startTime,
+        aborted: true,
+        batchesExecuted,
+      };
+    }
+
+    // 1. Measure oldest retained timestamp and pre-purge lag (service_role tx)
     try {
-      const oldestRows = await this.database.query<
-        Array<{ oldest: Date | string | null }>
-      >(
-        `SELECT LEAST(
-                  (SELECT min(created_at) FROM public.quiz_answers WHERE answer_text IS NOT NULL),
-                  (SELECT min(created_at) FROM public.messages)
-                ) AS oldest`,
+      const oldestRows = await this.runServiceRole((db) =>
+        db.query<Array<{ oldest: Date | string | null }>>(
+          `SELECT LEAST(
+                    (SELECT min(created_at) FROM public.quiz_answers WHERE answer_text IS NOT NULL),
+                    (SELECT min(created_at) FROM public.messages)
+                  ) AS oldest`,
+        ),
       );
       if (Array.isArray(oldestRows) && oldestRows[0]?.oldest) {
         const oldestDate = new Date(oldestRows[0].oldest);
@@ -251,191 +338,172 @@ export class PrivacyRetentionService {
       );
     }
 
-    // 2. Physical Purge Step 1: Redact raw quiz answer text in batches
-    let rawAnswersPurged = 0;
-    try {
-      while (true) {
-        const quizRes = await this.database.query<
-          Array<{ count: string | number }>
-        >(
-          `WITH batch AS (
-             SELECT id
-               FROM public.quiz_answers
-              WHERE answer_text IS NOT NULL
-                AND (raw_text_expires_at <= $1 OR created_at <= $2)
-              LIMIT $3
-           ),
-           purged AS (
-             UPDATE public.quiz_answers
-                SET answer_text = NULL,
-                    raw_text_purged_at = $1
-              WHERE id IN (SELECT id FROM batch)
-             RETURNING 1
-           )
-           SELECT count(*) AS count FROM purged`,
-          [now, rawCutoff, batchSize],
-        );
-        const count =
-          Array.isArray(quizRes) && quizRes[0]?.count !== undefined
-            ? Number(quizRes[0].count)
-            : 0;
-        rawAnswersPurged += count;
-        if (count < batchSize) {
-          break;
+    const runBoundedPurgeLoop = async (
+      stepLabel: string,
+      sql: string,
+      params: unknown[],
+    ): Promise<number> => {
+      let total = 0;
+      let stepBatches = 0;
+      try {
+        while (stepBatches < maxBatchesPerCycle && !signal?.aborted) {
+          stepBatches += 1;
+          batchesExecuted += 1;
+          const res = await this.runServiceRole((db) =>
+            db.query<Array<{ count: string | number }>>(sql, params),
+          );
+          const count =
+            Array.isArray(res) && res[0]?.count !== undefined
+              ? Number(res[0].count)
+              : 0;
+          total += count;
+          if (count < batchSize || signal?.aborted) {
+            break;
+          }
         }
+      } catch (err) {
+        this.logger.error(`Error ${stepLabel}: ${String(err)}`);
+        throw err;
       }
-    } catch (err) {
-      this.logger.error(`Error purging raw quiz answers: ${String(err)}`);
-      throw err;
-    }
+      return total;
+    };
 
-    // 3. Physical Purge Step 2: Delete expired mentor messages in batches
-    let messagesDeleted = 0;
-    try {
-      while (true) {
-        const msgRes = await this.database.query<
-          Array<{ count: string | number }>
-        >(
-          `WITH batch AS (
-             SELECT id
-               FROM public.messages
-              WHERE expires_at <= $1 OR created_at <= $2
-              LIMIT $3
-           ),
-           deleted AS (
-             DELETE FROM public.messages
-              WHERE id IN (SELECT id FROM batch)
-             RETURNING 1
-           )
-           SELECT count(*) AS count FROM deleted`,
-          [now, messageCutoff, batchSize],
-        );
-        const count =
-          Array.isArray(msgRes) && msgRes[0]?.count !== undefined
-            ? Number(msgRes[0].count)
-            : 0;
-        messagesDeleted += count;
-        if (count < batchSize) {
-          break;
-        }
-      }
-    } catch (err) {
-      this.logger.error(`Error purging expired messages: ${String(err)}`);
-      throw err;
-    }
+    // 2. Physical Purge Step 1: Redact raw quiz answer text in bounded index-friendly batches
+    rawAnswersPurged = await runBoundedPurgeLoop(
+      'purging raw quiz answers',
+      `WITH expired_by_ttl AS (
+         SELECT id
+           FROM public.quiz_answers
+          WHERE answer_text IS NOT NULL
+            AND raw_text_expires_at <= $1
+          ORDER BY raw_text_expires_at ASC
+          LIMIT $3
+       ),
+       expired_by_age AS (
+         SELECT id
+           FROM public.quiz_answers
+          WHERE answer_text IS NOT NULL
+            AND created_at <= $2
+          ORDER BY created_at ASC
+          LIMIT $3
+       ),
+       batch AS (
+         SELECT id FROM expired_by_ttl
+         UNION
+         SELECT id FROM expired_by_age
+         LIMIT $3
+       ),
+       purged AS (
+         UPDATE public.quiz_answers
+            SET answer_text = NULL,
+                raw_text_purged_at = $1
+          WHERE id IN (SELECT id FROM batch)
+         RETURNING 1
+       )
+       SELECT count(*) AS count FROM purged`,
+      [now, rawCutoff, batchSize],
+    );
 
-    // 4. Physical Purge Step 3: Delete expired AI operational requests (30d ceiling) in batches
-    let aiRequestsDeleted = 0;
-    try {
-      while (true) {
-        const aiRes = await this.database.query<
-          Array<{ count: string | number }>
-        >(
-          `WITH batch AS (
-             SELECT id
-               FROM public.ai_requests
-              WHERE created_at <= $1
-              LIMIT $2
-           ),
-           deleted AS (
-             DELETE FROM public.ai_requests
-              WHERE id IN (SELECT id FROM batch)
-             RETURNING 1
-           )
-           SELECT count(*) AS count FROM deleted`,
-          [aiCutoff, batchSize],
-        );
-        const count =
-          Array.isArray(aiRes) && aiRes[0]?.count !== undefined
-            ? Number(aiRes[0].count)
-            : 0;
-        aiRequestsDeleted += count;
-        if (count < batchSize) {
-          break;
-        }
-      }
-    } catch (err) {
-      this.logger.error(`Error purging expired AI requests: ${String(err)}`);
-      throw err;
-    }
-
-    // 5. Physical Purge Step 4: Delete TTL-expired AI context memory in batches
-    let aiContextRecordsDeleted = 0;
-    try {
-      while (true) {
-        const ctxRes = await this.database.query<
-          Array<{ count: string | number }>
-        >(
-          `WITH batch AS (
-             SELECT id
-               FROM public.ai_context_records
-              WHERE valid_until < $1
-              LIMIT $2
-           ),
-           deleted AS (
-             DELETE FROM public.ai_context_records
-              WHERE id IN (SELECT id FROM batch)
-             RETURNING 1
-           )
-           SELECT count(*) AS count FROM deleted`,
-          [now, batchSize],
-        );
-        const count =
-          Array.isArray(ctxRes) && ctxRes[0]?.count !== undefined
-            ? Number(ctxRes[0].count)
-            : 0;
-        aiContextRecordsDeleted += count;
-        if (count < batchSize) {
-          break;
-        }
-      }
-    } catch (err) {
-      this.logger.error(
-        `Error purging expired AI context records: ${String(err)}`,
+    // 3. Physical Purge Step 2: Delete expired mentor messages in bounded index-friendly batches
+    if (!signal?.aborted) {
+      messagesDeleted = await runBoundedPurgeLoop(
+        'purging expired messages',
+        `WITH expired_by_ttl AS (
+           SELECT id
+             FROM public.messages
+            WHERE expires_at <= $1
+            ORDER BY expires_at ASC
+            LIMIT $3
+         ),
+         expired_by_age AS (
+           SELECT id
+             FROM public.messages
+            WHERE created_at <= $2
+            ORDER BY created_at ASC
+            LIMIT $3
+         ),
+         batch AS (
+           SELECT id FROM expired_by_ttl
+           UNION
+           SELECT id FROM expired_by_age
+           LIMIT $3
+         ),
+         deleted AS (
+           DELETE FROM public.messages
+            WHERE id IN (SELECT id FROM batch)
+           RETURNING 1
+         )
+         SELECT count(*) AS count FROM deleted`,
+        [now, messageCutoff, batchSize],
       );
-      throw err;
     }
 
-    // 6. Physical Purge Step 5: Scrub expired deletion request provider outbox entries in batches
-    let outboxExpiredCount = 0;
-    try {
-      while (true) {
-        const outboxRes = await this.database.query<
-          Array<{ count: string | number }>
-        >(
-          `WITH batch AS (
-             SELECT id
-               FROM public.account_deletion_requests
-              WHERE provider_cleanup_expires_at IS NOT NULL
-                AND provider_cleanup_expires_at <= $1
-                AND provider_cleanup != '[]'::jsonb
-              LIMIT $2
-           ),
-           updated AS (
-             UPDATE public.account_deletion_requests
-                SET provider_cleanup = '[]'::jsonb,
-                    provider_cleanup_expires_at = NULL,
-                    updated_at = clock_timestamp()
-              WHERE id IN (SELECT id FROM batch)
-             RETURNING 1
-           )
-           SELECT count(*) AS count FROM updated`,
-          [now, batchSize],
-        );
-        const count =
-          Array.isArray(outboxRes) && outboxRes[0]?.count !== undefined
-            ? Number(outboxRes[0].count)
-            : 0;
-        outboxExpiredCount += count;
-        if (count < batchSize) {
-          break;
-        }
-      }
-    } catch (err) {
-      this.logger.error(
-        `Error scrubbing expired provider outbox entries: ${String(err)}`,
+    // 4. Physical Purge Step 3: Delete expired AI operational requests (30d ceiling) in bounded batches
+    if (!signal?.aborted) {
+      aiRequestsDeleted = await runBoundedPurgeLoop(
+        'purging expired AI requests',
+        `WITH batch AS (
+           SELECT id
+             FROM public.ai_requests
+            WHERE created_at <= $1
+            ORDER BY created_at ASC
+            LIMIT $2
+         ),
+         deleted AS (
+           DELETE FROM public.ai_requests
+            WHERE id IN (SELECT id FROM batch)
+           RETURNING 1
+         )
+         SELECT count(*) AS count FROM deleted`,
+        [aiCutoff, batchSize],
       );
-      throw err;
+    }
+
+    // 5. Physical Purge Step 4: Delete TTL-expired AI context memory in bounded batches
+    if (!signal?.aborted) {
+      aiContextRecordsDeleted = await runBoundedPurgeLoop(
+        'purging expired AI context records',
+        `WITH batch AS (
+           SELECT id
+             FROM public.ai_context_records
+            WHERE valid_until < $1
+            ORDER BY valid_until ASC
+            LIMIT $2
+         ),
+         deleted AS (
+           DELETE FROM public.ai_context_records
+            WHERE id IN (SELECT id FROM batch)
+           RETURNING 1
+         )
+         SELECT count(*) AS count FROM deleted`,
+        [now, batchSize],
+      );
+    }
+
+    // 6. Physical Purge Step 5: Scrub expired deletion request provider outbox entries in bounded batches
+    if (!signal?.aborted) {
+      outboxExpiredCount = await runBoundedPurgeLoop(
+        'scrubbing expired provider outbox entries',
+        `WITH batch AS (
+           SELECT id
+             FROM public.account_deletion_requests
+            WHERE provider_cleanup_expires_at IS NOT NULL
+              AND provider_cleanup_expires_at <= $1
+              AND provider_cleanup <> '[]'::jsonb
+            ORDER BY provider_cleanup_expires_at ASC
+            LIMIT $2
+         ),
+         updated AS (
+           UPDATE public.account_deletion_requests
+              SET provider_cleanup = '[]'::jsonb,
+                  provider_cleanup_expires_at = NULL,
+                  updated_at = clock_timestamp()
+            WHERE id IN (SELECT id FROM batch)
+           RETURNING 1
+         )
+         SELECT count(*) AS count FROM updated`,
+        [now, batchSize],
+      );
     }
 
     const durationMs = Date.now() - startTime;
@@ -449,6 +517,8 @@ export class PrivacyRetentionService {
       oldestRetainedTimestamp: oldestTimestamp,
       purgeLagMs,
       durationMs,
+      aborted: Boolean(signal?.aborted),
+      batchesExecuted,
     };
   }
 }

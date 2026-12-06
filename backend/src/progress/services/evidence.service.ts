@@ -573,8 +573,10 @@ export class EvidenceService {
       };
     }
 
-    // 3. Load all level-scoped learning_evidence for (user_id, skill_id, career_level) ordered newest-first
-    const allEvidenceRows = await tx.query<StoredEvidenceRow[]>(
+    // 3. Load bounded recent window of level-scoped learning_evidence (R37-026) with exact total count
+    const allEvidenceRows = await tx.query<
+      Array<StoredEvidenceRow & { total_evidence_count?: number | string }>
+    >(
       `SELECT id,
               source_type::text AS source_type,
               source_id,
@@ -583,15 +585,19 @@ export class EvidenceService {
               score_summary,
               performance_level::text AS performance_level,
               attempt_no,
-              occurred_at
+              occurred_at,
+              COUNT(*) OVER ()::int AS total_evidence_count
          FROM public.learning_evidence
         WHERE user_id = $1
           AND skill_id = $2
           AND career_level = $3::public.career_level
-        ORDER BY occurred_at DESC, created_at DESC, id DESC`,
+        ORDER BY occurred_at DESC, created_at DESC, id DESC
+        LIMIT 100`,
       [valid.userId, valid.skillId, valid.careerLevel],
     );
-    const evidenceList: StoredEvidenceRow[] =
+    const evidenceList: Array<
+      StoredEvidenceRow & { total_evidence_count?: number | string }
+    > =
       Array.isArray(allEvidenceRows) && allEvidenceRows.length > 0
         ? allEvidenceRows
         : [
@@ -616,7 +622,11 @@ export class EvidenceService {
       valid.attemptNo,
     );
     const stateChanged = nextState !== previousState;
-    const totalEvidenceCount = evidenceList.length;
+    const rawTotalCount = Number(evidenceList[0]?.total_evidence_count);
+    const totalEvidenceCount =
+      Number.isInteger(rawTotalCount) && rawTotalCount >= evidenceList.length
+        ? rawTotalCount
+        : evidenceList.length;
 
     // 4. Upsert public.skill_progress respecting trg_skill_progress_guard
     if (!existingProgress) {

@@ -14,6 +14,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { AccessGuard } from '../../auth/guards/access.guard.js';
 import { SupabaseAuthGuard } from '../../auth/guards/supabase-auth.guard.js';
 import { Policy } from '../../auth/policy.js';
@@ -82,6 +83,8 @@ export class CareerGoalController {
    */
   @Post()
   @HttpCode(201)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 60_000, limit: 10 } })
   @Policy({ feature: 'roadmap_generator' })
   async createGoal(
     @Req() req: AuthenticatedCareerRequest,
@@ -163,6 +166,8 @@ export class CareerGoalController {
    */
   @Post(':id/clarifications')
   @HttpCode(200)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 60_000, limit: 10 } })
   @Policy({ feature: 'roadmap_generator' })
   async answerClarification(
     @Req() req: AuthenticatedCareerRequest,
@@ -205,6 +210,8 @@ export class CareerGoalController {
    */
   @Patch(':id')
   @HttpCode(200)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { ttl: 60_000, limit: 10 } })
   @Policy({ feature: 'roadmap_generator' })
   async updateGoal(
     @Req() req: AuthenticatedCareerRequest,

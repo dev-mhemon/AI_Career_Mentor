@@ -31,6 +31,8 @@ extensions=[
  {'kind':'down','path':'supabase/rollbacks/026_seed_ai_prompts_and_synthetic_model_down.sql','bytes':2687,'sha256':'a5af9325aece7ff7c3b84dd983c53aab334b77259d38b192d26f8c66bb83dead'},
  {'kind':'forward','path':'supabase/migrations/027_seed_gemini_real_user_models.sql','bytes':1837,'sha256':'017ad34f7a2c970a0514811b257cbc72a12b81c8b4c4e5720d0e15d6bc6b4555'},
  {'kind':'down','path':'supabase/rollbacks/027_seed_gemini_real_user_models_down.sql','bytes':890,'sha256':'0752897f7d7fa9bf3478a1d52c867c5ff100ee628b51bf64acf5262e69dab6d4'},
+ {'kind':'forward','path':'supabase/migrations/028_r37_wave3_performance_indexes.sql','bytes':1160,'sha256':'eade35f1d67c562e428c1a18204292e540f129c4428b541aef68a8da48a87937'},
+ {'kind':'down','path':'supabase/rollbacks/028_r37_wave3_performance_indexes_down.sql','bytes':479,'sha256':'e60b3302bd594a8b062a61ee379fb88b9ad76fd06fc806465845f1778109bd7c'},
 ]
 for f in extensions: check(root/f['path'],f)
 def paths(folder):
@@ -40,4 +42,4 @@ for kind,folder in [('forward','supabase/migrations'),('down','supabase/rollback
  actual=paths(folder)
  if actual!=expected:
   raise SystemExit(f'SQL directory inventory mismatch for {kind}: unexpected={sorted(actual-expected)}, missing={sorted(expected-actual)}')
-print('PASS: scoped SQL extensions 022, 023, 024, 025, 026 and 027 forward / rollback registered; no unregistered SQL inventory')
+print('PASS: scoped SQL extensions 022, 023, 024, 025, 026, 027 and 028 forward / rollback registered; no unregistered SQL inventory')

@@ -110,6 +110,13 @@ function inferFailureClassification(
 export interface ProviderInvocationErrorOptions {
   classification?: ProviderFailureClassification;
   retryAfterMs?: number;
+  /**
+   * True when a `policy_rejected` failure originated from a specific upstream provider
+   * (e.g. provider-level refusal or unsupported provider adapter) rather than an application
+   * safety/execution-mode policy boundary. Application safety rejections MUST NEVER fall back
+   * across providers (`R37-018`).
+   */
+  providerScoped?: boolean;
 }
 
 /**
@@ -120,6 +127,7 @@ export class ProviderInvocationError extends Error {
   public readonly classification: ProviderFailureClassification;
   public readonly retryAfterMs?: number;
   public readonly retryAfterSeconds?: number;
+  public readonly providerScoped: boolean;
 
   constructor(
     public readonly kind: ProviderErrorKind,
@@ -132,6 +140,7 @@ export class ProviderInvocationError extends Error {
     this.name = 'ProviderInvocationError';
     this.classification =
       options?.classification ?? inferFailureClassification(kind, statusCode);
+    this.providerScoped = Boolean(options?.providerScoped);
     const explicitMs =
       typeof options?.retryAfterMs === 'number' &&
       Number.isFinite(options.retryAfterMs) &&

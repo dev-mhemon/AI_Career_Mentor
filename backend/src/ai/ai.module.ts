@@ -3,7 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import { AuthModule } from '../auth/auth.module.js';
 import {
   readAiGatewayConfiguration,
+  readAnthropicProviderConfiguration,
   readGoogleAiProviderConfiguration,
+  readOpenAiProviderConfiguration,
 } from '../config.js';
 import { AiGatewayService } from './services/ai-gateway.service.js';
 import { CircuitBreakerService } from './services/circuit-breaker.service.js';
@@ -69,9 +71,13 @@ import { VercelAiProviderAdapter } from './services/vercel-ai.adapter.js';
         }
         if (cfg.executionMode === 'real_user') {
           const googleCfg = readGoogleAiProviderConfiguration(source);
-          if (googleCfg.apiKey) {
+          const openaiCfg = readOpenAiProviderConfiguration(source);
+          const anthropicCfg = readAnthropicProviderConfiguration(source);
+          if (googleCfg.apiKey || openaiCfg.apiKey || anthropicCfg.apiKey) {
             return new VercelAiProviderAdapter({
-              apiKey: googleCfg.apiKey,
+              googleApiKey: googleCfg.apiKey,
+              openaiApiKey: openaiCfg.apiKey,
+              anthropicApiKey: anthropicCfg.apiKey,
               defaultTimeoutMs: googleCfg.timeoutMs,
               allowedMode: 'real_user',
             });

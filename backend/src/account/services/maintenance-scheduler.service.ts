@@ -91,6 +91,7 @@ export class MaintenanceSchedulerService
   private activeRetentionRun: Promise<
     MaintenanceRunOutcome<PurgeExecutionResult>
   > | null = null;
+  private activeRetentionAbortController: AbortController | null = null;
   private activeProviderCleanupRun: Promise<
     MaintenanceRunOutcome<OutboxBatchResult>
   > | null = null;
@@ -298,9 +299,12 @@ export class MaintenanceSchedulerService
     }
   }
 
-  private async shutdown(): Promise<void> {
+  private async shutdown(drainTimeoutMs = 10_000): Promise<void> {
     this.isShuttingDown = true;
     this.stopTimers();
+    if (this.activeRetentionAbortController) {
+      this.activeRetentionAbortController.abort();
+    }
     const pending: Array<Promise<unknown>> = [];
     if (this.activeRetentionRun) {
       pending.push(this.activeRetentionRun);
@@ -309,7 +313,20 @@ export class MaintenanceSchedulerService
       pending.push(this.activeProviderCleanupRun);
     }
     if (pending.length > 0) {
-      await Promise.allSettled(pending);
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>((resolve) => {
+            timeoutHandle = setTimeout(resolve, Math.max(1, drainTimeoutMs));
+            timeoutHandle.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+        }
+      }
     }
     if (this.directDataSource) {
       const dsToClose = this.directDataSource;
@@ -337,10 +354,23 @@ export class MaintenanceSchedulerService
       (run) => {
         this.activeRetentionRun = run;
       },
-      () =>
-        this.privacyRetention.purgeExpiredData({
-          batchSize: this.retentionBatchSize,
-        }),
+      async () => {
+        const controller = new AbortController();
+        this.activeRetentionAbortController = controller;
+        if (this.isShuttingDown) {
+          controller.abort();
+        }
+        try {
+          return await this.privacyRetention.purgeExpiredData({
+            batchSize: this.retentionBatchSize,
+            signal: controller.signal,
+          });
+        } finally {
+          if (this.activeRetentionAbortController === controller) {
+            this.activeRetentionAbortController = null;
+          }
+        }
+      },
       (res) => ({
         rawAnswersPurged: res.rawAnswersPurged,
         messagesDeleted: res.messagesDeleted,

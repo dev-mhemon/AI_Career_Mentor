@@ -352,7 +352,7 @@ export class AdminUserService {
             params.push(`%${escapeLikePattern(rawQ)}%`);
             const idx = params.length;
             where.push(
-              `(COALESCE(u.email::text, '') ILIKE $${idx} ESCAPE '\\' OR COALESCE(u.phone, '') ILIKE $${idx} ESCAPE '\\')`,
+              `(u.email::text ILIKE $${idx} ESCAPE '\\' OR u.phone ILIKE $${idx} ESCAPE '\\')`,
             );
           }
         }

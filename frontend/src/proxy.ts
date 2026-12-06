@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
+import { refreshSession } from "@/lib/api/client";
 import {
   applyRememberPreference,
   buildRememberMeCookie,
@@ -8,17 +9,18 @@ import {
 } from "@/lib/supabase/remember";
 
 /**
- * Next.js 16 Proxy — lightweight edge interceptor.
+ * Next.js 16 Proxy — lightweight edge interceptor (`R37-027` / `ES-03`).
  *
- * Responsibilities (Plan v1.3 §4):
- *  - Refresh/maintain Supabase session (extend cookies)
+ * Responsibilities (Plan v1.3 §4, C05 EP-A07):
+ *  - Verify Supabase JWT claims locally via `getClaims()` without calling `getUser()`
+ *  - On expired JWT with a refresh token, perform at most ONE canonical `EP-A07`
+ *    (`POST /api/v1/auth/refresh`) refresh and propagate rotated cookies
  *  - Redirect unauthenticated users away from protected routes
  *
  * This proxy DOES NOT:
- *  - Call NestJS /api/auth/me
- *  - Inspect specific application status (e.g. SUSPENDED vs ACTIVE)
- *  - Make application authorization decisions
- *  - Replace NestJS guards
+ *  - Call `supabase.auth.getUser()` on matched SSR requests
+ *  - Allow the Supabase SDK to silently refresh via GoTrue `/auth/v1/token`
+ *  - Call NestJS /api/auth/me or replace NestJS guards
  */
 
 const PUBLIC_ROUTES = ["/privacy-policy"];
@@ -46,6 +48,143 @@ const PROTECTED_ROUTES = [
   "/admin",
 ];
 
+interface CookiePair {
+  name: string;
+  value: string;
+}
+
+interface ExtractedCookieSession {
+  accessToken: string;
+  refreshToken: string | null;
+}
+
+function decodeBase64Url(input: string): string {
+  const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = normalized.length % 4;
+  const padded = pad === 0 ? normalized : normalized + "=".repeat(4 - pad);
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(padded, "base64").toString("utf8");
+  }
+  return atob(padded);
+}
+
+/**
+ * Extracts `{ accessToken, refreshToken }` from `@supabase/ssr` session cookies
+ * (`sb-*-auth-token` or chunked `sb-*-auth-token.0`, `.1`, ...) without triggering
+ * any SDK network call or GoTrue `/auth/v1/token` refresh.
+ */
+export function extractSupabaseSessionFromCookies(
+  allCookies: readonly CookiePair[],
+): ExtractedCookieSession | null {
+  const authBaseNames = new Set<string>();
+  for (const cookie of allCookies) {
+    const chunkMatch = /^(sb-[^.]+-auth-token)\.(\d+)$/.exec(cookie.name);
+    if (chunkMatch) {
+      authBaseNames.add(chunkMatch[1]!);
+    } else if (/^sb-[^.]+-auth-token$/.test(cookie.name)) {
+      authBaseNames.add(cookie.name);
+    }
+  }
+
+  for (const baseName of authBaseNames) {
+    const direct = allCookies.find((c) => c.name === baseName);
+    let rawValue = direct?.value ?? "";
+    if (!rawValue) {
+      const chunks = allCookies
+        .map((c) => {
+          const match = new RegExp(`^${baseName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.(\\d+)$`).exec(c.name);
+          return match ? { index: Number(match[1]), value: c.value } : null;
+        })
+        .filter((entry): entry is { index: number; value: string } => entry !== null)
+        .sort((a, b) => a.index - b.index);
+      rawValue = chunks.map((chunk) => chunk.value).join("");
+    }
+    if (!rawValue) {
+      continue;
+    }
+
+    const candidates = [rawValue];
+    try {
+      const decodedUri = decodeURIComponent(rawValue);
+      if (decodedUri !== rawValue) {
+        candidates.push(decodedUri);
+      }
+    } catch {
+      // Ignore malformed URI encoding
+    }
+
+    for (const candidate of candidates) {
+      const jsonText = candidate.startsWith("base64-")
+        ? (() => {
+            try {
+              return decodeBase64Url(candidate.slice("base64-".length));
+            } catch {
+              return "";
+            }
+          })()
+        : candidate;
+      if (!jsonText) {
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(jsonText) as {
+          access_token?: unknown;
+          refresh_token?: unknown;
+        };
+        if (
+          typeof parsed?.access_token === "string" &&
+          parsed.access_token.trim().length > 0
+        ) {
+          return {
+            accessToken: parsed.access_token.trim(),
+            refreshToken:
+              typeof parsed.refresh_token === "string" &&
+              parsed.refresh_token.trim().length > 0
+                ? parsed.refresh_token.trim()
+                : null,
+          };
+        }
+      } catch {
+        // Ignore unparseable cookie payloads
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Custom fetch wrapper for proxy Supabase client: blocks direct GoTrue `/auth/v1/token`
+ * refresh requests so canonical `EP-A07` (`/api/v1/auth/refresh`) remains the sole
+ * refresh owner (`R37-027` / `ES-03`).
+ */
+export function createProxySupabaseFetch(
+  baseFetch: typeof fetch = fetch,
+): typeof fetch {
+  return async (input, init) => {
+    const urlStr =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : (input as Request).url;
+    if (urlStr.includes("/auth/v1/token")) {
+      return new Response(
+        JSON.stringify({
+          error: "canonical_refresh_required",
+          error_description:
+            "Direct GoTrue token refresh is disabled in proxy; use canonical EP-A07 /api/v1/auth/refresh",
+        }),
+        {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    }
+    return baseFetch(input, init);
+  };
+}
+
 export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
   const requestHeaders = new Headers(request.headers);
@@ -64,6 +203,13 @@ export async function proxy(request: NextRequest) {
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
+      auth: {
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+      global: {
+        fetch: createProxySupabaseFetch(),
+      },
       cookies: {
         getAll() {
           return request.cookies.getAll();
@@ -104,14 +250,46 @@ export async function proxy(request: NextRequest) {
     },
   );
 
-  // Refresh the session — this keeps the cookie alive.
-  // getClaims() performs fast local JWT validation without a network call.
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // R37-027 / ES-03: Verify JWT claims locally via getClaims() without calling getUser().
+  const cookieSession = extractSupabaseSessionFromCookies(
+    request.cookies.getAll(),
+  );
+
+  let isAuthenticated = false;
+  let refreshAttempted = false;
+
+  const claimsResult = cookieSession?.accessToken
+    ? await supabase.auth.getClaims(cookieSession.accessToken)
+    : await supabase.auth.getClaims();
+
+  if (!claimsResult?.error && claimsResult?.data?.claims) {
+    isAuthenticated = true;
+  } else if (cookieSession?.refreshToken && !refreshAttempted) {
+    // Expired or invalid access token with a refresh token -> single canonical EP-A07 refresh.
+    refreshAttempted = true;
+    try {
+      const refreshed = await refreshSession(cookieSession.refreshToken);
+      const nextAccessToken = refreshed?.access_token;
+      const nextRefreshToken = refreshed?.refresh_token;
+      if (nextAccessToken && nextRefreshToken) {
+        const verifiedRefresh = await supabase.auth.getClaims(nextAccessToken);
+        if (!verifiedRefresh?.error && verifiedRefresh?.data?.claims) {
+          if (typeof supabase.auth.setSession === "function") {
+            await supabase.auth.setSession({
+              access_token: nextAccessToken,
+              refresh_token: nextRefreshToken,
+            });
+          }
+          isAuthenticated = true;
+        }
+      }
+    } catch {
+      isAuthenticated = false;
+    }
+  }
 
   // Unauthenticated users trying to access protected routes → /login
-  if (!user && PROTECTED_ROUTES.some((r) => pathname.startsWith(r))) {
+  if (!isAuthenticated && PROTECTED_ROUTES.some((r) => pathname.startsWith(r))) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     return NextResponse.redirect(url);

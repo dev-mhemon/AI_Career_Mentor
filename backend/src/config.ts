@@ -87,6 +87,7 @@ export function resolveFirstNonBlankValue(
 export function validateOptionalRedisUrl(
   rawUrl: unknown,
   keyName: string,
+  options?: { requireTlsForNonLoopback?: boolean },
 ): void {
   if (
     rawUrl === undefined ||
@@ -98,8 +99,9 @@ export function validateOptionalRedisUrl(
   if (typeof rawUrl !== 'string') {
     throw new Error(`Invalid ${keyName}`);
   }
+  let parsed: URL;
   try {
-    const parsed = new URL(rawUrl.trim());
+    parsed = new URL(rawUrl.trim());
     if (
       !['redis:', 'rediss:'].includes(parsed.protocol) ||
       !parsed.hostname ||
@@ -118,6 +120,52 @@ export function validateOptionalRedisUrl(
   } catch {
     throw new Error(`Invalid ${keyName}`);
   }
+  if (
+    options?.requireTlsForNonLoopback &&
+    parsed.protocol !== 'rediss:' &&
+    !isLoopbackHostname(parsed.hostname)
+  ) {
+    throw new Error(
+      `Invalid ${keyName}: production non-loopback Redis requires rediss: TLS protocol`,
+    );
+  }
+}
+
+export function validateProviderCleanupEncryptionKey(
+  rawKey: unknown,
+  requiredInProduction: boolean,
+): void {
+  const trimmed =
+    typeof rawKey === 'string'
+      ? rawKey.trim()
+      : rawKey === undefined || rawKey === null
+        ? ''
+        : null;
+  if (trimmed === null) {
+    throw new Error('Invalid PROVIDER_CLEANUP_ENCRYPTION_KEY');
+  }
+  if (!trimmed) {
+    if (requiredInProduction) {
+      throw new Error(
+        'PROVIDER_CLEANUP_ENCRYPTION_KEY is required in production',
+      );
+    }
+    return;
+  }
+  if (trimmed.startsWith('replace_')) {
+    throw new Error(
+      'Invalid PROVIDER_CLEANUP_ENCRYPTION_KEY: placeholder values are forbidden',
+    );
+  }
+  if (trimmed.length === 64 && /^[0-9a-f]+$/i.test(trimmed)) {
+    return;
+  }
+  if (Buffer.byteLength(trimmed, 'utf8') >= 32) {
+    return;
+  }
+  throw new Error(
+    'Invalid PROVIDER_CLEANUP_ENCRYPTION_KEY: requires 64 hex chars or at least 32 secret bytes',
+  );
 }
 
 /**
@@ -171,6 +219,7 @@ export interface JobWorkerConfiguration {
   reaperIntervalSeconds: number;
   pollIntervalMs: number;
   retryAfterSeconds: number;
+  concurrency: number;
 }
 
 export type AiExecutionModeConfig =
@@ -395,6 +444,13 @@ export function readJobWorkerConfiguration(
       getConfigValue(source, 'JOB_RETRY_AFTER_SECONDS'),
       'JOB_RETRY_AFTER_SECONDS',
     ) ?? 3;
+  const concurrency = readBoundedPositiveInteger(
+    getConfigValue(source, 'JOB_WORKER_CONCURRENCY'),
+    'JOB_WORKER_CONCURRENCY',
+    2,
+    1,
+    10,
+  );
 
   return {
     leaseSeconds,
@@ -404,6 +460,7 @@ export function readJobWorkerConfiguration(
     reaperIntervalSeconds,
     pollIntervalMs,
     retryAfterSeconds,
+    concurrency,
   };
 }
 
@@ -1014,7 +1071,7 @@ export function readAiModelCooldownConfiguration(
 
 function readOptionalApiKey(
   source: ConfigLookup,
-  keyName: GoogleAiApiKeySource,
+  keyName: string,
 ): string | undefined {
   const rawApiKey = getConfigValue(source, keyName);
   if (rawApiKey === undefined || rawApiKey === null) {
@@ -1060,6 +1117,36 @@ export function readGoogleAiProviderConfiguration(
     ...(apiKey ? { apiKey, apiKeySource } : {}),
     timeoutMs,
   };
+}
+
+/**
+ * Reads and validates OpenAI provider configuration for Vercel AI SDK (`C08` §1.3/§18.2, `R37-018`).
+ * Reads `OPENAI_API_KEY` exclusively from server-side environment variables.
+ */
+export interface OpenAiProviderConfiguration {
+  apiKey?: string;
+}
+
+export function readOpenAiProviderConfiguration(
+  source: ConfigLookup,
+): OpenAiProviderConfiguration {
+  const apiKey = readOptionalApiKey(source, 'OPENAI_API_KEY');
+  return apiKey ? { apiKey } : {};
+}
+
+/**
+ * Reads and validates Anthropic provider configuration for Vercel AI SDK (`C08` §1.3/§18.2, `R37-018`).
+ * Reads `ANTHROPIC_API_KEY` exclusively from server-side environment variables.
+ */
+export interface AnthropicProviderConfiguration {
+  apiKey?: string;
+}
+
+export function readAnthropicProviderConfiguration(
+  source: ConfigLookup,
+): AnthropicProviderConfiguration {
+  const apiKey = readOptionalApiKey(source, 'ANTHROPIC_API_KEY');
+  return apiKey ? { apiKey } : {};
 }
 
 /**
@@ -1322,6 +1409,10 @@ export function validateConfiguration(raw: Record<string, unknown>) {
     );
   }
   const isProd = isProductionEnvironment(raw);
+  validateProviderCleanupEncryptionKey(
+    raw.PROVIDER_CLEANUP_ENCRYPTION_KEY,
+    isProd,
+  );
   if (isProd) {
     if (url.protocol !== 'https:') {
       throw new Error(
@@ -1342,6 +1433,35 @@ export function validateConfiguration(raw: Record<string, unknown>) {
       String(raw.MAILPIT_URL).trim() !== ''
     ) {
       throw new Error('MAILPIT_URL is forbidden in production');
+    }
+    if (!hasAuthRedisUrl) {
+      throw new Error('AUTH_REDIS_URL is required in production');
+    }
+    validateOptionalRedisUrl(raw.AUTH_REDIS_URL, 'AUTH_REDIS_URL', {
+      requireTlsForNonLoopback: true,
+    });
+    if (
+      typeof raw.AUTH_HMAC_SECRET !== 'string' ||
+      !raw.AUTH_HMAC_SECRET.trim() ||
+      Buffer.byteLength(raw.AUTH_HMAC_SECRET) < 32 ||
+      raw.AUTH_HMAC_SECRET.startsWith('replace_')
+    ) {
+      throw new Error(
+        'AUTH_HMAC_SECRET is required in production and must be at least 32 secret bytes',
+      );
+    }
+    if (!hasIdempotencyUrl) {
+      throw new Error('IDEMPOTENCY_REDIS_URL is required in production');
+    }
+    validateOptionalRedisUrl(
+      raw.IDEMPOTENCY_REDIS_URL,
+      'IDEMPOTENCY_REDIS_URL',
+      { requireTlsForNonLoopback: true },
+    );
+    if (typeof raw.REDIS_URL === 'string' && raw.REDIS_URL.trim().length > 0) {
+      validateOptionalRedisUrl(raw.REDIS_URL, 'REDIS_URL', {
+        requireTlsForNonLoopback: true,
+      });
     }
   }
   resolveCorsAllowedOrigins(

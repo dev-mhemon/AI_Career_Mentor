@@ -1,5 +1,6 @@
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { isProductionEnvironment } from '../../config.js';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import { fail } from '../../common/http.js';
@@ -89,11 +90,33 @@ export class ProviderCleanupService {
    *
    * @returns 32-byte Buffer containing the encryption key.
    */
+  private async runServiceRole<T>(
+    operation: (db: {
+      query<R = unknown>(sql: string, params?: unknown[]): Promise<R>;
+    }) => Promise<T>,
+  ): Promise<T> {
+    if (typeof this.database.serviceRoleTransaction === 'function') {
+      return this.database.serviceRoleTransaction((db) => operation(db));
+    }
+    if (typeof this.database.transaction === 'function') {
+      return this.database.transaction(
+        null,
+        (db) => operation(db),
+        false,
+        false,
+        true,
+      );
+    }
+    return operation(this.database);
+  }
+
   private getEncryptionKey(): Buffer {
     const rawKey =
       this.config?.get<string>('PROVIDER_CLEANUP_ENCRYPTION_KEY') ??
       process.env.PROVIDER_CLEANUP_ENCRYPTION_KEY;
 
+    const envSource = this.config ?? process.env;
+    const isProd = isProductionEnvironment(envSource);
     const nodeEnv = (
       this.config?.get<string>('NODE_ENV') ?? process.env.NODE_ENV
     )?.trim();
@@ -104,6 +127,13 @@ export class ProviderCleanupService {
       String(rawKey).trim().length > 0
     ) {
       const keyStr = String(rawKey).trim();
+      if (isProd && keyStr.startsWith('replace_')) {
+        fail(
+          503,
+          'SERVICE_UNAVAILABLE',
+          'Provider cleanup encryption key must not use placeholder values',
+        );
+      }
       // Handle hex-encoded 64-character strings or raw 32-byte UTF-8 strings
       if (keyStr.length === 64 && /^[0-9a-f]+$/i.test(keyStr)) {
         return Buffer.from(keyStr, 'hex');
@@ -119,7 +149,7 @@ export class ProviderCleanupService {
       );
     }
 
-    if (nodeEnv !== 'test' && nodeEnv !== 'development') {
+    if (isProd || (nodeEnv !== 'test' && nodeEnv !== 'development')) {
       fail(
         503,
         'SERVICE_UNAVAILABLE',
@@ -523,39 +553,41 @@ export class ProviderCleanupService {
       entriesExpired: 0,
     };
 
-    // 1. Query candidate rows with pending outbox entries
-    const candidateRows = await this.database.query<
-      Array<{
-        id: string;
-        requested_at: Date | string;
-        provider_cleanup: unknown;
-        provider_cleanup_expires_at: Date | string | null;
-        provider_deletion_requested: boolean;
-      }>
-    >(
-      `SELECT id,
-              requested_at,
-              provider_cleanup,
-              provider_cleanup_expires_at,
-              provider_deletion_requested
-         FROM public.account_deletion_requests
-        WHERE provider_cleanup != '[]'::jsonb
-          AND (
-            EXISTS (
-              SELECT 1
-                FROM jsonb_array_elements(
-                  CASE WHEN jsonb_typeof(provider_cleanup) = 'array' THEN provider_cleanup ELSE '[]'::jsonb END
-                ) AS elem
-               WHERE elem->>'state' = 'pending'
-                 AND (elem->>'next_retry_at' IS NULL OR (elem->>'next_retry_at')::timestamptz <= $2)
+    // 1. Query candidate rows with pending outbox entries inside a service_role transaction
+    const candidateRows = await this.runServiceRole((db) =>
+      db.query<
+        Array<{
+          id: string;
+          requested_at: Date | string;
+          provider_cleanup: unknown;
+          provider_cleanup_expires_at: Date | string | null;
+          provider_deletion_requested: boolean;
+        }>
+      >(
+        `SELECT id,
+                requested_at,
+                provider_cleanup,
+                provider_cleanup_expires_at,
+                provider_deletion_requested
+           FROM public.account_deletion_requests
+          WHERE provider_cleanup != '[]'::jsonb
+            AND (
+              EXISTS (
+                SELECT 1
+                  FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(provider_cleanup) = 'array' THEN provider_cleanup ELSE '[]'::jsonb END
+                  ) AS elem
+                 WHERE elem->>'state' = 'pending'
+                   AND (elem->>'next_retry_at' IS NULL OR (elem->>'next_retry_at')::timestamptz <= $2)
+              )
+              OR (provider_cleanup_expires_at IS NOT NULL AND provider_cleanup_expires_at <= $2)
+              OR requested_at <= $2 - interval '30 days'
             )
-            OR (provider_cleanup_expires_at IS NOT NULL AND provider_cleanup_expires_at <= $2)
-            OR requested_at <= $2 - interval '30 days'
-          )
-          AND status IN ('in_progress', 'completed')
-        ORDER BY requested_at ASC
-        LIMIT $1`,
-      [batchSize, now],
+            AND status IN ('in_progress', 'completed')
+          ORDER BY requested_at ASC
+          LIMIT $1`,
+        [batchSize, now],
+      ),
     );
 
     if (!Array.isArray(candidateRows) || candidateRows.length === 0) {
@@ -616,15 +648,17 @@ export class ProviderCleanupService {
       // If past 30-day deadline, scrub all entries immediately per R35
       if (isPastDeadline || isPastExpiresAt) {
         result.entriesExpired += entries.length;
-        await this.database.query(
-          `UPDATE public.account_deletion_requests
-              SET provider_cleanup = '[]'::jsonb,
-                  provider_cleanup_expires_at = NULL,
-                  updated_at = clock_timestamp()
-            WHERE id = $1::uuid
-              AND provider_cleanup != '[]'::jsonb
-              AND provider_cleanup = $2::jsonb`,
-          [row.id, previousCleanupJson],
+        await this.runServiceRole((db) =>
+          db.query(
+            `UPDATE public.account_deletion_requests
+                SET provider_cleanup = '[]'::jsonb,
+                    provider_cleanup_expires_at = NULL,
+                    updated_at = clock_timestamp()
+              WHERE id = $1::uuid
+                AND provider_cleanup != '[]'::jsonb
+                AND provider_cleanup = $2::jsonb`,
+            [row.id, previousCleanupJson],
+          ),
         );
         continue;
       }
@@ -633,14 +667,16 @@ export class ProviderCleanupService {
       const hasPendingEntries = entries.some((e) => e.state === 'pending');
       if (!hasPendingEntries) {
         if (normalizedMalformed) {
-          await this.database.query(
-            `UPDATE public.account_deletion_requests
-                SET provider_cleanup = $2::jsonb,
-                    updated_at = clock_timestamp()
-              WHERE id = $1::uuid
-                AND provider_cleanup != '[]'::jsonb
-                AND provider_cleanup = $3::jsonb`,
-            [row.id, JSON.stringify(entries), previousCleanupJson],
+          await this.runServiceRole((db) =>
+            db.query(
+              `UPDATE public.account_deletion_requests
+                  SET provider_cleanup = $2::jsonb,
+                      updated_at = clock_timestamp()
+                WHERE id = $1::uuid
+                  AND provider_cleanup != '[]'::jsonb
+                  AND provider_cleanup = $3::jsonb`,
+              [row.id, JSON.stringify(entries), previousCleanupJson],
+            ),
           );
         }
         continue;
@@ -754,30 +790,34 @@ export class ProviderCleanupService {
 
       if (remainingEntries.length === 0) {
         // Outbox is now empty
-        await this.database.query(
-          `UPDATE public.account_deletion_requests
-              SET provider_cleanup = '[]'::jsonb,
-                  provider_cleanup_expires_at = NULL,
-                  provider_deletion_requested = CASE
-                    WHEN $2::boolean = true THEN true
-                    ELSE provider_deletion_requested
-                  END,
-                  updated_at = clock_timestamp()
-            WHERE id = $1::uuid
-              AND provider_cleanup != '[]'::jsonb
-              AND provider_cleanup = $3::jsonb`,
-          [row.id, allEntriesAccepted, previousCleanupJson],
+        await this.runServiceRole((db) =>
+          db.query(
+            `UPDATE public.account_deletion_requests
+                SET provider_cleanup = '[]'::jsonb,
+                    provider_cleanup_expires_at = NULL,
+                    provider_deletion_requested = CASE
+                      WHEN $2::boolean = true THEN true
+                      ELSE provider_deletion_requested
+                    END,
+                    updated_at = clock_timestamp()
+              WHERE id = $1::uuid
+                AND provider_cleanup != '[]'::jsonb
+                AND provider_cleanup = $3::jsonb`,
+            [row.id, allEntriesAccepted, previousCleanupJson],
+          ),
         );
       } else {
         // Entries still pending retry
-        await this.database.query(
-          `UPDATE public.account_deletion_requests
-              SET provider_cleanup = $2::jsonb,
-                  updated_at = clock_timestamp()
-            WHERE id = $1::uuid
-              AND provider_cleanup != '[]'::jsonb
-              AND provider_cleanup = $3::jsonb`,
-          [row.id, JSON.stringify(remainingEntries), previousCleanupJson],
+        await this.runServiceRole((db) =>
+          db.query(
+            `UPDATE public.account_deletion_requests
+                SET provider_cleanup = $2::jsonb,
+                    updated_at = clock_timestamp()
+              WHERE id = $1::uuid
+                AND provider_cleanup != '[]'::jsonb
+                AND provider_cleanup = $3::jsonb`,
+            [row.id, JSON.stringify(remainingEntries), previousCleanupJson],
+          ),
         );
       }
     }

@@ -988,6 +988,54 @@ export class AuthAbuseControl implements OnModuleDestroy {
     );
   }
 
+  private isConfirmedTransientProviderError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') {
+      return false;
+    }
+    const err = error as {
+      name?: unknown;
+      code?: unknown;
+      message?: unknown;
+      cause?: { code?: unknown; name?: unknown };
+    };
+    const name = typeof err.name === 'string' ? err.name : '';
+    const causeName = typeof err.cause?.name === 'string' ? err.cause.name : '';
+    if (
+      name === 'AbortError' ||
+      name === 'TimeoutError' ||
+      causeName === 'AbortError' ||
+      causeName === 'TimeoutError'
+    ) {
+      return true;
+    }
+    const code = typeof err.code === 'string' ? err.code : '';
+    const causeCode = typeof err.cause?.code === 'string' ? err.cause.code : '';
+    const transientCodes = new Set([
+      'ETIMEDOUT',
+      'ECONNRESET',
+      'ECONNREFUSED',
+      'EHOSTUNREACH',
+      'ENETUNREACH',
+      'ENOTFOUND',
+      'EAI_AGAIN',
+      'UND_ERR_CONNECT_TIMEOUT',
+      'UND_ERR_HEADERS_TIMEOUT',
+      'UND_ERR_BODY_TIMEOUT',
+      'UND_ERR_SOCKET',
+    ]);
+    if (transientCodes.has(code) || transientCodes.has(causeCode)) {
+      return true;
+    }
+    if (
+      error instanceof TypeError &&
+      typeof err.message === 'string' &&
+      /fetch failed|network/i.test(err.message)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   /** Serialize provider calls per identifier+IP so racing failures cannot bypass lockout. */
   async login<T>(
     contact: Contact,
@@ -1006,18 +1054,31 @@ export class AuthAbuseControl implements OnModuleDestroy {
     );
     const attempt = randomUUID();
     const p = this.configuration.policy;
+    const effectiveBusySeconds = Math.max(
+      1,
+      Math.min(p.AUTH_LOGIN_BUSY_SECONDS, p.AUTH_LOGIN_WINDOW_SECONDS),
+    );
     const args = [
       attempt,
       p.AUTH_LOGIN_MAX_FAILURES,
       p.AUTH_LOGIN_WINDOW_SECONDS * 1000,
       p.AUTH_LOGIN_LOCKOUT_SECONDS * 1000,
+      effectiveBusySeconds * 1000,
     ];
     this.check(await this.evaluate(loginScript, keys, ['begin', ...args]));
     let result: { success: true; value: T } | { success: false };
     try {
       result = await authenticate();
-    } catch {
-      this.unavailable(p.AUTH_LOGIN_WINDOW_SECONDS);
+    } catch (error) {
+      if (this.isConfirmedTransientProviderError(error)) {
+        try {
+          await this.evaluate(loginScript, keys, ['abort', ...args]);
+        } catch {
+          // Bounded short busy lease protects recovery even if Redis abort fails.
+        }
+        this.unavailable(p.AUTH_REDIS_RETRY_SECONDS);
+      }
+      this.unavailable(effectiveBusySeconds);
     }
     this.check(
       await this.evaluate(loginScript, keys, [

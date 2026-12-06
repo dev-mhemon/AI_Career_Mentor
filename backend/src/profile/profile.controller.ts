@@ -6,10 +6,7 @@ import {
   Post,
   Req,
   HttpCode,
-  UseGuards,
 } from '@nestjs/common';
-import { AccessGuard } from '../auth/guards/access.guard.js';
-import { SupabaseAuthGuard } from '../auth/guards/supabase-auth.guard.js';
 import { Policy } from '../auth/policy.js';
 import { ProfileService } from './profile.service.js';
 import {
@@ -19,8 +16,11 @@ import {
   ProfilePatch,
 } from './profile.dto.js';
 
+/**
+ * Relies on `AuthModule`'s global `APP_GUARD` pipeline (`SupabaseAuthGuard` -> `AccessGuard`)
+ * without redundant controller-level `@UseGuards` (`R37-025`).
+ */
 @Controller()
-@UseGuards(SupabaseAuthGuard, AccessGuard)
 @Policy({})
 export class ProfileController {
   constructor(private readonly profiles: ProfileService) {}
