@@ -267,4 +267,138 @@ describe("proxy public, protected, and R37-027 local getClaims / EP-A07 refresh 
     expect(jwksRes.status).toBe(200);
     expect(baseFetch).toHaveBeenCalledTimes(1);
   });
+
+  it("emits unique per-request nonces and strict production CSP (no unsafe-inline scripts, explicit connect-src) on every request (R37-030)", async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevApiUrl = process.env.NEXT_PUBLIC_API_URL;
+    try {
+      (process.env as Record<string, string | undefined>).NODE_ENV =
+        "production";
+      process.env.NEXT_PUBLIC_API_URL = "https://api.aicareermentor.app/api/v1";
+
+      const req1 = new NextRequest("https://aicareermentor.app/privacy-policy");
+      const req2 = new NextRequest("https://aicareermentor.app/privacy-policy");
+
+      const res1 = await proxy(req1);
+      const res2 = await proxy(req2);
+
+      const csp1 = res1.headers.get("content-security-policy") ?? "";
+      const csp2 = res2.headers.get("content-security-policy") ?? "";
+
+      const nonceMatch1 = /script-src 'self' 'nonce-([^']+)'/.exec(csp1);
+      const nonceMatch2 = /script-src 'self' 'nonce-([^']+)'/.exec(csp2);
+      expect(nonceMatch1?.[1]).toBeTruthy();
+      expect(nonceMatch2?.[1]).toBeTruthy();
+      expect(nonceMatch1?.[1]).not.toBe(nonceMatch2?.[1]);
+
+      const scriptDir1 = csp1
+        .split(";")
+        .map((s) => s.trim())
+        .find((s) => s.startsWith("script-src "));
+      const connectDir1 = csp1
+        .split(";")
+        .map((s) => s.trim())
+        .find((s) => s.startsWith("connect-src "));
+
+      expect(scriptDir1).not.toContain("'unsafe-inline'");
+      expect(scriptDir1).not.toContain("'unsafe-eval'");
+      expect(connectDir1).toContain("https://api.aicareermentor.app");
+      expect(connectDir1).toContain("https://example.supabase.co");
+      expect(connectDir1).not.toMatch(/\bhttps:(?:\s|$)/);
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV =
+        prevNodeEnv;
+      process.env.NEXT_PUBLIC_API_URL = prevApiUrl;
+    }
+  });
+
+  it("SEC-W4-003: enforces Secure/SameSite=Lax/Path=/ on proxy refresh & renewed remember cookies behind TLS-terminating HTTP reverse proxies even with untrusted X-Forwarded-Proto: http and sets CSP on 307 redirects", async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevSiteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+    const prevSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    try {
+      (process.env as Record<string, string | undefined>).NODE_ENV =
+        "production";
+      process.env.NEXT_PUBLIC_SITE_URL = "https://aicareermentor.app";
+      process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
+
+      // 1. Unauthenticated redirect on protected route MUST carry nonce CSP header
+      mockGetClaims.mockResolvedValue({
+        data: null,
+        error: new Error("no session"),
+      });
+      const unauthReq = new NextRequest("http://10.0.0.8:3000/dashboard", {
+        headers: { "x-forwarded-proto": "http" },
+      });
+      const redirectRes = await proxy(unauthReq);
+      expect(redirectRes.status).toBe(307);
+      const redirectCsp = redirectRes.headers.get("content-security-policy") ?? "";
+      expect(redirectCsp).toMatch(/script-src 'self' 'nonce-[^']+'/);
+
+      // 2. Refresh cookie write behind HTTP reverse proxy with spoofed X-Forwarded-Proto: http
+      //    and explicit unsafe { secure: false } MUST still emit Secure; SameSite=Lax; Path=/
+      mockGetClaims
+        .mockResolvedValueOnce({ data: null, error: new Error("expired") })
+        .mockResolvedValueOnce({
+          data: { claims: { sub: "user-1" } },
+          error: null,
+        });
+      mockRefreshSession.mockResolvedValue({
+        access_token: "fresh-access",
+        refresh_token: "fresh-refresh",
+      });
+      mockSetSession.mockImplementation(async () => {
+        capturedSetAll?.([
+          {
+            name: "sb-example-auth-token",
+            value: "rotated-session",
+            options: { secure: false, httpOnly: false },
+          },
+        ]);
+        return { data: { session: null }, error: null };
+      });
+
+      const cookieValue = encodeSessionCookie({
+        access_token: "expired-jwt",
+        refresh_token: "valid-refresh-token",
+      });
+      const refreshReq = new NextRequest("http://10.0.0.8:3000/dashboard", {
+        headers: {
+          "x-forwarded-proto": "http",
+          cookie: `sb-example-auth-token=${cookieValue}; mentor_remember_me=1`,
+        },
+      });
+      const refreshRes = await proxy(refreshReq);
+      expect(refreshRes.status).toBe(200);
+
+      const authCookie = refreshRes.cookies.get("sb-example-auth-token");
+      const rememberCookie = refreshRes.cookies.get("mentor_remember_me");
+      expect(authCookie).toMatchObject({
+        value: "rotated-session",
+        secure: true,
+        sameSite: "lax",
+        path: "/",
+      });
+      expect(rememberCookie).toMatchObject({
+        value: "1",
+        secure: true,
+        sameSite: "lax",
+        path: "/",
+      });
+
+      // x-nonce forwarded into Next.js middleware override request headers
+      const overrideNonce = refreshRes.headers.get(
+        "x-middleware-request-x-nonce",
+      );
+      expect(overrideNonce).toBeTruthy();
+      expect(refreshRes.headers.get("content-security-policy")).toContain(
+        `'nonce-${overrideNonce}'`,
+      );
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV =
+        prevNodeEnv;
+      process.env.NEXT_PUBLIC_SITE_URL = prevSiteUrl;
+      process.env.NEXT_PUBLIC_SUPABASE_URL = prevSupabaseUrl;
+    }
+  });
 });

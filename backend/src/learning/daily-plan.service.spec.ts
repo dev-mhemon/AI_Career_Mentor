@@ -316,24 +316,24 @@ describe('DailyPlanService (EP-L01, EP-L02, EP-L03)', () => {
           ];
         }
         if (sql.includes('INSERT INTO public.daily_plan_items')) {
-          itemCounter += 1;
-          return [
-            [
-              {
-                id: `77777777-7777-4777-8777-77777777777${itemCounter}`,
-                day_no: params?.[2],
-                sort_order: params?.[3],
-                lineage_id: params?.[4],
-                topic_id: params?.[5],
-                allocated_hours: params?.[6],
-                status: 'pending',
-                started_at: null,
-                completed_at: null,
-                reconciled_by_merge_id: null,
-              },
-            ],
-            1,
-          ];
+          const rawParams = Array.isArray(params) ? params : [];
+          const rows: Record<string, unknown>[] = [];
+          for (let offset = 2; offset + 4 < rawParams.length; offset += 5) {
+            itemCounter += 1;
+            rows.push({
+              id: `77777777-7777-4777-8777-77777777777${itemCounter}`,
+              day_no: rawParams[offset],
+              sort_order: rawParams[offset + 1],
+              lineage_id: rawParams[offset + 2],
+              topic_id: rawParams[offset + 3],
+              allocated_hours: rawParams[offset + 4],
+              status: 'pending',
+              started_at: null,
+              completed_at: null,
+              reconciled_by_merge_id: null,
+            });
+          }
+          return [rows, rows.length];
         }
         if (sql.includes('UPDATE public.user_profiles')) {
           profileUpdatedWithHours = params?.[1];
@@ -347,6 +347,12 @@ describe('DailyPlanService (EP-L01, EP-L02, EP-L03)', () => {
         hours_per_day: 2,
       });
 
+      const batchInsertCalls = queryMock.mock.calls.filter(
+        (call) =>
+          typeof call[0] === 'string' &&
+          call[0].includes('INSERT INTO public.daily_plan_items'),
+      );
+      expect(batchInsertCalls).toHaveLength(1);
       expect(transactionMock).toHaveBeenCalledWith(
         USER_ID,
         expect.any(Function),
@@ -531,24 +537,27 @@ describe('DailyPlanService (EP-L01, EP-L02, EP-L03)', () => {
           return [];
         }
         if (sql.includes('INSERT INTO public.daily_plan_items')) {
-          reinserted.push({ day_no: params?.[2], lineage_id: params?.[4] });
-          return [
-            [
-              {
-                id: '99999999-9999-4999-8999-999999999999',
-                day_no: params?.[2],
-                sort_order: params?.[3],
-                lineage_id: params?.[4],
-                topic_id: params?.[5],
-                allocated_hours: params?.[6],
-                status: 'pending',
-                started_at: null,
-                completed_at: null,
-                reconciled_by_merge_id: null,
-              },
-            ],
-            1,
-          ];
+          const rawParams = Array.isArray(params) ? params : [];
+          const rows: Record<string, unknown>[] = [];
+          for (let offset = 2; offset + 5 < rawParams.length; offset += 6) {
+            reinserted.push({
+              day_no: rawParams[offset],
+              lineage_id: rawParams[offset + 2],
+            });
+            rows.push({
+              id: '99999999-9999-4999-8999-999999999999',
+              day_no: rawParams[offset],
+              sort_order: rawParams[offset + 1],
+              lineage_id: rawParams[offset + 2],
+              topic_id: rawParams[offset + 3],
+              allocated_hours: rawParams[offset + 4],
+              status: 'pending',
+              started_at: null,
+              completed_at: null,
+              reconciled_by_merge_id: rawParams[offset + 5] ?? null,
+            });
+          }
+          return [rows, rows.length];
         }
         if (sql.includes('UPDATE public.daily_plans')) {
           expect(sql).toContain('plan_revision = plan_revision + 1');

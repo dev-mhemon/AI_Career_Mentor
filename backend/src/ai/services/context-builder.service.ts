@@ -27,11 +27,17 @@ export interface BuiltAiContext {
   estimatedInputUnits: number;
 }
 
-const SENSITIVE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+export const SENSITIVE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   'email',
   'phone',
   'phonenumber',
   'mobile',
+  'fullname',
+  'realname',
+  'homeaddress',
+  'streetaddress',
+  'dateofbirth',
+  'dob',
   'nid',
   'nationalid',
   'password',

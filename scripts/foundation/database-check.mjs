@@ -171,16 +171,18 @@ try {
       "db",
       path.join(local, "supabase/tests/database"),
     ]);
-    if (!/Files=8, Tests=185/.test(native) || !/Result: PASS/.test(native))
+    if (!/Files=9, Tests=211/.test(native) || !/Result: PASS/.test(native))
       throw Error("Native CLI assertion count/result mismatch");
     sql(
       stage + "-pgtap-extension",
       "CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;",
     );
-    let emitted = 0;
-    for (const file of readdirSync(
+    let baselineEmitted = 0;
+    let additiveEmitted = 0;
+    const dbTestFiles = readdirSync(
       path.join(root, "supabase/tests/database"),
-    ).sort()) {
+    ).sort();
+    for (const file of dbTestFiles) {
       const output = sql(
         stage + "-" + file,
         readFileSync(path.join(root, "supabase/tests/database", file), "utf8"),
@@ -191,13 +193,20 @@ try {
       const plan = output.match(/^1\.\.(\d+)$/m);
       if (!plan || count !== Number(plan[1]))
         throw Error("TAP plan mismatch: " + file);
-      emitted += count;
+      if (file.startsWith("009_")) additiveEmitted += count;
+      else baselineEmitted += count;
     }
-    if (emitted !== 185) throw Error("Expected 185 assertions, got " + emitted);
+    if (baselineEmitted !== 185)
+      throw Error("Expected 185 baseline assertions, got " + baselineEmitted);
+    if (additiveEmitted !== 26)
+      throw Error("Expected 26 additive Wave 4 assertions, got " + additiveEmitted);
+    const emitted = baselineEmitted + additiveEmitted;
     writeFileSync(
       path.join(dir, stage + "-summary.json"),
       JSON.stringify({
-        files: 8,
+        files: dbTestFiles.length,
+        baseline_assertions: baselineEmitted,
+        additive_assertions: additiveEmitted,
         assertions: emitted,
         failures: 0,
         skips: 0,
@@ -257,7 +266,7 @@ try {
   run("concurrency", process.execPath, ["scripts/foundation/concurrency.mjs"]);
   run("baseline-after", "python3", ["scripts/foundation/verify-baseline.py"]);
   console.log(
-    `PASS: ${expected.length} first forwards; 185 TAP; ${expected.length} downs; ${expected.length} reapply; 185 post-reapply TAP; boundaries + concurrency. Evidence: ` +
+    `PASS: ${expected.length} first forwards; 211 TAP (185 baseline + 26 Wave 4); ${expected.length} downs; ${expected.length} reapply; 211 post-reapply TAP; boundaries + concurrency. Evidence: ` +
       dir,
   );
 } catch (error) {

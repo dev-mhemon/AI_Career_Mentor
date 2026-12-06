@@ -1,5 +1,9 @@
 import { createBrowserClient } from "@supabase/ssr";
 import {
+  hardenCookieOptions,
+  shouldEnforceSecureCookies,
+} from "./cookie-options";
+import {
   applyRememberPreference,
   buildRememberMeCookie,
   REMEMBER_ME_COOKIE,
@@ -33,7 +37,7 @@ function parseDocumentCookies(
   return result;
 }
 
-function serializeBrowserCookie(
+export function serializeBrowserCookie(
   name: string,
   value: string,
   options?: {
@@ -45,30 +49,40 @@ function serializeBrowserCookie(
     sameSite?: boolean | "lax" | "strict" | "none";
     secure?: boolean;
   },
+  policy?: { enforceSecure?: boolean },
 ): string {
+  const browserProtocol =
+    typeof window !== "undefined" ? window.location?.protocol : undefined;
+  const enforceSecure =
+    policy?.enforceSecure ??
+    shouldEnforceSecureCookies(process.env, {
+      requestProtocol: browserProtocol,
+    });
+  const effective = hardenCookieOptions(options, { enforceSecure });
+
   const parts = [`${name}=${encodeURIComponent(value)}`];
-  if (options?.maxAge !== undefined && Number.isFinite(options.maxAge)) {
-    parts.push(`Max-Age=${Math.floor(options.maxAge)}`);
+  if (effective.maxAge !== undefined && Number.isFinite(effective.maxAge)) {
+    parts.push(`Max-Age=${Math.floor(effective.maxAge)}`);
   }
-  if (options?.domain) {
-    parts.push(`Domain=${options.domain}`);
+  if (effective.domain) {
+    parts.push(`Domain=${effective.domain}`);
   }
-  parts.push(`Path=${options?.path || "/"}`);
-  if (options?.expires) {
+  parts.push(`Path=${effective.path || "/"}`);
+  if (effective.expires) {
     const exp =
-      options.expires instanceof Date
-        ? options.expires.toUTCString()
-        : new Date(options.expires).toUTCString();
+      effective.expires instanceof Date
+        ? effective.expires.toUTCString()
+        : new Date(effective.expires).toUTCString();
     parts.push(`Expires=${exp}`);
   }
-  if (options?.sameSite) {
+  if (effective.sameSite) {
     const ss =
-      options.sameSite === true
+      effective.sameSite === true
         ? "Strict"
-        : `${options.sameSite[0].toUpperCase()}${options.sameSite.slice(1).toLowerCase()}`;
+        : `${effective.sameSite[0].toUpperCase()}${effective.sameSite.slice(1).toLowerCase()}`;
     parts.push(`SameSite=${ss}`);
   }
-  if (options?.secure) {
+  if (effective.secure) {
     parts.push("Secure");
   }
   return parts.join("; ");

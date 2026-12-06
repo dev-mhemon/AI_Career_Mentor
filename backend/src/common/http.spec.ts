@@ -69,9 +69,12 @@ describe('C05 FieldErrorDTO and unsafe errors', () => {
         requestId: 'request-id',
         details: [],
         retryable: false,
-        retryAfterSeconds: null,
       },
     });
+    const emitted = response.json.mock.calls[0]?.[0] as {
+      error: Record<string, unknown>;
+    };
+    expect('retryAfterSeconds' in emitted.error).toBe(false);
   });
 });
 

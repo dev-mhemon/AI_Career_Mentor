@@ -14,7 +14,9 @@ export default defineConfig({
       '**/node_modules/**',
       '**/dist/**',
       '**/e2e/**',
+      '**/e2e-live/**',
       'playwright.config.ts',
+      'playwright.live.config.ts',
     ],
     alias: {
       '@': path.resolve(__dirname, './src'),

@@ -6,6 +6,7 @@ import { AuthAbuseControl } from '../src/auth/abuse-control/abuse-control.servic
 import type { Contact } from '../src/auth/abuse-control/abuse-control.service.js';
 import { readAbuseConfiguration } from '../src/auth/abuse-control/config.js';
 import { ApiExceptionFilter } from '../src/common/http.js';
+import { RedisThrottlerStorage } from '../src/common/redis-throttler.storage.js';
 import type { ArgumentsHost } from '@nestjs/common';
 
 const url = process.env.AUTH_ABUSE_TEST_REDIS_URL;
@@ -646,6 +647,73 @@ describe('R31 against real disposable Redis, independent application clients', (
     await expect(current).resolves.toBe('winner');
   });
 
+  it('R37-032: shares atomic rate-limit accounting across two independent RedisThrottlerStorage instances', async () => {
+    const prefix = `throttle:r37w4:${randomUUID()}`;
+    const instanceA = new RedisThrottlerStorage({
+      redisUrl: url,
+      keyPrefix: prefix,
+      isProduction: true,
+    });
+    const instanceB = new RedisThrottlerStorage({
+      redisUrl: url,
+      keyPrefix: prefix,
+      isProduction: true,
+    });
+    try {
+      const hit1 = await instanceA.increment(
+        'shared-client',
+        5_000,
+        3,
+        5_000,
+        'default',
+      );
+      const hit2 = await instanceB.increment(
+        'shared-client',
+        5_000,
+        3,
+        5_000,
+        'default',
+      );
+      const hit3 = await instanceA.increment(
+        'shared-client',
+        5_000,
+        3,
+        5_000,
+        'default',
+      );
+      const hit4 = await instanceB.increment(
+        'shared-client',
+        5_000,
+        3,
+        5_000,
+        'default',
+      );
+
+      expect(hit1.totalHits).toBe(1);
+      expect(hit1.isBlocked).toBe(false);
+      expect(hit2.totalHits).toBe(2);
+      expect(hit2.isBlocked).toBe(false);
+      expect(hit3.totalHits).toBe(3);
+      expect(hit3.isBlocked).toBe(false);
+      expect(hit4.totalHits).toBe(4);
+      expect(hit4.isBlocked).toBe(true);
+      expect(hit4.timeToBlockExpire).toBeGreaterThan(0);
+
+      const hit5 = await instanceA.increment(
+        'shared-client',
+        5_000,
+        3,
+        5_000,
+        'default',
+      );
+      expect(hit5.isBlocked).toBe(true);
+      expect(hit5.timeToBlockExpire).toBeGreaterThan(0);
+    } finally {
+      await instanceA.onModuleDestroy();
+      await instanceB.onModuleDestroy();
+    }
+  });
+
   it('fails closed on a real connection failure, emits retry headers and hides sensitive values', async () => {
     // Reserve then release a loopback port, yielding a real refused connection without touching Redis state.
     const server = createServer();
@@ -761,3 +829,89 @@ describe('R31 against real disposable Redis, independent application clients', (
     }
   });
 });
+
+const clusterNodesEnv = (process.env.AUTH_ABUSE_TEST_REDIS_CLUSTER_NODES ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+describe.skipIf(clusterNodesEnv.length === 0)(
+  'SEC-W4-005 — Real Disposable Redis Cluster Throttler Integration (CROSSSLOT, Concurrency, Expiration, Isolation)',
+  () => {
+    it('executes THROTTLER_INCREMENT_LUA atomically across a real Redis Cluster without CROSSSLOT errors, with concurrent requests, isolation, and expiration', async () => {
+      const prefix = `r37-cluster-test-${randomUUID().slice(0, 8)}`;
+      const instanceA = new RedisThrottlerStorage({
+        clusterRootNodes: clusterNodesEnv,
+        keyPrefix: prefix,
+        timeoutMs: 3_000,
+        isProduction: true,
+      });
+      const instanceB = new RedisThrottlerStorage({
+        clusterRootNodes: clusterNodesEnv,
+        keyPrefix: prefix,
+        timeoutMs: 3_000,
+        isProduction: true,
+      });
+
+      try {
+        expect(instanceA.mode).toBe('redis_cluster');
+
+        // 1. Concurrent increments across 2 independent instances sharing one bucket (limit=5, ttl=2s)
+        const keyShared = `global:default:ip:198.51.100.${Math.floor(Math.random() * 200) + 1}`;
+        const results = await Promise.all([
+          instanceA.increment(keyShared, 2_000, 5, 1_500, 'default'),
+          instanceB.increment(keyShared, 2_000, 5, 1_500, 'default'),
+          instanceA.increment(keyShared, 2_000, 5, 1_500, 'default'),
+          instanceB.increment(keyShared, 2_000, 5, 1_500, 'default'),
+          instanceA.increment(keyShared, 2_000, 5, 1_500, 'default'),
+        ]);
+        const hitsSorted = results
+          .map((r) => r.totalHits)
+          .sort((a, b) => a - b);
+        expect(hitsSorted).toEqual([1, 2, 3, 4, 5]);
+        expect(results.every((r) => r.isBlocked === false)).toBe(true);
+
+        // 2. 6th request triggers atomic block without CROSSSLOT
+        const blocked = await instanceB.increment(
+          keyShared,
+          2_000,
+          5,
+          1_500,
+          'default',
+        );
+        expect(blocked.totalHits).toBe(6);
+        expect(blocked.isBlocked).toBe(true);
+        expect(blocked.timeToBlockExpire).toBeGreaterThanOrEqual(1);
+
+        // 3. Different keys/routes map across cluster slots cleanly and stay isolated
+        const isolatedKeys = Array.from(
+          { length: 12 },
+          (_, i) => `global:default:ip:203.0.113.${i + 10}`,
+        );
+        const isolatedResults = await Promise.all(
+          isolatedKeys.map((k) =>
+            instanceA.increment(k, 2_000, 5, 1_500, 'default'),
+          ),
+        );
+        expect(
+          isolatedResults.every((r) => r.totalHits === 1 && !r.isBlocked),
+        ).toBe(true);
+
+        // 4. Expiration resets counter cleanly after TTL + block window elapse
+        await new Promise((r) => setTimeout(r, 2_200));
+        const afterExpiry = await instanceA.increment(
+          keyShared,
+          2_000,
+          5,
+          1_500,
+          'default',
+        );
+        expect(afterExpiry.totalHits).toBe(1);
+        expect(afterExpiry.isBlocked).toBe(false);
+      } finally {
+        await instanceA.onModuleDestroy();
+        await instanceB.onModuleDestroy();
+      }
+    }, 20_000);
+  },
+);

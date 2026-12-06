@@ -2,6 +2,14 @@ import { type NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { refreshSession } from "@/lib/api/client";
 import {
+  buildContentSecurityPolicy,
+  generateCspNonce,
+} from "@/lib/security-headers";
+import {
+  hardenCookieOptions,
+  shouldEnforceSecureCookies,
+} from "@/lib/supabase/cookie-options";
+import {
   applyRememberPreference,
   buildRememberMeCookie,
   REMEMBER_ME_COOKIE,
@@ -187,11 +195,22 @@ export function createProxySupabaseFetch(
 
 export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
+  const nonce = generateCspNonce();
+  const cspHeaderValue = buildContentSecurityPolicy(process.env, { nonce });
+  // SEC-W4-003: Environment-based production policy (never trusts untrusted X-Forwarded-Proto).
+  const enforceSecureCookies = shouldEnforceSecureCookies(process.env, {
+    requestProtocol: request.nextUrl.protocol,
+  });
+
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-pathname", pathname);
+  requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("Content-Security-Policy", cspHeaderValue);
+
   let supabaseResponse = NextResponse.next({
     request: { headers: requestHeaders },
   });
+  supabaseResponse.headers.set("Content-Security-Policy", cspHeaderValue);
 
   // Public static routes (e.g., Privacy Policy for OAuth review & crawlers)
   // bypass Supabase session checks and never redirect unauthenticated visitors.
@@ -224,14 +243,27 @@ export async function proxy(request: NextRequest) {
           );
           const refreshedHeaders = new Headers(request.headers);
           refreshedHeaders.set("x-pathname", pathname);
+          refreshedHeaders.set("x-nonce", nonce);
+          refreshedHeaders.set("Content-Security-Policy", cspHeaderValue);
           supabaseResponse = NextResponse.next({
             request: { headers: refreshedHeaders },
           });
+          supabaseResponse.headers.set(
+            "Content-Security-Policy",
+            cspHeaderValue,
+          );
           cookiesToSet.forEach(({ name, value, options }) => {
+            const withRemember = applyRememberPreference(
+              value,
+              options,
+              rememberPref,
+            );
             supabaseResponse.cookies.set(
               name,
               value,
-              applyRememberPreference(value, options, rememberPref),
+              hardenCookieOptions(withRemember, {
+                enforceSecure: enforceSecureCookies,
+              }),
             );
           });
           const rememberCookie = buildRememberMeCookie(
@@ -242,7 +274,9 @@ export async function proxy(request: NextRequest) {
             supabaseResponse.cookies.set(
               rememberCookie.name,
               rememberCookie.value,
-              rememberCookie.options,
+              hardenCookieOptions(rememberCookie.options, {
+                enforceSecure: enforceSecureCookies,
+              }),
             );
           }
         },
@@ -292,7 +326,9 @@ export async function proxy(request: NextRequest) {
   if (!isAuthenticated && PROTECTED_ROUTES.some((r) => pathname.startsWith(r))) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
-    return NextResponse.redirect(url);
+    const redirectResponse = NextResponse.redirect(url);
+    redirectResponse.headers.set("Content-Security-Policy", cspHeaderValue);
+    return redirectResponse;
   }
 
   // Note: We intentionally do NOT redirect authenticated users away

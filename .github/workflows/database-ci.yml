@@ -11,22 +11,35 @@ jobs:
   foundation:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    services:
+      foundation-redis:
+        # Upstream: docker.io/library/redis:7.4.9-alpine
+        image: redis:7.4.9-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 1s
+          --health-timeout 1s
+          --health-retries 30
     env:
       MENTOR_LOCAL_DIR: ${{ github.workspace }}/.local/foundation
       FOUNDATION_ARTIFACTS: ${{ github.workspace }}/artifacts/database
       SUPABASE_INTERNAL_IMAGE_REGISTRY: docker.io
+      REDIS_URL: redis://127.0.0.1:6379
+      AUTH_REDIS_URL: redis://127.0.0.1:6379
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24.19.0"
           cache: npm
           cache-dependency-path: |
             backend/package-lock.json
             frontend/package-lock.json
-      - uses: supabase/setup-cli@v1
+      - uses: supabase/setup-cli@1dedf2c611547ede7232d26866dd3c56ab903bbb # v1
         with:
           version: "2.121.0"
       - name: Install locked dependencies
@@ -37,14 +50,17 @@ jobs:
         run: node scripts/foundation/ci-provenance.mjs checkout
       - name: Pull upstream images from the registry
         run: |
-          for img in \
-            docker.io/supabase/postgres:17.11.0.004 \
-            docker.io/supabase/gotrue:v2.197.0 \
-            docker.io/library/kong:2.8.1 \
-            docker.io/postgrest/postgrest:v16.4 \
-            docker.io/axllent/mailpit:v1.31.3; do
+          for spec in \
+            "docker.io/supabase/postgres:17.11.0.004|sha256:b15d862126dd2dac02da524696ccfde2dcce2ceaee0a58973b2727befe492706" \
+            "docker.io/supabase/gotrue:v2.197.0|sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b" \
+            "docker.io/library/kong:2.8.1|sha256:1b53405d8680a09d6f44494b7990bf7da2ea43f84a258c59717d4539abf09f6d" \
+            "docker.io/postgrest/postgrest:v16.4|sha256:d155c6718ed9a9f990d159a2ab7c0a3f16944dbb6d0a0344557421042acfe0df" \
+            "docker.io/axllent/mailpit:v1.31.3|sha256:ed9b00c609e77e99c79b93f1178255ebc271868920f2c69a8d166bd5634ed10d"; do
+            tag="${spec%%|*}"
+            digest="${spec##*|}"
+            pinned="${tag}@${digest}"
             attempt=1
-            until docker pull "$img"; do
+            until docker pull "$pinned" && docker tag "$pinned" "$tag"; do
               if [ "$attempt" -ge 3 ]; then
                 exit 1
               fi
@@ -73,7 +89,7 @@ jobs:
       - name: Upload evidence from this exact checkout
         if: always()
         id: evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: foundation-${{ github.sha }}-${{ github.run_attempt }}
           path: artifacts/

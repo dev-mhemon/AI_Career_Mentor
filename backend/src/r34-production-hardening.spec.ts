@@ -724,10 +724,18 @@ describe('R34 Pillar 4 — Backend Production Dockerfile & .dockerignore Contrac
       'utf8',
     );
 
-    expect(dockerfile).toContain('FROM node:24.19.0-alpine AS deps');
-    expect(dockerfile).toContain('FROM node:24.19.0-alpine AS builder');
-    expect(dockerfile).toContain('FROM node:24.19.0-alpine AS prod-deps');
-    expect(dockerfile).toContain('FROM node:24.19.0-alpine AS runner');
+    expect(dockerfile).toMatch(
+      /FROM node:24\.19\.0-alpine@sha256:[0-9a-f]{64} AS deps/,
+    );
+    expect(dockerfile).toMatch(
+      /FROM node:24\.19\.0-alpine@sha256:[0-9a-f]{64} AS builder/,
+    );
+    expect(dockerfile).toMatch(
+      /FROM node:24\.19\.0-alpine@sha256:[0-9a-f]{64} AS prod-deps/,
+    );
+    expect(dockerfile).toMatch(
+      /FROM node:24\.19\.0-alpine@sha256:[0-9a-f]{64} AS runner/,
+    );
     expect(dockerfile).toContain('npm ci --omit=dev');
     expect(dockerfile).toContain('USER node');
     expect(dockerfile).toContain('STOPSIGNAL SIGTERM');

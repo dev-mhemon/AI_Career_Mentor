@@ -1096,7 +1096,28 @@ export class QuizGenerateJobHandler implements JobHandler {
       );
 
       const questionIds: string[] = [];
-      for (const q of normalized.questions) {
+      if (normalized.questions.length > 0) {
+        const valuesClauses: string[] = [];
+        const params: unknown[] = [quizId];
+        for (const q of normalized.questions) {
+          const base = params.length + 1;
+          valuesClauses.push(
+            `($1, $${base}, $${base + 1}::public.question_type, $${base + 2}::public.question_difficulty, $${base + 3}, $${base + 4}::jsonb, $${base + 5}, $${base + 6}, $${base + 7}::jsonb, $${base + 8}, $${base + 9}, $${base + 10})`,
+          );
+          params.push(
+            q.sort_order,
+            q.question_type,
+            q.difficulty,
+            q.prompt,
+            q.options ? JSON.stringify(q.options) : null,
+            q.correct_option_id,
+            q.explanation,
+            q.rubric ? JSON.stringify(q.rubric) : null,
+            q.response_hint,
+            q.max_length,
+            q.allow_i_dont_know,
+          );
+        }
         const insertedQRaw = await tx.query<unknown>(
           `INSERT INTO public.quiz_questions (
              quiz_id,
@@ -1112,41 +1133,20 @@ export class QuizGenerateJobHandler implements JobHandler {
              max_length,
              allow_i_dont_know
            )
-           VALUES (
-             $1,
-             $2,
-             $3::public.question_type,
-             $4::public.question_difficulty,
-             $5,
-             $6::jsonb,
-             $7,
-             $8,
-             $9::jsonb,
-             $10,
-             $11,
-             $12
-           )
+           VALUES ${valuesClauses.join(', ')}
            RETURNING id`,
-          [
-            quizId,
-            q.sort_order,
-            q.question_type,
-            q.difficulty,
-            q.prompt,
-            q.options ? JSON.stringify(q.options) : null,
-            q.correct_option_id,
-            q.explanation,
-            q.rubric ? JSON.stringify(q.rubric) : null,
-            q.response_hint,
-            q.max_length,
-            q.allow_i_dont_know,
-          ],
+          params,
         );
-        const insertedQ = extractReturningRows<{ id: string }>(insertedQRaw)[0];
-        if (!insertedQ?.id) {
-          fail(500, 'DATABASE_ERROR', 'Failed to persist quiz question');
+        const insertedQs = extractReturningRows<{ id: string }>(insertedQRaw);
+        if (insertedQs.length !== normalized.questions.length) {
+          fail(500, 'DATABASE_ERROR', 'Failed to persist quiz questions');
         }
-        questionIds.push(String(insertedQ.id));
+        for (const insertedQ of insertedQs) {
+          if (!insertedQ?.id) {
+            fail(500, 'DATABASE_ERROR', 'Failed to persist quiz question');
+          }
+          questionIds.push(String(insertedQ.id));
+        }
       }
 
       sharedQuiz = { quizId, questionIds };

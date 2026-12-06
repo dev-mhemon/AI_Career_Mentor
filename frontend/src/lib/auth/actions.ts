@@ -1354,7 +1354,7 @@ export async function logoutAction(): Promise<void> {
       // Best-effort backend revocation before clearing local session
     }
   }
-  await supabase.auth.signOut();
+  await supabase.auth.signOut({ scope: 'local' });
   try {
     const cookieStore = await cookies();
     clearRememberMeCookies(cookieStore);

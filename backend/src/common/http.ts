@@ -55,16 +55,20 @@ export function fail(
   retryable?: boolean,
   retryAfterSeconds?: number,
 ): never {
-  throw new ContractException(
-    {
-      code,
-      message,
-      details: details || [],
-      retryable: retryable ?? [429, 502, 503, 504].includes(status),
-      retryAfterSeconds: retryAfterSeconds ?? null,
-    },
-    status,
-  );
+  const payload: Record<string, unknown> = {
+    code,
+    message,
+    details: details || [],
+    retryable: retryable ?? [429, 502, 503, 504].includes(status),
+  };
+  if (
+    typeof retryAfterSeconds === 'number' &&
+    Number.isFinite(retryAfterSeconds) &&
+    retryAfterSeconds >= 0
+  ) {
+    payload.retryAfterSeconds = Math.ceil(retryAfterSeconds);
+  }
+  throw new ContractException(payload, status);
 }
 function isHealthResponsePayload(body: unknown): boolean {
   if (typeof body !== 'object' || body === null) {
@@ -198,20 +202,33 @@ export class ApiExceptionFilter implements ExceptionFilter {
         }),
       );
     }
-    if (
-      'retryAfterSeconds' in coded &&
-      typeof coded.retryAfterSeconds === 'number'
-    )
-      response.setHeader('Retry-After', coded.retryAfterSeconds);
+    const rawCoded =
+      typeof coded === 'object' && coded !== null
+        ? (coded as Record<string, unknown>)
+        : {};
+    const validRetryAfter =
+      typeof rawCoded.retryAfterSeconds === 'number' &&
+      Number.isFinite(rawCoded.retryAfterSeconds) &&
+      rawCoded.retryAfterSeconds >= 0
+        ? Math.ceil(rawCoded.retryAfterSeconds)
+        : undefined;
+    if (validRetryAfter !== undefined) {
+      response.setHeader('Retry-After', validRetryAfter);
+    }
+    const { retryAfterSeconds: _omittedRetry, ...restCoded } = rawCoded;
+    void _omittedRetry;
+    const errorPayload: Record<string, unknown> = {
+      details: [],
+      retryable: [429, 502, 503, 504].includes(status),
+      ...restCoded,
+      requestId,
+    };
+    if (validRetryAfter !== undefined) {
+      errorPayload.retryAfterSeconds = validRetryAfter;
+    }
     response.status(status).json({
       success: false,
-      error: {
-        details: [],
-        retryable: [429, 502, 503, 504].includes(status),
-        retryAfterSeconds: null,
-        ...coded,
-        requestId,
-      },
+      error: errorPayload,
     });
   }
 }
@@ -271,6 +288,22 @@ export function resolveCorsOrigin(
   return resolveCorsAllowedOrigins(rawOrigins, envSource);
 }
 
+export const HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000;
+export const HTTP_HEADERS_TIMEOUT_MS = 66_000;
+
+/**
+ * Configures Node.js HTTP server timeouts above typical 60s load-balancer idle ceilings (`R37-032`).
+ * Guarantees `headersTimeout > keepAliveTimeout`.
+ */
+export function configureHttpServerTimeouts(app: INestApplication): void {
+  const server = app.getHttpServer() as
+    { keepAliveTimeout?: number; headersTimeout?: number } | undefined;
+  if (server && typeof server === 'object') {
+    server.keepAliveTimeout = HTTP_KEEP_ALIVE_TIMEOUT_MS;
+    server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS;
+  }
+}
+
 export function configureHttp(
   app: INestApplication,
   trustedProxies: string[] = [],
@@ -285,6 +318,7 @@ export function configureHttp(
   };
   httpServer.set?.('trust proxy', trustedProxies);
   httpServer.disable?.('x-powered-by');
+  configureHttpServerTimeouts(app);
   app.setGlobalPrefix('api/v1', { exclude: ['health'] });
   app.enableCors({
     origin: resolveCorsOrigin(corsAllowedOrigins, envSource),
@@ -317,7 +351,6 @@ export function configureHttp(
             message: 'Invalid request',
             details,
             retryable: false,
-            retryAfterSeconds: null,
           },
           422,
         );

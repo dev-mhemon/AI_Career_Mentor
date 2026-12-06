@@ -138,15 +138,16 @@ describe('QuizGenerateJobHandler (quiz_generate worker & uq_quiz_questions_order
         return [[{ id: QUIZ_ID }], 1];
       }
       if (sql.includes('INSERT INTO public.quiz_questions')) {
-        insertedSortOrders.push(Number(params?.[1]));
-        return [
-          [
-            {
-              id: `00000000-0000-4000-8000-${String(params?.[1]).padStart(12, '0')}`,
-            },
-          ],
-          1,
-        ];
+        const rawParams = Array.isArray(params) ? params : [];
+        const rows: Array<{ id: string }> = [];
+        for (let offset = 1; offset + 10 < rawParams.length; offset += 11) {
+          const sortOrder = Number(rawParams[offset]);
+          insertedSortOrders.push(sortOrder);
+          rows.push({
+            id: `00000000-0000-4000-8000-${String(sortOrder).padStart(12, '0')}`,
+          });
+        }
+        return [rows, rows.length];
       }
       if (sql.includes('AS referenced')) {
         return [{ referenced: true }];
@@ -231,6 +232,12 @@ describe('QuizGenerateJobHandler (quiz_generate worker & uq_quiz_questions_order
     expect(insertedSortOrders).toEqual(
       Array.from({ length: 25 }, (_, i) => i + 1),
     );
+    const questionInsertCalls = txQuery.mock.calls.filter(
+      (call) =>
+        typeof call[0] === 'string' &&
+        call[0].includes('INSERT INTO public.quiz_questions'),
+    );
+    expect(questionInsertCalls).toHaveLength(1);
   });
 
   it('passes rich 2-3 sentence explanation_guidance in AI context when executing quiz_generate', async () => {

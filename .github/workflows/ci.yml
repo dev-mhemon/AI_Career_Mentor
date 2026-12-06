@@ -12,7 +12,7 @@ jobs:
   governance:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: python3 scripts/alignment/verify.py
       - run: python3 scripts/foundation/verify-baseline.py
   frontend:
@@ -21,9 +21,9 @@ jobs:
       run:
         working-directory: ./frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Use Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.19.0'
           cache: 'npm'
@@ -38,7 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       auth-redis:
-        image: redis:7.4.9-alpine
+        # Upstream: docker.io/library/redis:7.4.9-alpine
+        image: redis:7.4.9-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
         ports:
           - 6379:6379
         options: >-
@@ -50,9 +51,9 @@ jobs:
       run:
         working-directory: ./backend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Use Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.19.0'
           cache: 'npm'
@@ -67,3 +68,86 @@ jobs:
         env:
           AUTH_ABUSE_TEST_REDIS_URL: redis://127.0.0.1:6379
           AUTH_ABUSE_TEST_DISPOSABLE: 'yes'
+
+  security-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      security-redis:
+        # Upstream: docker.io/library/redis:7.4.9-alpine
+        image: redis:7.4.9-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 1s
+          --health-timeout 1s
+          --health-retries 30
+    env:
+      PG_CONTAINER_NAME: r37-w4-ci-pg-${{ github.run_id }}-${{ github.run_attempt }}
+      PG_IMAGE_PINNED: docker.io/supabase/postgres:17.11.0.004@sha256:b15d862126dd2dac02da524696ccfde2dcce2ceaee0a58973b2727befe492706
+      DISPOSABLE_PG_E2E: 'yes'
+      DB_HOST: 127.0.0.1
+      DB_PORT: '15432'
+      DB_USER: postgres
+      DB_PASSWORD: ci_disposable_pg_password_not_prod
+      DB_NAME: r37_w4_e2e_ci
+      REDIS_URL: redis://127.0.0.1:6379
+      AUTH_REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Use Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.19.0'
+          cache: 'npm'
+          cache-dependency-path: './backend/package-lock.json'
+      - name: Install backend dependencies
+        working-directory: ./backend
+        run: npm ci
+      - name: Start disposable pinned PostgreSQL 17.11.0.004 and apply migrations 000-029
+        run: |
+          mkdir -p artifacts/security-e2e
+          docker pull "$PG_IMAGE_PINNED"
+          docker run -d --rm \
+            --name "$PG_CONTAINER_NAME" \
+            -e POSTGRES_PASSWORD="$DB_PASSWORD" \
+            -p 127.0.0.1:${DB_PORT}:5432 \
+            "$PG_IMAGE_PINNED" >/dev/null
+          for i in $(seq 1 60); do
+            if docker exec "$PG_CONTAINER_NAME" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$PG_CONTAINER_NAME" pg_isready -h 127.0.0.1 -p 5432 -U postgres
+          docker exec "$PG_CONTAINER_NAME" psql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 -c "ALTER DATABASE postgres ALLOW_CONNECTIONS false;" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'postgres' AND pid <> pg_backend_pid();" -c "CREATE DATABASE ${DB_NAME} TEMPLATE postgres OWNER postgres;" -c "ALTER DATABASE postgres ALLOW_CONNECTIONS true;"
+          docker exec "$PG_CONTAINER_NAME" psql -U supabase_admin -d "$DB_NAME" -v ON_ERROR_STOP=1 \
+            -c "CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;" \
+            -c "CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS \$\$ SELECT COALESCE(nullif(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb); \$\$;" \
+            -c "CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS \$\$ SELECT COALESCE(nullif(current_setting('request.jwt.claim.sub', true), ''), (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid; \$\$;" \
+            -c "CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS \$\$ SELECT COALESCE(nullif(current_setting('request.jwt.claim.role', true), ''), (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role'))::text; \$\$;" \
+            -c "GRANT EXECUTE ON FUNCTION auth.jwt(), auth.uid(), auth.role() TO postgres, anon, authenticated, service_role;" \
+            -c "CREATE TABLE IF NOT EXISTS auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());" \
+            -c "ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS deleted_at timestamptz, ADD COLUMN IF NOT EXISTS email_confirmed_at timestamptz, ADD COLUMN IF NOT EXISTS phone_confirmed_at timestamptz;" \
+            -c "GRANT ALL ON auth.sessions TO postgres, service_role, supabase_auth_admin;"
+          for f in $(ls -1 supabase/migrations/*.sql | sort); do
+            docker exec -i "$PG_CONTAINER_NAME" psql -U postgres -d "$DB_NAME" -v ON_ERROR_STOP=1 < "$f" >/dev/null
+          done
+      - name: Execute real AppModule security E2E suite
+        working-directory: ./backend
+        run: npm run test:e2e:security 2>&1 | tee ../artifacts/security-e2e/security-e2e.log
+      - name: Collect sanitized container logs on failure
+        if: failure()
+        run: |
+          docker logs --tail 200 "$PG_CONTAINER_NAME" > artifacts/security-e2e/postgres.log 2>&1 || true
+      - name: Upload security E2E logs on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f63607fa02 # v4
+        with:
+          name: security-e2e-logs-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/security-e2e/
+          retention-days: 7
+      - name: Cleanup disposable PostgreSQL container
+        if: always()
+        run: docker rm -f "$PG_CONTAINER_NAME" >/dev/null 2>&1 || true
