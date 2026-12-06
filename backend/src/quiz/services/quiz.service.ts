@@ -1741,28 +1741,53 @@ export class QuizService {
         let pendingReviewCount = 0;
         let failedReviewCount = 0;
 
-        for (const frQuestion of frQuestions) {
-          let answerRow = answersByQuestionId.get(String(frQuestion.id));
-          if (!answerRow) {
-            // Unanswered confirmed FR question: create an i_dont_know answer row so practice_reviews FK is satisfied
-            const insertedBlankRaw = await db.query<unknown>(
-              `INSERT INTO public.quiz_answers (
-                 attempt_id,
-                 user_id,
-                 question_id,
-                 selected_option_id,
-                 answer_text,
-                 i_dont_know,
-                 saved_at,
-                 raw_text_expires_at
-               )
-               VALUES ($1, $2, $3, NULL, NULL, true, clock_timestamp(), $4::timestamptz)
-               RETURNING id, question_id, selected_option_id, answer_text, i_dont_know, is_correct, saved_at`,
-              [attempt.id, normalizedUserId, frQuestion.id, rawTextExpiresAt],
+        // Batch-insert unanswered confirmed FR blank answer rows in ONE query (R37-033)
+        const unansweredFrQuestions = frQuestions.filter(
+          (frQuestion) => !answersByQuestionId.has(String(frQuestion.id)),
+        );
+        if (unansweredFrQuestions.length > 0) {
+          const blankValues: string[] = [];
+          const blankParams: unknown[] = [
+            attempt.id,
+            normalizedUserId,
+            rawTextExpiresAt,
+          ];
+          for (const frQuestion of unansweredFrQuestions) {
+            const qIdx = blankParams.length + 1;
+            blankValues.push(
+              `($1, $2, $${qIdx}, NULL, NULL, true, clock_timestamp(), $3::timestamptz)`,
             );
-            answerRow =
-              extractReturningRows<SavedAnswerRow>(insertedBlankRaw)[0];
+            blankParams.push(frQuestion.id);
           }
+          const insertedBlanksRaw = await db.query<unknown>(
+            `INSERT INTO public.quiz_answers (
+               attempt_id,
+               user_id,
+               question_id,
+               selected_option_id,
+               answer_text,
+               i_dont_know,
+               saved_at,
+               raw_text_expires_at
+             )
+             VALUES ${blankValues.join(', ')}
+             RETURNING id, question_id, selected_option_id, answer_text, i_dont_know, is_correct, saved_at`,
+            blankParams,
+          );
+          for (const insertedBlank of extractReturningRows<SavedAnswerRow>(
+            insertedBlanksRaw,
+          )) {
+            if (insertedBlank?.id) {
+              answersByQuestionId.set(
+                String(insertedBlank.question_id),
+                insertedBlank,
+              );
+            }
+          }
+        }
+
+        for (const frQuestion of frQuestions) {
+          const answerRow = answersByQuestionId.get(String(frQuestion.id));
           if (!answerRow?.id) {
             continue;
           }

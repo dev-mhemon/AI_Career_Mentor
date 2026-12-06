@@ -3,9 +3,12 @@ import {
   validateConfiguration,
 } from './config.js';
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { AppThrottlerGuard } from './common/app-throttler.guard.js';
+import { RedisThrottlerStorage } from './common/redis-throttler.storage.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { AuthModule } from './auth/auth.module.js';
@@ -36,8 +39,27 @@ import { TechnologyUpdateModule } from './technology-update/technology-update.mo
         buildTypeOrmPostgresOptions(configService),
       inject: [ConfigService],
     }),
-    ThrottlerModule.forRoot({
-      throttlers: [{ ttl: 60000, limit: 10 }],
+    ThrottlerModule.forRootAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => {
+        const rawTtl = Number(configService.get<string>('API_THROTTLE_TTL_MS'));
+        const rawLimit = Number(
+          configService.get<string>('API_THROTTLE_LIMIT'),
+        );
+        const ttl =
+          Number.isFinite(rawTtl) && rawTtl >= 1_000
+            ? Math.trunc(rawTtl)
+            : 60_000;
+        const limit =
+          Number.isFinite(rawLimit) && rawLimit >= 1
+            ? Math.trunc(rawLimit)
+            : 120;
+        return {
+          throttlers: [{ name: 'default', ttl, limit }],
+          storage: new RedisThrottlerStorage(configService),
+        };
+      },
     }),
     AuthModule,
     AccountModule,
@@ -55,6 +77,17 @@ import { TechnologyUpdateModule } from './technology-update/technology-update.mo
     AdminModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    AppThrottlerGuard,
+    {
+      provide: ThrottlerGuard,
+      useExisting: AppThrottlerGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useExisting: AppThrottlerGuard,
+    },
+  ],
 })
 export class AppModule {}

@@ -68,6 +68,11 @@ interface BreakerEntry {
 
 /**
  * Per-model circuit breaker (`AI-System-Design.md` §14.2) and bounded transient cooldown:
+ * - **Topology Scope (`R37-033`):** Process-local (per-replica) state by design under C02/C08 §14.2.
+ *   Each stateless backend replica converges independently on upstream provider failures within at most
+ *   `FAILURE_THRESHOLD` (`5`) server errors or `1` transient cooldown error without adding a synchronous
+ *   Redis round-trip to every AI gateway hot-path check; cross-replica job/quota coordination remains
+ *   backed by PostgreSQL advisory locks and `SKIP LOCKED`. This is NOT cluster-wide shared breaker state.
  * - Circuit breaker (`5xx` server errors):
  *   - `CLOSED`: 5 consecutive failures within 60s -> `OPEN`
  *   - `OPEN`: 60s quarantine -> routes traffic to next `fallback_rank`
@@ -88,6 +93,9 @@ export class CircuitBreakerService {
   static readonly DEFAULT_COOLDOWN_MAX_MS = 120_000;
   static readonly MIN_COOLDOWN_MS = 1_000;
   static readonly DEFAULT_COOLDOWN_JITTER_RATIO = 0.15;
+
+  /** Explicit architectural disposition (`R37-033`): process-local per-replica state, not cluster-wide. */
+  readonly topologyScope = 'per_instance' as const;
 
   private readonly entries = new Map<string, BreakerEntry>();
   private readonly nowFn: () => number;

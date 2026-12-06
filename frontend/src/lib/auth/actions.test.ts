@@ -1917,7 +1917,7 @@ describe('Auth Actions', () => {
       await logoutAction();
 
       expect(logoutUser).toHaveBeenCalledWith('active-token');
-      expect(mockSignOut).toHaveBeenCalled();
+      expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
       expect(mockCookieStore.delete).toHaveBeenCalledWith('mentor_remember_me');
       expect(mockCookieStore.delete).toHaveBeenCalledWith('auth_remember');
       expect(mockCookieStore.delete).not.toHaveBeenCalledWith('mentor_login_hint');

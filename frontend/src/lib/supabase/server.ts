@@ -5,6 +5,10 @@ import {
   DEFAULT_AUTH_STATE_TIMEOUT_MS,
 } from "@/lib/api/client";
 import {
+  hardenCookieOptions,
+  shouldEnforceSecureCookies,
+} from "./cookie-options";
+import {
   applyRememberPreference,
   buildRememberMeCookie,
   REMEMBER_ME_COOKIE,
@@ -15,7 +19,14 @@ import {
  * Creates a Supabase client configured for server-side use
  * (Server Components, Server Actions, Route Handlers).
  *
- * Uses HttpOnly cookies via next/headers for secure session storage.
+ * Uses `@supabase/ssr` cookie storage via `next/headers`.
+ * Note (`R37-030` / `ES-03`): `@supabase/ssr` intentionally defaults auth cookies to
+ * `httpOnly: false` so browser-side Supabase clients (`createSupabaseBrowserClient`,
+ * used for OAuth PKCE redirects) can synchronize cookie state; blindly forcing `HttpOnly`
+ * without a full BFF cookie-proxy redesign would break browser SDK cookie access.
+ * Defense-in-depth is enforced via per-request nonce CSP (`frontend/src/proxy.ts`, no
+ * `'unsafe-inline'` scripts in production), `SameSite=Lax`, `Path=/`, and `Secure` in
+ * production HTTPS.
  * When `options.readOnly` is true, suppresses cookie write operations and intercepts
  * `/auth/v1/token` endpoint requests with a non-retryable response so token rotation
  * cannot be triggered during Server Component renders. Edge Proxy (`frontend/src/proxy.ts`)
@@ -50,16 +61,19 @@ export async function createSupabaseServerClient(options?: {
             const effectiveRememberMe =
               options?.rememberMe ?? resolveRememberCookieValue(rememberCookie);
 
+            const enforceSecureCookies = shouldEnforceSecureCookies(
+              process.env,
+            );
             cookiesToSet.forEach(({ name, value, options: cookieOptions }) => {
-              cookieStore.set(
-                name,
+              const withRemember = applyRememberPreference(
                 value,
-                applyRememberPreference(
-                  value,
-                  cookieOptions,
-                  effectiveRememberMe,
-                ),
+                cookieOptions,
+                effectiveRememberMe,
               );
+              const hardenedOptions = hardenCookieOptions(withRemember, {
+                enforceSecure: enforceSecureCookies,
+              });
+              cookieStore.set(name, value, hardenedOptions);
             });
             const renewedRememberCookie = buildRememberMeCookie(
               effectiveRememberMe,
@@ -69,7 +83,9 @@ export async function createSupabaseServerClient(options?: {
               cookieStore.set(
                 renewedRememberCookie.name,
                 renewedRememberCookie.value,
-                renewedRememberCookie.options,
+                hardenCookieOptions(renewedRememberCookie.options, {
+                  enforceSecure: enforceSecureCookies,
+                }),
               );
             }
           } catch {

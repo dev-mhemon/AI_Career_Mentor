@@ -172,7 +172,11 @@ function expectContractError(
     expect(body.retryable).toBe(expected.retryable);
   }
   if (expected && 'retryAfterSeconds' in expected) {
-    expect(body.retryAfterSeconds).toBe(expected.retryAfterSeconds);
+    if (expected.retryAfterSeconds === null) {
+      expect('retryAfterSeconds' in body).toBe(false);
+    } else {
+      expect(body.retryAfterSeconds).toBe(expected.retryAfterSeconds);
+    }
   }
   return body;
 }

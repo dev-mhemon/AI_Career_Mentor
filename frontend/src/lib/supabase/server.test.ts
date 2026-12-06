@@ -77,6 +77,7 @@ describe('createSupabaseServerClient', () => {
     expect(mockCookieStore.set).toHaveBeenCalledWith('sb-access-token', 'token-value', {
       httpOnly: true,
       path: '/',
+      sameSite: 'lax',
     });
   });
 
@@ -99,6 +100,7 @@ describe('createSupabaseServerClient', () => {
     expect(mockCookieStore.set).toHaveBeenCalledWith('sb-access-token', 'token-value', {
       httpOnly: true,
       path: '/',
+      sameSite: 'lax',
       maxAge: 60 * 60 * 24 * 30,
     });
   });
@@ -127,7 +129,10 @@ describe('createSupabaseServerClient', () => {
     expect(mockCookieStore.set).toHaveBeenCalledWith(
       'sb-access-token',
       'token-value',
-      originalOptions,
+      {
+        ...originalOptions,
+        sameSite: 'lax',
+      },
     );
   });
 
@@ -150,6 +155,7 @@ describe('createSupabaseServerClient', () => {
     expect(mockCookieStore.set).toHaveBeenCalledWith('sb-access-token', 'token-value', {
       httpOnly: true,
       path: '/',
+      sameSite: 'lax',
       maxAge: 60 * 60 * 24 * 30,
     });
   });
@@ -166,6 +172,7 @@ describe('createSupabaseServerClient', () => {
     expect(mockCookieStore.set).toHaveBeenLastCalledWith('sb-access-token', '', {
       httpOnly: true,
       path: '/',
+      sameSite: 'lax',
       maxAge: 0,
     });
 
@@ -180,6 +187,7 @@ describe('createSupabaseServerClient', () => {
     expect(mockCookieStore.set).toHaveBeenLastCalledWith('sb-access-token', '', {
       httpOnly: true,
       path: '/',
+      sameSite: 'lax',
       maxAge: 0,
     });
   });

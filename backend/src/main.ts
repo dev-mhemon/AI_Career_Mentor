@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
-import { configureHttp } from './common/http.js';
+import { configureHttp, configureHttpServerTimeouts } from './common/http.js';
 import { ConfigService } from '@nestjs/config';
 import { trustedProxyCidrs } from './auth/client-ip.js';
 
@@ -68,4 +68,6 @@ process.on('uncaughtException', (error) => {
   handleFatalProcessError('uncaughtException', error);
 });
 
+configureHttpServerTimeouts(app);
 await app.listen(process.env.PORT ?? 3200);
+configureHttpServerTimeouts(app);

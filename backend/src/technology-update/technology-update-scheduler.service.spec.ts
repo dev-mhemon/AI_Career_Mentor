@@ -875,27 +875,29 @@ describe('TechnologyUpdateSchedulerService (R25 Pinned-Session Advisory Lock Pro
     expect(scheduler.getActivePinnedConnections()).toBe(0);
   });
 
-  it('live source ingestion cancels discarded non-2xx bodies, falls back across malformed sources, throws when all sources fail/malform, and decodes XML entities in RSS/Atom <link> elements outside CDATA', async () => {
-    const cancelSpy = vi.fn(async () => undefined);
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      // Source 1: 503 with unread body -> must cancel body
+  it('live source ingestion rejects non-2xx responses, falls back across malformed sources, throws when all sources fail/malform, and decodes XML entities in RSS/Atom <link> elements outside CDATA', async () => {
+    const publicDns = vi.fn(async () => [
+      { address: '93.184.216.34', family: 4 as const },
+    ]);
+    const transportMock = vi
+      .fn()
+      // Source 1: 503 non-2xx response -> skipped cleanly
       .mockResolvedValueOnce({
-        ok: false,
-        status: 503,
-        body: { cancel: cancelSpy },
-      } as unknown as Response)
+        statusCode: 503,
+        headers: {},
+        bodyText: '',
+      })
       // Source 2: 200 OK but malformed JSON -> must NOT mark anySourceSucceeded = true
       .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        text: async () => '{corrupt_json',
-      } as unknown as Response)
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        bodyText: '{corrupt_json',
+      })
       // Source 3: 200 OK valid RSS with XML entity &amp; in <link> and literal CDATA in <link>
       .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        text: async () => `<?xml version="1.0" encoding="UTF-8"?>
+        statusCode: 200,
+        headers: { 'content-type': 'application/rss+xml' },
+        bodyText: `<?xml version="1.0" encoding="UTF-8"?>
           <rss version="2.0">
             <channel>
               <item>
@@ -906,13 +908,18 @@ describe('TechnologyUpdateSchedulerService (R25 Pinned-Session Advisory Lock Pro
               </item>
             </channel>
           </rss>`,
-      } as unknown as Response);
+      });
 
     const liveConfig = new ConfigService({
       TECH_UPDATE_SOURCE_MODE: 'live',
       TECH_UPDATE_EXTERNAL_TIMEOUT_MS: '5000',
     });
-    const liveService = new TechnologyUpdateSourceService(liveConfig);
+    const liveService = new TechnologyUpdateSourceService(
+      liveConfig,
+      undefined,
+      publicDns,
+      transportMock,
+    );
 
     const threeSources = [
       {
@@ -952,7 +959,7 @@ describe('TechnologyUpdateSchedulerService (R25 Pinned-Session Advisory Lock Pro
       deliveredContentHashes: new Set(),
     });
 
-    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(transportMock).toHaveBeenCalledTimes(3);
     expect(candidates).toHaveLength(1);
     expect(candidates[0]?.title).toBe('PostgreSQL 17 & TidStore');
     expect(candidates[0]?.summary).toBe(
@@ -962,12 +969,12 @@ describe('TechnologyUpdateSchedulerService (R25 Pinned-Session Advisory Lock Pro
       'https://example.test/release?v=1&lang=en',
     );
 
-    //When all sources fail or return malformed payloads, liveService throws SOURCE_UNAVAILABLE
-    fetchSpy.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      text: async () => '<html>Not an RSS or JSON feed</html>',
-    } as unknown as Response);
+    // When all sources fail or return malformed payloads, liveService throws SOURCE_UNAVAILABLE
+    transportMock.mockResolvedValueOnce({
+      statusCode: 200,
+      headers: { 'content-type': 'text/html' },
+      bodyText: '<html>Not an RSS or JSON feed</html>',
+    });
 
     await expect(
       liveService.fetchFreshCandidates({
@@ -984,8 +991,6 @@ describe('TechnologyUpdateSchedulerService (R25 Pinned-Session Advisory Lock Pro
       name: 'TechnologySourceFetchError',
       code: 'SOURCE_UNAVAILABLE',
     });
-
-    fetchSpy.mockRestore();
   });
 
   it('enforces schema-contract SQL for Focus Roadmap items and language, objsubid = 2 advisory lock ownership, language-scoped content_hash, streaming byte cap, single-pass XML entity decoding, and CDATA tag preservation', async () => {
@@ -1196,43 +1201,40 @@ describe('TechnologyUpdateSchedulerService (R25 Pinned-Session Advisory Lock Pro
       ]),
     );
 
-    // 4. Streaming byte cap (MAX_LIVE_FEED_BYTES) cancels oversized stream and falls back;
+    // 4. Streaming byte cap (MAX_LIVE_FEED_BYTES) rejects oversized response and falls back;
     //    non-empty JSON items array with 0 usable entries ([null]) falls back to next source
-    const oversizedChunk = new Uint8Array(MAX_LIVE_FEED_BYTES + 1024);
-    const readerCancelSpy = vi.fn(async () => undefined);
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      // Source 1: Oversized streaming body -> cancelled via reader.cancel()
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        body: {
-          getReader: () => ({
-            read: vi
-              .fn()
-              .mockResolvedValueOnce({ done: false, value: oversizedChunk }),
-            cancel: readerCancelSpy,
-          }),
-        },
-      } as unknown as Response)
+    const publicDns = vi.fn(async () => [
+      { address: '93.184.216.34', family: 4 as const },
+    ]);
+    const transportSpy = vi
+      .fn()
+      // Source 1: Oversized body exceeding MAX_LIVE_FEED_BYTES -> rejected by pinned transport
+      .mockRejectedValueOnce(
+        new Error(
+          `External source response exceeded ${MAX_LIVE_FEED_BYTES} bytes`,
+        ),
+      )
       // Source 2: Non-empty JSON items with 0 usable entries -> treated as SOURCE_INVALID and skipped
       .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify({ items: [null, {}] }),
-      } as unknown as Response)
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        bodyText: JSON.stringify({ items: [null, {}] }),
+      })
       // Source 3: Valid empty JSON feed {"items":[]} -> succeeds with 0 items
       .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify({ items: [] }),
-      } as unknown as Response);
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        bodyText: JSON.stringify({ items: [] }),
+      });
 
     const liveService = new TechnologyUpdateSourceService(
       new ConfigService({
         TECH_UPDATE_SOURCE_MODE: 'live',
         TECH_UPDATE_EXTERNAL_TIMEOUT_MS: '5000',
       }),
+      undefined,
+      publicDns,
+      transportSpy,
     );
 
     const emptyCandidates = await liveService.fetchFreshCandidates({
@@ -1271,9 +1273,8 @@ describe('TechnologyUpdateSchedulerService (R25 Pinned-Session Advisory Lock Pro
       deliveredContentHashes: new Set(),
     });
 
-    expect(readerCancelSpy).toHaveBeenCalledTimes(1);
+    expect(transportSpy).toHaveBeenCalledTimes(3);
     expect(emptyCandidates).toEqual([]);
-    fetchSpy.mockRestore();
   });
 
   it('refuses construction when TECH_UPDATE_SCHEDULER_ENABLED=true and AI_EXECUTION_MODE=synthetic_live (SEC-05)', () => {

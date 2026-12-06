@@ -381,6 +381,12 @@ if (command === "start") {
   });
   const db = new URL(status.DB_URL);
   const backendEnv = parseEnvFile(path.join(root, "backend/.env"));
+  const resolvedRedisUrl =
+    process.env.REDIS_URL ||
+    process.env.AUTH_REDIS_URL ||
+    backendEnv.REDIS_URL ||
+    backendEnv.AUTH_REDIS_URL ||
+    "";
   const backend = {
     PORT: "3200",
     SUPABASE_URL: status.API_URL,
@@ -392,8 +398,12 @@ if (command === "start") {
     DB_PASSWORD: decodeURIComponent(db.password),
     DB_NAME: db.pathname.slice(1),
     SUPABASE_SERVICE_ROLE_KEY: status.SERVICE_ROLE_KEY,
-    AUTH_REDIS_URL:
-      process.env.AUTH_REDIS_URL || backendEnv.AUTH_REDIS_URL || "redis://127.0.0.1:56379",
+    ...(resolvedRedisUrl
+      ? {
+          REDIS_URL: resolvedRedisUrl,
+          AUTH_REDIS_URL: resolvedRedisUrl,
+        }
+      : {}),
     AUTH_HMAC_SECRET:
       process.env.AUTH_HMAC_SECRET || backendEnv.AUTH_HMAC_SECRET || "01234567890123456789012345678901",
     AUTH_OTP_HMAC_SECRET:

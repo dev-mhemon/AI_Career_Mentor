@@ -697,8 +697,23 @@ export class DailyPlanService {
         }
 
         const insertedItems: PlanItemRow[] = [];
-        for (const item of scheduled) {
-          const rawItem = await db.query<unknown>(
+        if (scheduled.length > 0) {
+          const valuesClauses: string[] = [];
+          const params: unknown[] = [insertedPlan.id, normalizedUserId];
+          for (const item of scheduled) {
+            const base = params.length + 1;
+            valuesClauses.push(
+              `($1, $2, $${base}, $${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, 'pending'::public.plan_item_status)`,
+            );
+            params.push(
+              item.day_no,
+              item.sort_order,
+              item.lineage_id,
+              item.topic_id,
+              item.allocated_hours,
+            );
+          }
+          const rawItems = await db.query<unknown>(
             `INSERT INTO public.daily_plan_items (
                plan_id,
                user_id,
@@ -709,27 +724,30 @@ export class DailyPlanService {
                allocated_hours,
                status
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending'::public.plan_item_status)
+             VALUES ${valuesClauses.join(', ')}
              RETURNING id, day_no, sort_order, lineage_id, topic_id, allocated_hours, status::text AS status, started_at, completed_at, reconciled_by_merge_id`,
-            [
-              insertedPlan.id,
-              normalizedUserId,
-              item.day_no,
-              item.sort_order,
-              item.lineage_id,
-              item.topic_id,
-              item.allocated_hours,
-            ],
+            params,
           );
-          const created =
-            extractReturningRows<Omit<PlanItemRow, 'title'>>(rawItem)[0];
-          if (!created?.id) {
-            fail(500, 'DATABASE_ERROR', 'Failed to persist Daily Plan item');
+          const createdRows =
+            extractReturningRows<Omit<PlanItemRow, 'title'>>(rawItems);
+          if (createdRows.length !== scheduled.length) {
+            fail(500, 'DATABASE_ERROR', 'Failed to persist Daily Plan items');
           }
-          insertedItems.push({
-            ...created,
-            title: item.title,
-          });
+          const titleByLineage = new Map(
+            scheduled.map((s) => [s.lineage_id, s.title]),
+          );
+          for (let i = 0; i < createdRows.length; i += 1) {
+            const created = createdRows[i];
+            if (!created?.id) {
+              fail(500, 'DATABASE_ERROR', 'Failed to persist Daily Plan item');
+            }
+            insertedItems.push({
+              ...created,
+              title:
+                titleByLineage.get(String(created.lineage_id)) ??
+                scheduled[i]!.title,
+            });
+          }
         }
 
         await db.query(
@@ -924,7 +942,23 @@ export class DailyPlanService {
             maxFrozenDayNo + 1,
           );
 
-          for (const item of repacked) {
+          if (repacked.length > 0) {
+            const valuesClauses: string[] = [];
+            const params: unknown[] = [plan.id, normalizedUserId];
+            for (const item of repacked) {
+              const base = params.length + 1;
+              valuesClauses.push(
+                `($1, $2, $${base}, $${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, 'pending'::public.plan_item_status, $${base + 5})`,
+              );
+              params.push(
+                item.day_no,
+                item.sort_order,
+                item.lineage_id,
+                item.topic_id,
+                item.allocated_hours,
+                item.reconciled_by_merge_id ?? null,
+              );
+            }
             const rawInserted = await db.query<unknown>(
               `INSERT INTO public.daily_plan_items (
                  plan_id,
@@ -937,32 +971,38 @@ export class DailyPlanService {
                  status,
                  reconciled_by_merge_id
                )
-               VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending'::public.plan_item_status, $8)
+               VALUES ${valuesClauses.join(', ')}
                RETURNING id, day_no, sort_order, lineage_id, topic_id, allocated_hours, status::text AS status, started_at, completed_at, reconciled_by_merge_id`,
-              [
-                plan.id,
-                normalizedUserId,
-                item.day_no,
-                item.sort_order,
-                item.lineage_id,
-                item.topic_id,
-                item.allocated_hours,
-                item.reconciled_by_merge_id ?? null,
-              ],
+              params,
             );
-            const created =
-              extractReturningRows<Omit<PlanItemRow, 'title'>>(rawInserted)[0];
-            if (!created?.id) {
+            const createdRows =
+              extractReturningRows<Omit<PlanItemRow, 'title'>>(rawInserted);
+            if (createdRows.length !== repacked.length) {
               fail(
                 500,
                 'DATABASE_ERROR',
-                'Failed to persist rebuilt Daily Plan item',
+                'Failed to persist rebuilt Daily Plan items',
               );
             }
-            finalItems.push({
-              ...created,
-              title: item.title,
-            });
+            const titleByLineage = new Map(
+              repacked.map((r) => [r.lineage_id, r.title]),
+            );
+            for (let i = 0; i < createdRows.length; i += 1) {
+              const created = createdRows[i];
+              if (!created?.id) {
+                fail(
+                  500,
+                  'DATABASE_ERROR',
+                  'Failed to persist rebuilt Daily Plan item',
+                );
+              }
+              finalItems.push({
+                ...created,
+                title:
+                  titleByLineage.get(String(created.lineage_id)) ??
+                  repacked[i]!.title,
+              });
+            }
           }
         }
 

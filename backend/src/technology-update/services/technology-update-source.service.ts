@@ -7,6 +7,12 @@ import {
   type TechnologyUpdateSourceMode,
 } from '../../config.js';
 import {
+  MAX_EXTERNAL_SOURCE_REDIRECTS,
+  fetchSafeExternalSource,
+  type ExternalSourceDnsResolver,
+  type SafeExternalTransport,
+} from './external-source-ssrf.js';
+import {
   RELEASE_STATUS_VALUES,
   type ReleaseStatus,
   type TechnologySourceType,
@@ -17,6 +23,8 @@ const HTTP_URL_PATTERN = /^https?:\/\/\S+$/i;
 export const MAX_LIVE_FEED_BYTES = 512 * 1024;
 
 export const TECH_UPDATE_SOURCE_FETCHER = Symbol('TECH_UPDATE_SOURCE_FETCHER');
+export const TECH_UPDATE_DNS_RESOLVER = Symbol('TECH_UPDATE_DNS_RESOLVER');
+export const TECH_UPDATE_SAFE_TRANSPORT = Symbol('TECH_UPDATE_SAFE_TRANSPORT');
 
 export interface ActiveTechnologySourceRecord {
   id: string;
@@ -312,6 +320,12 @@ export class TechnologyUpdateSourceService {
     @Optional()
     @Inject(TECH_UPDATE_SOURCE_FETCHER)
     private readonly customFetcher?: ExternalSourceFetcherFn,
+    @Optional()
+    @Inject(TECH_UPDATE_DNS_RESOLVER)
+    private readonly dnsResolver?: ExternalSourceDnsResolver,
+    @Optional()
+    @Inject(TECH_UPDATE_SAFE_TRANSPORT)
+    private readonly safeTransport?: SafeExternalTransport,
   ) {
     const cfg = readTechnologyUpdateConfiguration(configService ?? {});
     this.defaultTimeoutMs = cfg.externalTimeoutMs;
@@ -545,24 +559,21 @@ export class TechnologyUpdateSourceService {
         break;
       }
       try {
-        const res = await fetch(source.base_url, {
-          method: 'GET',
-          redirect: 'error',
+        const res = await fetchSafeExternalSource(source.base_url, {
           signal: options.signal,
+          maxBytes: MAX_LIVE_FEED_BYTES,
+          maxRedirects: MAX_EXTERNAL_SOURCE_REDIRECTS,
           headers: {
             Accept:
               'application/rss+xml, application/atom+xml, application/xml, text/xml, application/json, text/html;q=0.8',
           },
+          resolveDns: this.dnsResolver,
+          transport: this.safeTransport,
         });
-        if (!res.ok) {
-          await res.body?.cancel().catch(() => undefined);
+        if (res.statusCode < 200 || res.statusCode >= 300) {
           continue;
         }
-        const bodyText = await this.readResponseTextWithinLimit(
-          res,
-          MAX_LIVE_FEED_BYTES,
-        );
-        const extracted = this.parseLiveSourcePayload(source, bodyText);
+        const extracted = this.parseLiveSourcePayload(source, res.bodyText);
         anySourceSucceeded = true;
         items.push(...extracted);
       } catch {
@@ -578,59 +589,6 @@ export class TechnologyUpdateSourceService {
     }
 
     return items;
-  }
-
-  private async readResponseTextWithinLimit(
-    res: Response,
-    maxBytes: number,
-  ): Promise<string> {
-    const contentLengthHeader = res.headers?.get?.('content-length');
-    if (contentLengthHeader) {
-      const contentLength = Number.parseInt(contentLengthHeader, 10);
-      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-        await res.body?.cancel().catch(() => undefined);
-        throw new TechnologySourceFetchError(
-          'SOURCE_INVALID',
-          `Live technology source response exceeded ${maxBytes} bytes`,
-        );
-      }
-    }
-
-    if (res.body && typeof res.body.getReader === 'function') {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      const chunks: string[] = [];
-      let totalBytes = 0;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          break;
-        }
-        if (value) {
-          totalBytes += value.byteLength;
-          if (totalBytes > maxBytes) {
-            await reader.cancel().catch(() => undefined);
-            throw new TechnologySourceFetchError(
-              'SOURCE_INVALID',
-              `Live technology source stream exceeded ${maxBytes} bytes`,
-            );
-          }
-          chunks.push(decoder.decode(value, { stream: true }));
-        }
-      }
-      chunks.push(decoder.decode());
-      return chunks.join('');
-    }
-
-    const fallbackText = await res.text();
-    if (Buffer.byteLength(fallbackText, 'utf8') > maxBytes) {
-      throw new TechnologySourceFetchError(
-        'SOURCE_INVALID',
-        `Live technology source response exceeded ${maxBytes} bytes`,
-      );
-    }
-    return fallbackText;
   }
 
   private parseLiveSourcePayload(
