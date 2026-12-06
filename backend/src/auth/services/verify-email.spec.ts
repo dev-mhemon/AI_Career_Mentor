@@ -214,7 +214,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
         },
       ]);
 
-      const result = await service.verifyEmail({ email, code }, {} as Request);
+      const result = await service.verifyEmail({ email, code }, {
+        ip: '198.51.100.1',
+        socket: { remoteAddress: '198.51.100.1' },
+      } as unknown as Request);
 
       // 1. OTP verified and atomically consumed
       expect(otpStore.verifyAndConsumeOtp).toHaveBeenCalledWith(
@@ -273,7 +276,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
         },
       ]);
 
-      const result = await service.verifyEmail({ email, code }, {} as Request);
+      const result = await service.verifyEmail({ email, code }, {
+        ip: '198.51.100.1',
+        socket: { remoteAddress: '198.51.100.1' },
+      } as unknown as Request);
 
       expect(fetch).toHaveBeenCalledWith(
         `http://supabase.invalid/auth/v1/admin/users/${userId}`,
@@ -305,7 +311,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
       ]);
 
       await expect(
-        service.verifyEmail({ email, code }, {} as Request),
+        service.verifyEmail({ email, code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 409,
         response: { code: 'ALREADY_VERIFIED' },
@@ -327,7 +336,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
       ]);
 
       await expect(
-        service.verifyEmail({ email, code }, {} as Request),
+        service.verifyEmail({ email, code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 409,
         response: { code: 'ALREADY_VERIFIED' },
@@ -341,7 +353,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
       database.query.mockResolvedValueOnce([]); // public.users + provider check
 
       await expect(
-        service.verifyEmail({ email, code }, {} as Request),
+        service.verifyEmail({ email, code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 410,
         response: { code: 'VERIFICATION_CODE_EXPIRED' },
@@ -352,14 +367,20 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
 
     it('rejects invalid email or code format with 422 VALIDATION_FAILED', async () => {
       await expect(
-        service.verifyEmail({ email: 'not-an-email', code }, {} as Request),
+        service.verifyEmail({ email: 'not-an-email', code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 422,
         response: { code: 'VALIDATION_FAILED' },
       });
 
       await expect(
-        service.verifyEmail({ email, code: '123' }, {} as Request),
+        service.verifyEmail({ email, code: '123' }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 422,
         response: { code: 'VALIDATION_FAILED' },
@@ -424,7 +445,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
       );
 
       await expect(
-        service.verifyEmail({ email, code }, {} as Request),
+        service.verifyEmail({ email, code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 409,
         response: { code: 'ALREADY_VERIFIED' },
@@ -489,7 +513,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
       );
 
       await expect(
-        service.verifyEmail({ email, code }, {} as Request),
+        service.verifyEmail({ email, code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 409,
         response: { code: 'ALREADY_VERIFIED' },
@@ -541,7 +568,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
       );
 
       await expect(
-        service.verifyEmail({ email, code }, {} as Request),
+        service.verifyEmail({ email, code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 409,
         response: { code: 'ALREADY_VERIFIED' },
@@ -602,7 +632,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
         }),
       );
 
-      const result = await service.verifyEmail({ email, code }, {} as Request);
+      const result = await service.verifyEmail({ email, code }, {
+        ip: '198.51.100.1',
+        socket: { remoteAddress: '198.51.100.1' },
+      } as unknown as Request);
 
       // Successfully completes DB transaction and session approval
       expect(result.user.verified_contact).toBe(true);
@@ -640,7 +673,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
       );
 
       await expect(
-        service.verifyEmail({ email, code }, {} as Request),
+        service.verifyEmail({ email, code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 504,
         response: { code: 'PROVIDER_TIMEOUT' },
@@ -673,7 +709,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
       );
 
       await expect(
-        service.verifyEmail({ email, code }, {} as Request),
+        service.verifyEmail({ email, code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 502,
         response: { code: 'PROVIDER_ERROR' },
@@ -709,7 +748,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
         },
       );
 
-      const result = await service.verifyEmail({ email, code }, {} as Request);
+      const result = await service.verifyEmail({ email, code }, {
+        ip: '198.51.100.1',
+        socket: { remoteAddress: '198.51.100.1' },
+      } as unknown as Request);
       expect(result.user.verified_contact).toBe(true);
       expect(approvals.approve).toHaveBeenCalledWith(
         expect.anything(),
@@ -735,7 +777,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
       );
 
       await expect(
-        service.verifyEmail({ email, code }, {} as Request),
+        service.verifyEmail({ email, code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toThrow();
 
       expect(approvals.approve).not.toHaveBeenCalled();
@@ -772,7 +817,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
       );
 
       await expect(
-        service.verifyEmail({ email, code }, {} as Request),
+        service.verifyEmail({ email, code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 504,
         response: {
@@ -818,7 +866,10 @@ describe('M01-04 EP-A02 POST /api/v1/auth/verify-email', () => {
       );
 
       await expect(
-        service.verifyEmail({ email, code }, {} as Request),
+        service.verifyEmail({ email, code }, {
+          ip: '198.51.100.1',
+          socket: { remoteAddress: '198.51.100.1' },
+        } as unknown as Request),
       ).rejects.toMatchObject({
         status: 502,
         response: {

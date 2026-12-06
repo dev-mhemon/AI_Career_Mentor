@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import {
   AuthAbuseControl,
@@ -7,6 +7,7 @@ import {
 } from '../../auth/abuse-control/abuse-control.service.js';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import { fail } from '../../common/http.js';
+import { IdempotencyService } from '../../jobs/services/idempotency.service.js';
 import {
   AccountDeletionRequestInput,
   AccountDeletionStatusDto,
@@ -29,11 +30,8 @@ import { ReauthVerificationService } from './reauth-verification.service.js';
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** 24-hour TTL for idempotency key storage (`H-IDEM`, C05 §13.1 / R14). */
-const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
-
-/** Maximum in-memory idempotency entries to prevent unbounded growth. */
-const MAX_IDEMPOTENCY_ENTRIES = 1000;
+/** Canonical route used for Redis-backed `H-IDEM` scoping (`C05 §13.1`, `R14`). */
+const ACCOUNT_DELETION_IDEMPOTENCY_ROUTE = '/api/v1/account/deletion-requests';
 
 /**
  * Database row shape returned from `public.account_deletion_requests`.
@@ -46,16 +44,6 @@ interface AccountDeletionRequestRow {
   requested_at: Date | string;
   completed_at: Date | string | null;
   provider_deletion_requested: boolean;
-}
-
-/**
- * Cached idempotency record stored for `H-IDEM` replay / conflict detection.
- */
-interface IdempotencyRecord {
-  userId: string;
-  payloadHash: string;
-  response: AccountDeletionStatusDto;
-  expiresAt: number;
 }
 
 /**
@@ -89,57 +77,41 @@ function toIsoTimestamp(value: Date | string): string {
 @Injectable()
 export class AccountDeletionService {
   private readonly logger = new Logger(AccountDeletionService.name);
-  private readonly idempotencyStore = new Map<string, IdempotencyRecord>();
-  private readonly inFlightRequests = new Set<string>();
 
   constructor(
     private readonly database: DatabaseService,
     private readonly deletionReceiptService: DeletionReceiptService,
     private readonly reauthVerificationService: ReauthVerificationService,
+    @Optional()
     private readonly providerCleanupService?: ProviderCleanupService,
+    @Optional()
     private readonly privacyRetentionService?: PrivacyRetentionService,
+    @Optional()
     private readonly abuseControl?: AuthAbuseControl,
+    @Optional()
+    private readonly idempotencyService?: IdempotencyService,
   ) {}
 
   /**
-   * Prunes expired entries from the in-memory idempotency cache and enforces
-   * `MAX_IDEMPOTENCY_ENTRIES` capacity via FIFO eviction.
-   *
-   * When `reserveSlot = true` (write path), prunes down to `MAX_IDEMPOTENCY_ENTRIES - 1`
-   * so the subsequent `set(...)` will not exceed the maximum capacity.
-   * When `reserveSlot = false` (read path), prunes down to `MAX_IDEMPOTENCY_ENTRIES`
-   * so reading when exactly at capacity never evicts live entries.
+   * Computes a deterministic SHA-256 hash of the canonical request payload for idempotency checking
+   * without passing raw passwords or reauth tokens into Redis.
    */
-  private pruneExpiredIdempotencyEntries(
-    now: number = Date.now(),
-    reserveSlot = false,
-  ): void {
-    for (const [key, record] of this.idempotencyStore.entries()) {
-      if (record.expiresAt <= now) {
-        this.idempotencyStore.delete(key);
-      }
-    }
-    const limit = reserveSlot
-      ? MAX_IDEMPOTENCY_ENTRIES - 1
-      : MAX_IDEMPOTENCY_ENTRIES;
-    for (const key of this.idempotencyStore.keys()) {
-      if (this.idempotencyStore.size <= limit) {
-        break;
-      }
-      this.idempotencyStore.delete(key);
-    }
-  }
-
-  /**
-   * Computes a deterministic SHA-256 hash of the canonical request payload for idempotency checking.
-   */
-  private computePayloadHash(dto: AccountDeletionRequestInput): string {
+  private buildIdempotencyBodyFingerprint(dto: AccountDeletionRequestInput): {
+    confirmation: string;
+    payload_digest: string;
+  } {
     const canonical = {
       confirmation: dto.confirmation ?? '',
       password: dto.password ?? '',
       reauth_token: dto.reauth_token ?? '',
     };
-    return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+    const payloadDigest = createHash('sha256')
+      .update(JSON.stringify(canonical))
+      .digest('hex');
+    return {
+      confirmation: dto.confirmation ?? '',
+      payload_digest: payloadDigest,
+    };
   }
 
   /**
@@ -219,6 +191,7 @@ export class AccountDeletionService {
     userId: string,
     dto: AccountDeletionRequestInput,
     idempotencyKey?: string,
+    ambientAccessToken?: string,
   ): Promise<AccountDeletionStatusDto> {
     if (typeof userId !== 'string' || !UUID_PATTERN.test(userId)) {
       fail(401, 'AUTH_REQUIRED', 'Valid authenticated user ID is required');
@@ -226,55 +199,84 @@ export class AccountDeletionService {
 
     const validatedDto = validateAccountDeletionRequest(dto);
 
-    // Prune expired idempotency entries on read (reserveSlot = false)
-    this.pruneExpiredIdempotencyEntries(Date.now(), false);
-
-    // 1. Idempotency Key Check (strictly scoped by caller: ${userId}:${idempotencyKey})
-    let payloadHash: string | undefined;
-    const cacheKey = idempotencyKey ? `${userId}:${idempotencyKey}` : undefined;
-    if (cacheKey) {
-      payloadHash = this.computePayloadHash(validatedDto);
-      const cached = this.idempotencyStore.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        if (cached.payloadHash === payloadHash) {
-          return cached.response;
-        }
-        fail(
-          409,
-          'IDEMPOTENCY_KEY_REUSED',
-          'Idempotency key reused with different request payload',
-        );
-      }
-    }
-
-    // Guard concurrent in-flight requests for the same caller
-    if (this.inFlightRequests.has(userId)) {
-      fail(
-        409,
-        'DELETION_ALREADY_REQUESTED',
-        'An active account deletion request is already in progress',
-      );
-    }
-    this.inFlightRequests.add(userId);
-
-    try {
+    const executeDeletion = async (): Promise<AccountDeletionStatusDto> => {
       // 2. Live Re-Authentication Verification (GoTrue / identity provider)
       await this.reauthVerificationService.verifyReauthentication(
         userId,
         {
           password: validatedDto.password,
           reauth_token: validatedDto.reauth_token,
+          ambient_access_token: ambientAccessToken,
         },
         this.database,
       );
 
-      // 3. Atomic Database Cascade Transaction (R05)
+      // 2b. Pre-commit Redis contact state capture OUTSIDE the PostgreSQL write transaction (R37-009)
+      let preCommitAbuseSnapshot: ContactAbuseSnapshot | undefined;
+      if (typeof this.abuseControl?.captureContactsState === 'function') {
+        const preCommitContacts: Contact[] = [];
+        try {
+          const userContactRows = await this.database.query<
+            Array<{ email?: string | null; phone?: string | null }>
+          >(
+            `SELECT email, phone
+               FROM public.users
+              WHERE id = $1::uuid
+              LIMIT 1`,
+            [userId],
+          );
+          const providerContactRows = await this.database.query<
+            Array<{ provider?: string | null; contact_value?: string | null }>
+          >(
+            `SELECT provider, contact_value
+               FROM public.user_auth_providers
+              WHERE user_id = $1::uuid`,
+            [userId],
+          );
+          if (Array.isArray(userContactRows)) {
+            for (const row of userContactRows) {
+              if (typeof row?.email === 'string' && row.email.trim()) {
+                preCommitContacts.push({
+                  channel: 'email',
+                  identifier: row.email.trim(),
+                });
+              }
+              if (typeof row?.phone === 'string' && row.phone.trim()) {
+                preCommitContacts.push({
+                  channel: 'phone',
+                  identifier: row.phone.trim(),
+                });
+              }
+            }
+          }
+          if (Array.isArray(providerContactRows)) {
+            for (const row of providerContactRows) {
+              if (
+                (row?.provider === 'email' || row?.provider === 'phone') &&
+                typeof row?.contact_value === 'string' &&
+                row.contact_value.trim()
+              ) {
+                preCommitContacts.push({
+                  channel: row.provider,
+                  identifier: row.contact_value.trim(),
+                });
+              }
+            }
+          }
+        } catch {
+          // Best-effort pre-commit contact lookup; UUID-scoped cleanup still runs post-commit
+        }
+        preCommitAbuseSnapshot = await this.abuseControl
+          .captureContactsState(preCommitContacts)
+          .catch(() => undefined);
+      }
+
+      // 3. Atomic Database Cascade Transaction (R05 — zero Redis I/O inside PG tx)
       const deletedContacts: Contact[] = [];
       let inserted:
         | {
             row: AccountDeletionRequestRow;
             receipt: { receipt: string; expiresAt: string };
-            abuseSnapshot?: ContactAbuseSnapshot;
           }
         | undefined;
 
@@ -483,17 +485,9 @@ export class AccountDeletionService {
             );
           }
 
-          const abuseSnapshot =
-            typeof this.abuseControl?.captureContactsState === 'function'
-              ? await this.abuseControl
-                  .captureContactsState(deletedContacts)
-                  .catch(() => undefined)
-              : undefined;
-
           return {
             row: tombstoneRow,
             receipt: this.deletionReceiptService.mintReceipt(tombstoneRow.id),
-            abuseSnapshot,
           };
         });
       } catch (error) {
@@ -534,32 +528,48 @@ export class AccountDeletionService {
           typeof this.abuseControl.clearCapturedContactsState === 'function'
         ) {
           await this.abuseControl
-            .clearCapturedContactsState(inserted.abuseSnapshot, [userId])
+            .clearCapturedContactsState(preCommitAbuseSnapshot, [userId])
             .catch(() => undefined);
         } else {
           await this.abuseControl
-            .clearContactsState?.([], [userId])
+            .clearContactsState?.(deletedContacts, [userId])
             .catch(() => undefined);
         }
       }
 
-      const resultDto = this.mapRowToStatusDto(inserted.row, inserted.receipt);
+      return this.mapRowToStatusDto(inserted.row, inserted.receipt);
+    };
 
-      // 4. Cache response under caller-scoped Idempotency-Key if provided (reserveSlot = true on write)
-      if (cacheKey && payloadHash) {
-        this.pruneExpiredIdempotencyEntries(Date.now(), true);
-        this.idempotencyStore.set(cacheKey, {
-          userId,
-          payloadHash,
-          response: resultDto,
-          expiresAt: Date.now() + IDEMPOTENCY_TTL_MS,
-        });
+    // 1. Redis-backed H-IDEM Idempotency (C05 §13.1, R14) — fail closed when Redis is unavailable
+    if (idempotencyKey) {
+      if (!this.idempotencyService) {
+        fail(
+          503,
+          'SERVICE_UNAVAILABLE',
+          'Idempotency service is temporarily unavailable',
+          undefined,
+          true,
+          5,
+        );
       }
-
-      return resultDto;
-    } finally {
-      this.inFlightRequests.delete(userId);
+      const idempotentResult =
+        await this.idempotencyService.execute<AccountDeletionStatusDto>(
+          {
+            userId,
+            idempotencyKey,
+            method: 'POST',
+            route: ACCOUNT_DELETION_IDEMPOTENCY_ROUTE,
+            body: this.buildIdempotencyBodyFingerprint(validatedDto),
+          },
+          async () => {
+            const responseBody = await executeDeletion();
+            return { statusCode: 202, responseBody };
+          },
+        );
+      return idempotentResult.responseBody;
     }
+
+    return executeDeletion();
   }
 
   /**

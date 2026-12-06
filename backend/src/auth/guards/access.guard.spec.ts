@@ -213,4 +213,77 @@ describe('Reviewed AccessGuard policy order', () => {
       response: { code: 'ACCOUNT_SUSPENDED' },
     });
   });
+
+  it('R37-003: rejects revoked session on GET /auth/me (accountInspection: true)', async () => {
+    const f = fixture({ allowSuspended: true, accountInspection: true }, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: true,
+          auth_session_exists: false,
+        },
+      ],
+    ]);
+    await expect(f.guard.canActivate(f.context)).rejects.toMatchObject({
+      status: 401,
+      response: { code: 'INVALID_TOKEN' },
+    });
+  });
+
+  it('R37-003: rejects revoked session on identity-link / contact routes (allowUnverifiedContact: true)', async () => {
+    const f = fixture({ allowUnverifiedContact: true }, [
+      [
+        {
+          status: 'active',
+          verified_contact: false,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: false,
+          auth_session_exists: false,
+        },
+      ],
+    ]);
+    await expect(f.guard.canActivate(f.context)).rejects.toMatchObject({
+      status: 401,
+      response: { code: 'INVALID_TOKEN' },
+    });
+  });
+
+  it('R37-003: allows idempotent repeat logout on revoked session when allowRevokedSession is true', async () => {
+    const f = fixture({ allowSuspended: true, allowRevokedSession: true }, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: true,
+          auth_session_exists: false,
+        },
+      ],
+    ]);
+    expect(await f.guard.canActivate(f.context)).toBe(true);
+  });
+
+  it('R37-003: rejects revoked session on unrelated protected operations', async () => {
+    const f = fixture({ feature: 'ai_mentor' }, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: true,
+          auth_session_exists: false,
+        },
+      ],
+    ]);
+    await expect(f.guard.canActivate(f.context)).rejects.toMatchObject({
+      status: 401,
+      response: { code: 'INVALID_TOKEN' },
+    });
+  });
 });

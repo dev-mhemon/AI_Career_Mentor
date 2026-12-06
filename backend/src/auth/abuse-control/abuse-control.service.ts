@@ -192,9 +192,27 @@ export class AuthAbuseControl implements OnModuleDestroy {
     );
   }
 
+  private retireClient(target?: AuthRedisClient): void {
+    const active = target ?? this.client;
+    if (!target || this.client === target) {
+      this.client = undefined;
+      this.connecting = undefined;
+    }
+    if (active) {
+      try {
+        if (active.isOpen) {
+          active.destroy();
+        }
+      } catch {
+        // Ignore cleanup errors on retired client instances.
+      }
+    }
+  }
+
   private async getConnectedClient(): Promise<AuthRedisClient> {
     if (!this.configuration || this.stopped) this.unavailable();
     const timeout = this.configuration.policy.AUTH_REDIS_TIMEOUT_MS;
+    let client: AuthRedisClient | undefined;
     try {
       if (!this.client) {
         this.client = createClient({
@@ -207,18 +225,25 @@ export class AuthAbuseControl implements OnModuleDestroy {
         // Error events may contain credentials or connection details. Never log their payload.
         this.client.on('error', () => undefined);
       }
-      const client = this.client;
+      client = this.client;
       if (!client.isReady) {
-        this.connecting ??= client.connect().finally(() => {
-          this.connecting = undefined;
-        });
+        if (!this.connecting) {
+          const pending = client.connect().finally(() => {
+            if (this.connecting === pending) {
+              this.connecting = undefined;
+            }
+          });
+          this.connecting = pending;
+        }
         await this.withDeadline(this.connecting, timeout);
+      }
+      if (this.client !== client || !client.isReady) {
+        throw new Error('Auth Redis client was retired before becoming ready');
       }
       return client;
     } catch (error) {
       this.logRedisFailure('connect', error);
-      if (this.client?.isOpen) this.client.destroy();
-      this.client = undefined;
+      this.retireClient(client);
       this.unavailable();
     }
   }
@@ -367,7 +392,15 @@ export class AuthAbuseControl implements OnModuleDestroy {
 
   /** Enforce an atomic per-IP request budget before running database account lookups. */
   async enforceIpQuota(
-    scope: 'forgot-password' | 'login' | 'register',
+    scope:
+      | 'forgot-password'
+      | 'login'
+      | 'register'
+      | 'refresh'
+      | 'verify-email'
+      | 'verify-phone'
+      | 'verify-otp'
+      | 'reset-password',
     ip: string,
   ): Promise<void> {
     if (!this.configuration) this.unavailable();
@@ -375,19 +408,17 @@ export class AuthAbuseControl implements OnModuleDestroy {
     const p = this.configuration.policy;
     const isForgotPassword = scope === 'forgot-password';
     const isRegister = scope === 'register';
+    const isTightLimit =
+      isForgotPassword || isRegister || scope === 'reset-password';
     const keys = isForgotPassword
       ? [`auth:v1:ip:forgot-password:${address}`, `auth:v1:send:ip:${address}`]
-      : isRegister
-        ? [`auth:v1:ip:register:${address}`]
-        : [`auth:v1:ip:login:${address}`];
-    const limit =
-      isForgotPassword || isRegister
-        ? p.AUTH_SEND_IP_LIMIT
-        : p.AUTH_SEND_IP_LIMIT * 2;
-    const windowMs =
-      isForgotPassword || isRegister
-        ? p.AUTH_SEND_WINDOW_SECONDS * 1000
-        : p.AUTH_LOGIN_WINDOW_SECONDS * 1000;
+      : [`auth:v1:ip:${scope}:${address}`];
+    const limit = isTightLimit
+      ? p.AUTH_SEND_IP_LIMIT
+      : p.AUTH_SEND_IP_LIMIT * 2;
+    const windowMs = isTightLimit
+      ? p.AUTH_SEND_WINDOW_SECONDS * 1000
+      : p.AUTH_LOGIN_WINDOW_SECONDS * 1000;
     const rejectionCode = isForgotPassword || isRegister ? 2 : 10;
     this.check(
       await this.evaluate(ipQuotaScript, keys, [

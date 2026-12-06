@@ -4,6 +4,7 @@ import {
   ExceptionFilter,
   HttpException,
   Injectable,
+  Logger,
   NestInterceptor,
   ExecutionContext,
   CallHandler,
@@ -97,8 +98,44 @@ function isHealthRequest(request?: Request): boolean {
   return request.path === '/health';
 }
 
+function sanitizeStackForLog(error: unknown): string | undefined {
+  if (!(error instanceof Error) || typeof error.stack !== 'string') {
+    return undefined;
+  }
+  return error.stack
+    .split('\n')
+    .slice(0, 8)
+    .join('\n')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(
+      /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
+      '[JWT_REDACTED]',
+    )
+    .replace(
+      /(password|secret|token|apikey|api_key|authorization|cookie)\s*[:=]\s*[^\s,;'"}\]]+/gi,
+      '$1=[REDACTED]',
+    )
+    .slice(0, 1200);
+}
+
+function resolveSafeRouteForLog(request?: Request): string {
+  if (!request) {
+    return 'unknown';
+  }
+  const routeObj = (request as { route?: { path?: unknown } }).route;
+  if (typeof routeObj?.path === 'string' && routeObj.path.length > 0) {
+    return routeObj.path;
+  }
+  if (typeof request.path === 'string' && request.path.length > 0) {
+    return request.path;
+  }
+  return 'unknown';
+}
+
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(ApiExceptionFilter.name);
+
   catch(error: unknown, host: ArgumentsHost) {
     const http = host.switchToHttp();
     const request =
@@ -140,6 +177,27 @@ export class ApiExceptionFilter implements ExceptionFilter {
             message:
               status === 500 ? 'Internal server error' : 'Request rejected',
           };
+    const requestId = response.getHeader('X-Request-Id');
+    if (status >= 500) {
+      const errorName =
+        error instanceof Error && error.name ? error.name : 'UnknownError';
+      const safeCode =
+        typeof (coded as { code?: unknown }).code === 'string'
+          ? (coded as { code: string }).code
+          : 'INTERNAL_ERROR';
+      this.logger.error(
+        JSON.stringify({
+          event: 'unhandled_http_error',
+          status,
+          code: safeCode,
+          requestId: typeof requestId === 'string' ? requestId : null,
+          method: request?.method ?? 'UNKNOWN',
+          route: resolveSafeRouteForLog(request),
+          errorName,
+          stack: sanitizeStackForLog(error),
+        }),
+      );
+    }
     if (
       'retryAfterSeconds' in coded &&
       typeof coded.retryAfterSeconds === 'number'
@@ -152,7 +210,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
         retryable: [429, 502, 503, 504].includes(status),
         retryAfterSeconds: null,
         ...coded,
-        requestId: response.getHeader('X-Request-Id'),
+        requestId,
       },
     });
   }

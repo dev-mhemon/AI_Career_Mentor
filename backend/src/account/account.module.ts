@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuthAbuseControlModule } from '../auth/abuse-control/abuse-control.module.js';
+import { IdempotencyService } from '../jobs/services/idempotency.service.js';
 import { SupabaseAuthGuard } from '../auth/guards/supabase-auth.guard.js';
 import { DatabaseService } from '../auth/services/database.service.js';
 import { AccountController } from './controllers/account.controller.js';
@@ -23,6 +24,7 @@ import { ReauthVerificationService } from './services/reauth-verification.servic
   providers: [
     DatabaseService,
     SupabaseAuthGuard,
+    IdempotencyService,
     DeletionReceiptService,
     ReauthVerificationService,
     ProviderCleanupService,

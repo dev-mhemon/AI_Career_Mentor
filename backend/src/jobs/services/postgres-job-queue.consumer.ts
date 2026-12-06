@@ -1,5 +1,8 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import type { OnModuleDestroy } from '@nestjs/common';
+import type {
+  BeforeApplicationShutdown,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseService } from '../../auth/services/database.service.js';
@@ -273,7 +276,9 @@ function sha256Hex(value: unknown): string {
  *   then separate `failed -> queued` for bounded retries (`< 5` attempts, `< 1h` age).
  */
 @Injectable()
-export class PostgresJobQueueConsumer implements OnModuleDestroy {
+export class PostgresJobQueueConsumer
+  implements BeforeApplicationShutdown, OnModuleDestroy
+{
   private readonly logger = new Logger(PostgresJobQueueConsumer.name);
   readonly workerId: string;
   readonly leaseSeconds: number;
@@ -287,6 +292,7 @@ export class PostgresJobQueueConsumer implements OnModuleDestroy {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollingActive = false;
   private pollingInFlight = false;
+  private activePollPromise: Promise<unknown> | null = null;
   private stoppedExplicitly = false;
   private destroyed = false;
 
@@ -1166,11 +1172,11 @@ export class PostgresJobQueueConsumer implements OnModuleDestroy {
         : batchSizeArg;
 
     this.pollTimer = setInterval(() => {
-      if (this.pollingInFlight) {
+      if (this.pollingInFlight || this.destroyed) {
         return;
       }
       this.pollingInFlight = true;
-      void this.pollOnce(
+      const pollRun = this.pollOnce(
         this.fallbackHandler ?? effectiveBatchSize,
         effectiveBatchSize,
       )
@@ -1179,7 +1185,12 @@ export class PostgresJobQueueConsumer implements OnModuleDestroy {
         })
         .finally(() => {
           this.pollingInFlight = false;
+          if (this.activePollPromise === pollRun) {
+            this.activePollPromise = null;
+          }
         });
+      this.activePollPromise = pollRun;
+      void pollRun;
     }, this.pollIntervalMs);
     this.pollTimer.unref?.();
     this.pollingActive = true;
@@ -1210,8 +1221,38 @@ export class PostgresJobQueueConsumer implements OnModuleDestroy {
     );
   }
 
-  onModuleDestroy(): void {
+  async beforeApplicationShutdown(): Promise<void> {
+    await this.shutdown();
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.shutdown();
+  }
+
+  /**
+   * Gracefully stops polling and awaits any active poll cycle within a bounded
+   * deadline so in-flight commits finish before the DB pool closes.
+   */
+  async shutdown(drainTimeoutMs = 10_000): Promise<void> {
     this.destroyed = true;
     this.stop();
+    const active = this.activePollPromise;
+    if (!active) {
+      return;
+    }
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        active,
+        new Promise<void>((resolve) => {
+          timeoutHandle = setTimeout(resolve, Math.max(1, drainTimeoutMs));
+          timeoutHandle.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
+    }
   }
 }

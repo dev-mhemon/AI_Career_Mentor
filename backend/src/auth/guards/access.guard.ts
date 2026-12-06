@@ -35,11 +35,32 @@ export class AccessGuard implements CanActivate {
                 WHERE a.user_id = u.id
                   AND a.session_id = $2::uuid
                   AND a.revoked_at IS NULL
-             ) AS unrevoked_session_approved
+             ) AS unrevoked_session_approved,
+             EXISTS (
+               SELECT 1
+                 FROM private.approved_auth_sessions a
+                WHERE a.user_id = u.id
+                  AND a.session_id = $2::uuid
+                  AND a.revoked_at IS NOT NULL
+             ) AS session_revoked,
+             EXISTS (
+               SELECT 1
+                 FROM auth.sessions s
+                WHERE s.id = $2::uuid
+                  AND s.user_id = u.id
+             ) AS auth_session_exists
              FROM public.users u WHERE u.id=$1`,
           [req.user.sub, req.user.sessionId],
         );
         if (!u) fail(401, 'AUTH_REQUIRED', 'Application account required');
+        const sessionRevoked =
+          Boolean(u.session_revoked) || u.auth_session_exists === false;
+        if (sessionRevoked) {
+          if (p.allowRevokedSession) {
+            return true;
+          }
+          fail(401, 'INVALID_TOKEN', 'Session has been revoked');
+        }
         if (!p.allowSuspended && u.status !== 'active')
           fail(403, 'ACCOUNT_SUSPENDED', 'Account suspended');
         const approved = p.allowSuspended
@@ -48,9 +69,10 @@ export class AccessGuard implements CanActivate {
         const unverifiedContactExempt =
           Boolean(p.allowUnverifiedContact) && !u.verified_contact;
         if (
-          !p.accountInspection &&
-          !unverifiedContactExempt &&
-          (!u.verified_contact || !approved)
+          (!p.accountInspection &&
+            !unverifiedContactExempt &&
+            (!u.verified_contact || !approved)) ||
+          (p.accountInspection && u.verified_contact === true && !approved)
         )
           fail(403, 'UNVERIFIED_ACCOUNT', 'Approved session required');
         if (p.admin) {
