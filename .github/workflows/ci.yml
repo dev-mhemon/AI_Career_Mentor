@@ -91,7 +91,7 @@ jobs:
       DB_PORT: '15432'
       DB_USER: postgres
       DB_PASSWORD: ci_disposable_pg_password_not_prod
-      DB_NAME: r37_w4_e2e_ci
+      DB_NAME: r37_w4_e2e_ci_run
       REDIS_URL: redis://127.0.0.1:6379
       AUTH_REDIS_URL: redis://127.0.0.1:6379
     steps:
@@ -136,7 +136,10 @@ jobs:
           done
       - name: Execute real AppModule security E2E suite
         working-directory: ./backend
-        run: npm run test:e2e:security 2>&1 | tee ../artifacts/security-e2e/security-e2e.log
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run test:e2e:security 2>&1 | tee ../artifacts/security-e2e/security-e2e.log
       - name: Collect sanitized container logs on failure
         if: failure()
         run: |
