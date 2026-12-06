@@ -37,6 +37,7 @@ const UUID_PATTERN =
 const VALID_AI_TASK_SET: ReadonlySet<string> = new Set<string>(AI_TASKS);
 const VALID_LANGUAGES: ReadonlySet<string> = new Set(['bn', 'en', 'mixed']);
 const MAX_TIMEOUT_MS = 120_000;
+const SYNC_MULTI_CANDIDATE_MAX_BUDGET_MS = 25_000;
 const MULTI_CANDIDATE_PRIMARY_TIMEOUT_CAP_MS = 10_000;
 
 function computeCandidateTimeoutMs(
@@ -47,16 +48,21 @@ function computeCandidateTimeoutMs(
   if (remainingCandidates <= 1) {
     return Math.max(1, remainingMs);
   }
-  if (totalBudgetMs >= 20_000) {
-    const reservedForNext = Math.floor(
-      remainingMs / Math.min(remainingCandidates, 2),
-    );
-    return Math.max(
-      1,
-      Math.min(MULTI_CANDIDATE_PRIMARY_TIMEOUT_CAP_MS, reservedForNext),
-    );
+  if (totalBudgetMs <= SYNC_MULTI_CANDIDATE_MAX_BUDGET_MS) {
+    if (totalBudgetMs >= 20_000) {
+      const reservedForNext = Math.floor(
+        remainingMs / Math.min(remainingCandidates, 2),
+      );
+      return Math.max(
+        1,
+        Math.min(MULTI_CANDIDATE_PRIMARY_TIMEOUT_CAP_MS, reservedForNext),
+      );
+    }
+    return Math.max(1, Math.floor(remainingMs / remainingCandidates));
   }
-  return Math.max(1, Math.floor(remainingMs / remainingCandidates));
+  // Asynchronous heavy tasks (>25s budget): allocate 60% of remaining budget to the
+  // current candidate while preserving 40% for fallback candidates (never truncating to 10s).
+  return Math.max(1, Math.floor(remainingMs * 0.6));
 }
 
 export interface AiGatewayExecuteOptions {
@@ -313,6 +319,11 @@ export class AiGatewayService {
         | 'policy_rejected'
         | 'budget_exceeded' = 'provider_error';
       let lastInvocation: ProviderInvocationResult | null = null;
+      let validatedOutput: T | undefined;
+      let lastValidationError: unknown = null;
+      let lastValidationInvocation: ProviderInvocationResult | null = null;
+      let lastValidationModel = route.candidates[0];
+      let lastValidationFallbackUsed = false;
       let chosenModel = route.candidates[0];
       let chosenCanaryToken: string | null = null;
       let chosenGeneration: number | undefined;
@@ -395,7 +406,7 @@ export class AiGatewayService {
         providerAttempts += 1;
 
         try {
-          lastInvocation = await this.providerAdapter.invoke({
+          const invocation = await this.providerAdapter.invoke({
             requestId,
             model: candidate,
             task,
@@ -408,7 +419,33 @@ export class AiGatewayService {
             mode: effectiveMode,
             signal: options.signal,
           });
-          break;
+          try {
+            validatedOutput = this.outputValidator.validate<T>(
+              task,
+              prompt.outputSchemaId,
+              invocation.output,
+            );
+            lastInvocation = invocation;
+            break;
+          } catch (validationError) {
+            // R37-005: Never mark an invalid candidate as successful; release canary and fail over
+            this.circuitBreaker.releaseCanary(
+              candidate.id,
+              admission.canaryToken,
+            );
+            activeProbe = null;
+            lastValidationError = validationError;
+            lastValidationInvocation = invocation;
+            lastValidationModel = candidate;
+            lastValidationFallbackUsed = i > 0 || skippedHigherRankCount > 0;
+            if (i + 1 < route.candidates.length) {
+              fallbackUsed = true;
+            }
+            this.logger.warn(
+              `AI output validation failed on candidate (task=${task}, model=${candidate.model_identifier}, rank=${candidate.fallback_rank}); attempting fallback if eligible`,
+            );
+            continue;
+          }
         } catch (error) {
           if (options.signal?.aborted) {
             this.circuitBreaker.releaseCanary(
@@ -516,7 +553,49 @@ export class AiGatewayService {
         }
       }
 
-      if (!lastInvocation) {
+      if (!lastInvocation || validatedOutput === undefined) {
+        if (lastValidationError !== null && lastValidationInvocation !== null) {
+          const validationCode =
+            lastValidationError instanceof HttpException &&
+            typeof (lastValidationError.getResponse() as { code?: unknown })
+              ?.code === 'string'
+              ? String(
+                  (lastValidationError.getResponse() as { code: string }).code,
+                )
+              : 'AI_VALIDATION_FAILED';
+          await this.quotaGuard.finalizeGenerationFailure(
+            persistTelemetry
+              ? {
+                  requestId: telemetryRequestId,
+                  task,
+                  providerKey: lastValidationModel.provider_key,
+                  modelId: lastValidationModel.id,
+                  promptVersionId: prompt.promptVersionId,
+                  outputSchemaId: prompt.outputSchemaId,
+                  validationStatus: 'failed',
+                  fallbackUsed: lastValidationFallbackUsed,
+                  language: request.language,
+                  inputUnits: lastValidationInvocation.inputUnits,
+                  outputUnits: lastValidationInvocation.outputUnits,
+                  latencyMs: lastValidationInvocation.latencyMs,
+                  output: null,
+                }
+              : null,
+            reservationId,
+            validationCode,
+          );
+          reservationSettled = true;
+          if (lastValidationError instanceof HttpException) {
+            throw lastValidationError;
+          }
+          fail(
+            502,
+            'AI_VALIDATION_FAILED',
+            'AI output failed validation and was discarded. Please try again.',
+            undefined,
+            true,
+          );
+        }
         if (lastFailureKind === 'timeout') {
           fail(
             504,
@@ -558,60 +637,6 @@ export class AiGatewayService {
           502,
           'AI_SERVICE_ERROR',
           'AI service encountered an error. Please try again later.',
-          undefined,
-          true,
-        );
-      }
-
-      let validatedOutput: T;
-      try {
-        validatedOutput = this.outputValidator.validate<T>(
-          task,
-          prompt.outputSchemaId,
-          lastInvocation.output,
-        );
-      } catch (validationError) {
-        this.circuitBreaker.recordSuccess(
-          chosenModel.id,
-          chosenCanaryToken,
-          chosenGeneration,
-        );
-        activeProbe = null;
-        const validationCode =
-          validationError instanceof HttpException &&
-          typeof (validationError.getResponse() as { code?: unknown })?.code ===
-            'string'
-            ? String((validationError.getResponse() as { code: string }).code)
-            : 'AI_VALIDATION_FAILED';
-        await this.quotaGuard.finalizeGenerationFailure(
-          persistTelemetry
-            ? {
-                requestId: telemetryRequestId,
-                task,
-                providerKey: chosenModel.provider_key,
-                modelId: chosenModel.id,
-                promptVersionId: prompt.promptVersionId,
-                outputSchemaId: prompt.outputSchemaId,
-                validationStatus: 'failed',
-                fallbackUsed,
-                language: request.language,
-                inputUnits: lastInvocation.inputUnits,
-                outputUnits: lastInvocation.outputUnits,
-                latencyMs: lastInvocation.latencyMs,
-                output: null,
-              }
-            : null,
-          reservationId,
-          validationCode,
-        );
-        reservationSettled = true;
-        if (validationError instanceof HttpException) {
-          throw validationError;
-        }
-        fail(
-          502,
-          'AI_VALIDATION_FAILED',
-          'AI output failed validation and was discarded. Please try again.',
           undefined,
           true,
         );

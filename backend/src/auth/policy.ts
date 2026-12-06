@@ -13,6 +13,7 @@ export interface AccessPolicy {
   allowSuspended?: boolean;
   allowUnverifiedContact?: boolean;
   accountInspection?: boolean;
+  allowRevokedSession?: boolean;
   admin?: boolean;
   feature?: Feature;
   existingRead?: boolean;

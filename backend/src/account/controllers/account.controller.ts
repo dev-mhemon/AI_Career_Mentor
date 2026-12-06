@@ -84,10 +84,20 @@ export class AccountController {
     if (!userId) {
       fail(401, 'AUTH_REQUIRED', 'Application account required');
     }
+    const authHeader = req?.headers?.authorization;
+    const ambientAccessToken =
+      typeof authHeader === 'string' && /^Bearer\s+/i.test(authHeader.trim())
+        ? authHeader
+            .trim()
+            .replace(/^Bearer\s+/i, '')
+            .trim()
+        : undefined;
+
     return this.accountDeletionService.requestDeletion(
       userId,
       dto,
       idempotencyKey,
+      ambientAccessToken,
     );
   }
 

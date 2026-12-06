@@ -66,8 +66,8 @@ export class AuthController {
   @Post('refresh')
   @HttpCode(200)
   @Policy({ public: true })
-  refresh(@Body() body: unknown) {
-    return this.auth.refresh(body);
+  refresh(@Req() req: any, @Body() body: unknown) {
+    return this.auth.refresh(body, req);
   }
   @Post('forgot-password')
   @HttpCode(202)
@@ -83,7 +83,7 @@ export class AuthController {
   }
   @Post('logout')
   @HttpCode(200)
-  @Policy({ allowSuspended: true })
+  @Policy({ allowSuspended: true, allowRevokedSession: true })
   logout(@Req() req: any) {
     return this.auth.logout(req.user, req.headers?.authorization);
   }

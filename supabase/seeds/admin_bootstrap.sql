@@ -4,10 +4,10 @@
 -- Provisions the standalone Platform Administrator account for M13 Admin
 -- Operations (C01 §50, C05 §14.14, C06 012_administration.sql).
 --
--- Default bootstrap credentials (local dev / UAT only):
+-- Bootstrap credentials:
 --   Email:    admin@mentor.com
---   Password: set via `SET app.admin_bootstrap_password = '<STRONG_PASSWORD>'`
---             (falls back to local-only default `admin1234` ONLY when unset).
+--   Password: MUST be supplied via `SET app.admin_bootstrap_password = '<STRONG_PASSWORD>'`
+--             (minimum 16 characters; fails closed if unset or shorter than 16 characters).
 --
 -- Run via Supabase SQL Editor or psql:
 --   psql "$DATABASE_URL" -f supabase/seeds/admin_bootstrap.sql
@@ -30,13 +30,20 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 DO $$
 DECLARE
   v_admin_email      constant text := 'admin@mentor.com';
-  v_initial_password text := COALESCE(
-    NULLIF(current_setting('app.admin_bootstrap_password', true), ''),
-    'admin1234'
+  v_initial_password text := NULLIF(
+    current_setting('app.admin_bootstrap_password', true),
+    ''
   );
   v_admin_id         uuid;
   v_existing_admin   uuid;
 BEGIN
+  IF v_initial_password IS NULL THEN
+    RAISE EXCEPTION 'Missing required setting app.admin_bootstrap_password (minimum 16 characters)';
+  END IF;
+
+  IF char_length(v_initial_password) < 16 THEN
+    RAISE EXCEPTION 'Setting app.admin_bootstrap_password must be at least 16 characters';
+  END IF;
   -- 1. Check if the bootstrap account already exists by email
   SELECT id
     INTO v_admin_id

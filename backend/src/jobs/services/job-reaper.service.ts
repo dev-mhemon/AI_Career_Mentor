@@ -1,5 +1,9 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import type { OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import type {
+  BeforeApplicationShutdown,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import { readJobWorkerConfiguration } from '../../config.js';
@@ -113,7 +117,7 @@ export function computeRetryBackoffSeconds(
  */
 @Injectable()
 export class JobReaperService
-  implements OnApplicationBootstrap, OnModuleDestroy
+  implements BeforeApplicationShutdown, OnApplicationBootstrap, OnModuleDestroy
 {
   private readonly logger = new Logger(JobReaperService.name);
   readonly leaseSeconds: number;
@@ -124,6 +128,8 @@ export class JobReaperService
   private readonly randomFn: () => number;
   private timer: ReturnType<typeof setInterval> | null = null;
   private inFlight = false;
+  private activeReapPromise: Promise<unknown> | null = null;
+  private destroyed = false;
 
   constructor(
     @Inject(DatabaseService) private readonly database: DatabaseService,
@@ -360,21 +366,26 @@ export class JobReaperService
 
   /** Starts the bounded periodic reaper loop (`<= 30s`). */
   start(batchSize = 20): void {
-    if (this.timer !== null) {
+    if (this.timer !== null || this.destroyed) {
       return;
     }
     this.timer = setInterval(() => {
-      if (this.inFlight) {
+      if (this.inFlight || this.destroyed) {
         return;
       }
       this.inFlight = true;
-      void this.reapExpiredLeases(batchSize)
+      const reapRun = this.reapExpiredLeases(batchSize)
         .catch(() => {
           this.logger.warn('Job reaper sweep failed (JOB_REAPER_SWEEP_ERROR)');
         })
         .finally(() => {
           this.inFlight = false;
+          if (this.activeReapPromise === reapRun) {
+            this.activeReapPromise = null;
+          }
         });
+      this.activeReapPromise = reapRun;
+      void reapRun;
     }, this.reaperIntervalSeconds * 1_000);
     this.timer.unref?.();
   }
@@ -387,7 +398,38 @@ export class JobReaperService
     }
   }
 
-  onModuleDestroy(): void {
+  async beforeApplicationShutdown(): Promise<void> {
+    await this.shutdown();
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.shutdown();
+  }
+
+  /**
+   * Gracefully stops the reaper interval and awaits any in-flight lease sweep
+   * within a bounded deadline before DB pool teardown.
+   */
+  async shutdown(drainTimeoutMs = 10_000): Promise<void> {
+    this.destroyed = true;
     this.stop();
+    const active = this.activeReapPromise;
+    if (!active) {
+      return;
+    }
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        active,
+        new Promise<void>((resolve) => {
+          timeoutHandle = setTimeout(resolve, Math.max(1, drainTimeoutMs));
+          timeoutHandle.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
+    }
   }
 }

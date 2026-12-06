@@ -213,4 +213,128 @@ describe('Reviewed AccessGuard policy order', () => {
       response: { code: 'ACCOUNT_SUSPENDED' },
     });
   });
+
+  it('R37-003: allows unrevoked unapproved verified-contact session on GET /auth/me (accountInspection: true)', async () => {
+    const f = fixture({ allowSuspended: true, accountInspection: true }, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: false,
+        },
+      ],
+    ]);
+    expect(await f.guard.canActivate(f.context)).toBe(true);
+  });
+
+  it('R37-003: rejects unrevoked unapproved verified-contact session on protected profile update (403)', async () => {
+    const f = fixture({}, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: false,
+        },
+      ],
+    ]);
+    await expect(f.guard.canActivate(f.context)).rejects.toMatchObject({
+      status: 403,
+      response: { code: 'UNVERIFIED_ACCOUNT' },
+    });
+  });
+
+  it('R37-003: rejects revoked session on GET /auth/me (accountInspection: true)', async () => {
+    const f = fixture({ allowSuspended: true, accountInspection: true }, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: true,
+        },
+      ],
+    ]);
+    await expect(f.guard.canActivate(f.context)).rejects.toMatchObject({
+      status: 401,
+      response: { code: 'INVALID_TOKEN' },
+    });
+  });
+
+  it('R37-003: rejects revoked session on identity-link / contact routes (allowUnverifiedContact: true)', async () => {
+    const f = fixture({ allowUnverifiedContact: true }, [
+      [
+        {
+          status: 'active',
+          verified_contact: false,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: true,
+        },
+      ],
+    ]);
+    await expect(f.guard.canActivate(f.context)).rejects.toMatchObject({
+      status: 401,
+      response: { code: 'INVALID_TOKEN' },
+    });
+  });
+
+  it('R37-003: allows idempotent repeat logout on revoked session when allowRevokedSession is true', async () => {
+    const f = fixture({ allowSuspended: true, allowRevokedSession: true }, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: true,
+        },
+      ],
+    ]);
+    expect(await f.guard.canActivate(f.context)).toBe(true);
+  });
+
+  it('R37-003: rejects revoked session on unrelated protected operations', async () => {
+    const f = fixture({ feature: 'ai_mentor' }, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: true,
+        },
+      ],
+    ]);
+    await expect(f.guard.canActivate(f.context)).rejects.toMatchObject({
+      status: 401,
+      response: { code: 'INVALID_TOKEN' },
+    });
+  });
+
+  it('R37-003: never queries restricted auth.sessions directly under service_role and preserves valid approved sessions', async () => {
+    const f = fixture({}, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: true,
+          unrevoked_session_approved: true,
+          session_revoked: false,
+        },
+      ],
+    ]);
+    expect(await f.guard.canActivate(f.context)).toBe(true);
+    const executedSql = f.query.mock.calls
+      .map((call) => String(call[0]))
+      .join('\n');
+    expect(executedSql).toContain('private.has_approved_session');
+    expect(executedSql).toContain('private.approved_auth_sessions');
+    expect(executedSql).not.toMatch(/\bauth\.sessions\b/i);
+    expect(executedSql).not.toMatch(/\bFROM\s+auth\./i);
+  });
 });

@@ -107,10 +107,75 @@ export function isPgUniqueViolation(error: unknown): boolean {
   return false;
 }
 
+const OAUTH_SESSION_PROVIDER_MAX_ENTRIES = 10_000;
+const OAUTH_SESSION_PROVIDER_TTL_MS = 60 * 60 * 1000;
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
-  private readonly oauthSessionProviders = new Map<string, string>();
+  private readonly oauthSessionProviders = new Map<
+    string,
+    { provider: string; expiresAt: number }
+  >();
+  private readonly oauthSessionProviderMaxEntries =
+    OAUTH_SESSION_PROVIDER_MAX_ENTRIES;
+  private readonly oauthSessionProviderTtlMs = OAUTH_SESSION_PROVIDER_TTL_MS;
+
+  private pruneExpiredOAuthSessionProviders(now: number = Date.now()): void {
+    for (const [sessionId, entry] of this.oauthSessionProviders.entries()) {
+      if (entry.expiresAt <= now) {
+        this.oauthSessionProviders.delete(sessionId);
+      }
+    }
+  }
+
+  private getOAuthSessionProvider(
+    sessionId: string,
+    now: number = Date.now(),
+  ): string | undefined {
+    const entry = this.oauthSessionProviders.get(sessionId);
+    if (!entry) {
+      return undefined;
+    }
+    if (entry.expiresAt <= now) {
+      this.oauthSessionProviders.delete(sessionId);
+      return undefined;
+    }
+    // Refresh LRU order on read
+    this.oauthSessionProviders.delete(sessionId);
+    this.oauthSessionProviders.set(sessionId, entry);
+    return entry.provider;
+  }
+
+  private setOAuthSessionProvider(
+    sessionId: string,
+    provider: string,
+    now: number = Date.now(),
+  ): void {
+    this.pruneExpiredOAuthSessionProviders(now);
+    if (this.oauthSessionProviders.has(sessionId)) {
+      this.oauthSessionProviders.delete(sessionId);
+    }
+    while (
+      this.oauthSessionProviders.size >= this.oauthSessionProviderMaxEntries
+    ) {
+      const oldestKey = this.oauthSessionProviders.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      this.oauthSessionProviders.delete(oldestKey);
+    }
+    this.oauthSessionProviders.set(sessionId, {
+      provider,
+      expiresAt: now + this.oauthSessionProviderTtlMs,
+    });
+  }
+
+  private deleteOAuthSessionProvider(sessionId?: string): void {
+    if (sessionId) {
+      this.oauthSessionProviders.delete(sessionId);
+    }
+  }
 
   constructor(
     private readonly database: DatabaseService,
@@ -490,7 +555,7 @@ export class AuthService {
       ['email', 'phone', 'google', 'facebook'].includes(i.provider),
     );
     const boundOAuthProvider = identity.sessionId
-      ? this.oauthSessionProviders.get(identity.sessionId)
+      ? this.getOAuthSessionProvider(identity.sessionId)
       : undefined;
     if (
       provider &&
@@ -1584,7 +1649,7 @@ export class AuthService {
       );
     }
     if (identity.sessionId && ['google', 'facebook'].includes(activeProvider)) {
-      this.oauthSessionProviders.set(identity.sessionId, activeProvider);
+      this.setOAuthSessionProvider(identity.sessionId, activeProvider);
     }
     if ('user' in txResult && txResult.user?.verified_contact) {
       if (incomingEmail) {
@@ -1683,9 +1748,12 @@ export class AuthService {
   /**
    * EP-A02: Verifies an email OTP challenge (registration or EP-A12 secondary contact), updates the application account, and mints an approved session.
    */
-  async verifyEmail(body: unknown, _request?: Request) {
-    void _request;
+  async verifyEmail(body: unknown, request?: Request) {
     const input = normalizeVerifyEmailRequest(body);
+    const ip = request ? trustedClientIp(request) : '127.0.0.1';
+    if (typeof this.abuse?.enforceIpQuota === 'function') {
+      await this.abuse.enforceIpQuota('verify-email', ip);
+    }
     const email = input.email;
     const code = input.code;
 
@@ -2277,7 +2345,7 @@ export class AuthService {
    */
   async verifyPhone(
     body: unknown,
-    _request?: Request,
+    request?: Request,
   ): Promise<{
     access_token?: string;
     refresh_token?: string;
@@ -2288,8 +2356,11 @@ export class AuthService {
     next_step?: 'app_home' | 'profile_setup';
     verified?: boolean;
   }> {
-    void _request;
     const input = normalizeVerifyPhoneRequest(body);
+    const ip = request ? trustedClientIp(request) : '127.0.0.1';
+    if (typeof this.abuse?.enforceIpQuota === 'function') {
+      await this.abuse.enforceIpQuota('verify-phone', ip);
+    }
     const phone = input.phone;
     const code = input.code;
 
@@ -3025,6 +3096,7 @@ export class AuthService {
   }
 
   async logout(identity: JwtIdentity, authorization?: string) {
+    this.deleteOAuthSessionProvider(identity.sessionId);
     await this.approvals.revokeSession(identity.sub, identity.sessionId);
     if (authorization) {
       try {
@@ -3047,8 +3119,12 @@ export class AuthService {
     return { logged_out: true as const };
   }
 
-  async refresh(body: unknown) {
+  async refresh(body: unknown, request?: Request) {
     const input = normalizeRefreshTokenRequest(body);
+    const ip = request ? trustedClientIp(request) : '127.0.0.1';
+    if (typeof this.abuse?.enforceIpQuota === 'function') {
+      await this.abuse.enforceIpQuota('refresh', ip);
+    }
     const supabaseUrl = this.config
       .getOrThrow<string>('SUPABASE_URL')
       .replace(/\/$/, '');
@@ -3250,12 +3326,15 @@ export class AuthService {
     };
   }
 
-  async resetPassword(body: unknown, _request?: Request) {
-    void _request;
+  async resetPassword(body: unknown, request?: Request) {
     const configuredMinimum = Number(
       this.config.get<number>('AUTH_PASSWORD_MIN_LENGTH') ?? 8,
     );
     const input = normalizeResetPasswordRequest(body, configuredMinimum);
+    const ip = request ? trustedClientIp(request) : '127.0.0.1';
+    if (typeof this.abuse?.enforceIpQuota === 'function') {
+      await this.abuse.enforceIpQuota('reset-password', ip);
+    }
     const channel = input.channel;
 
     if (channel === 'phone') {

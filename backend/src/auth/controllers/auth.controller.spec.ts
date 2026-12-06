@@ -118,7 +118,7 @@ describe('C05 OAuth session response', () => {
     expect(logout).toHaveBeenCalledWith(req.user, 'Bearer test-token');
     expect(
       Reflect.getMetadata('access-policy', AuthController.prototype.logout),
-    ).toEqual({ allowSuspended: true });
+    ).toEqual({ allowSuspended: true, allowRevokedSession: true });
   });
 
   it('delegates refresh to authService.refresh', async () => {
@@ -137,10 +137,11 @@ describe('C05 OAuth session response', () => {
       {} as never,
     );
     const body = { refresh_token: 'valid-refresh-token' };
+    const req = { ip: '198.51.100.1' };
 
-    const result = await controller.refresh(body);
+    const result = await controller.refresh(req, body);
     expect(result).toEqual(mockSession);
-    expect(refresh).toHaveBeenCalledWith(body);
+    expect(refresh).toHaveBeenCalledWith(body, req);
   });
 
   it('delegates forgotPassword to authService.forgotPassword', async () => {

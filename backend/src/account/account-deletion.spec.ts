@@ -134,12 +134,49 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
       configService,
       database,
     );
+    const mockIdempotencyCache = new Map<
+      string,
+      { bodyHash: string; response: any }
+    >();
+    const mockIdempotencyService = {
+      execute: vi.fn(async (ctx: any, handler: () => Promise<any>) => {
+        const key = `${ctx.userId}:${ctx.method}:${ctx.route}:${ctx.idempotencyKey}`;
+        const bodyHash = JSON.stringify(ctx.body ?? null);
+        const existing = mockIdempotencyCache.get(key);
+        if (existing) {
+          if (existing.bodyHash !== bodyHash) {
+            fail(
+              409,
+              'IDEMPOTENCY_KEY_REUSED',
+              'Idempotency key reused with different request payload',
+            );
+          }
+          return {
+            replayed: true,
+            statusCode: 202,
+            responseBody: existing.response,
+          };
+        }
+        const out = await handler();
+        mockIdempotencyCache.set(key, {
+          bodyHash,
+          response: out.responseBody,
+        });
+        return {
+          replayed: false,
+          statusCode: out.statusCode,
+          responseBody: out.responseBody,
+        };
+      }),
+    };
     deletionService = new AccountDeletionService(
       database,
       receiptService,
       reauthService,
       providerCleanupService,
       privacyRetentionService,
+      undefined,
+      mockIdempotencyService as any,
     );
     controller = new AccountController(deletionService);
     reflector = new Reflector();
@@ -541,6 +578,43 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
     });
 
     it('verifies reauth_token against GoTrue successfully using /auth/v1/user', async () => {
+      const { generateKeyPairSync, sign } = await import('node:crypto');
+      const { privateKey, publicKey } = generateKeyPairSync('ec', {
+        namedCurve: 'P-256',
+      });
+      const publicKeyPem = publicKey
+        .export({ type: 'spki', format: 'pem' })
+        .toString();
+      const now = Math.floor(Date.now() / 1000);
+      const header = Buffer.from(
+        JSON.stringify({ alg: 'ES256', typ: 'JWT', kid: 'kid-test' }),
+      ).toString('base64url');
+      const payload = Buffer.from(
+        JSON.stringify({
+          sub: TEST_USER_ID,
+          iss: 'http://supabase.test/auth/v1',
+          aud: 'authenticated',
+          session_id: '22222222-2222-4222-8222-222222222222',
+          iat: now - 15,
+          exp: now + 3600,
+          amr: [{ method: 'oauth', timestamp: now - 15 }],
+        }),
+      ).toString('base64url');
+      const sig = sign('sha256', Buffer.from(`${header}.${payload}`), {
+        key: privateKey,
+        dsaEncoding: 'ieee-p1363',
+      }).toString('base64url');
+      const signedOAuthToken = `${header}.${payload}.${sig}`;
+
+      vi.spyOn(database, 'query')
+        .mockResolvedValueOnce([{ has_password: false }])
+        .mockResolvedValueOnce([{ provider: 'google' }]);
+      vi.spyOn(
+        reauthService as unknown as {
+          getSigningPublicKey: () => Promise<string>;
+        },
+        'getSigningPublicKey',
+      ).mockResolvedValueOnce(publicKeyPem);
       fetchMock.mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -549,7 +623,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
 
       await expect(
         reauthService.verifyReauthentication(TEST_USER_ID, {
-          reauth_token: 'valid-oauth-jwt',
+          reauth_token: signedOAuthToken,
         }),
       ).resolves.toBeUndefined();
 
@@ -558,7 +632,7 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
         expect.objectContaining({
           method: 'GET',
           headers: expect.objectContaining({
-            Authorization: 'Bearer valid-oauth-jwt',
+            Authorization: `Bearer ${signedOAuthToken}`,
           }),
         }),
       );
@@ -881,93 +955,22 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
       );
     });
 
-    it('evicts expired idempotency entries and bounds store size to MAX_IDEMPOTENCY_ENTRIES with reserveSlot on write', async () => {
-      const store = (deletionService as any).idempotencyStore as Map<
-        string,
-        any
-      >;
-      store.clear();
-
-      store.set('expired-key', {
-        userId: TEST_USER_ID,
-        payloadHash: 'hash',
-        response: {} as any,
-        expiresAt: Date.now() - 1000,
-      });
-
-      (deletionService as any).pruneExpiredIdempotencyEntries();
-      expect(store.has('expired-key')).toBe(false);
-
-      // Seed exactly 1000 entries (capacity)
-      for (let i = 0; i < 1000; i++) {
-        store.set(`key-${i}`, {
-          userId: TEST_USER_ID,
-          payloadHash: `hash-${i}`,
-          response: {} as any,
-          expiresAt: Date.now() + 100000,
-        });
-      }
-      expect(store.size).toBe(1000);
-
-      // Read path (reserveSlot = false): does NOT evict key-0 when at exact capacity
-      (deletionService as any).pruneExpiredIdempotencyEntries(
-        Date.now(),
-        false,
-      );
-      expect(store.size).toBe(1000);
-      expect(store.has('key-0')).toBe(true);
-
-      // Write path (reserveSlot = true): evicts key-0 to reserve a slot (size becomes 999)
-      (deletionService as any).pruneExpiredIdempotencyEntries(Date.now(), true);
-      expect(store.size).toBe(999);
-      expect(store.has('key-0')).toBe(false);
-      expect(store.has('key-1')).toBe(true);
-
-      // New entry written keeps store at exactly 1000
-      store.set('key-new', {
-        userId: TEST_USER_ID,
-        payloadHash: 'hash-new',
-        response: {} as any,
-        expiresAt: Date.now() + 100000,
-      });
-      expect(store.size).toBe(1000);
-      expect(store.has('key-new')).toBe(true);
+    it('delegates H-IDEM storage to Redis IdempotencyService without process-local in-memory idempotencyStore', async () => {
+      expect((deletionService as any).idempotencyStore).toBeUndefined();
+      expect((deletionService as any).inFlightRequests).toBeUndefined();
     });
 
-    it('guards concurrent in-flight deletion requests for the same userId with 409 DELETION_ALREADY_REQUESTED', async () => {
+    it('maps PostgreSQL unique violation (23505) on concurrent deletion requests to 409 DELETION_ALREADY_REQUESTED', async () => {
       mockQuery.mockResolvedValueOnce([
         { email: 'user@example.com', phone: null },
       ]);
-
-      let finishFirstRequest: (() => void) | undefined;
-      const slowPromise = new Promise<void>((resolve) => {
-        finishFirstRequest = resolve;
-      });
-
-      mockTransaction.mockImplementationOnce(async () => {
-        await slowPromise;
-        return {
-          row: {
-            id: TEST_REQUEST_ID,
-            user_id: null,
-            status: 'completed',
-            requested_at: new Date(),
-            completed_at: new Date(),
-            provider_deletion_requested: false,
-          },
-          receipt: { receipt: 'receipt', expiresAt: new Date().toISOString() },
-        };
-      });
-
-      fetchMock.mockResolvedValue({
+      mockTransaction.mockRejectedValueOnce(
+        Object.assign(new Error('duplicate key'), { code: '23505' }),
+      );
+      fetchMock.mockResolvedValueOnce({
         ok: true,
         status: 200,
         json: async () => ({ user: { id: TEST_USER_ID } }),
-      });
-
-      const firstCall = deletionService.requestDeletion(TEST_USER_ID, {
-        confirmation: 'DELETE',
-        password: 'S3cure!Password',
       });
 
       await expect(
@@ -981,9 +984,6 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
           code: 'DELETION_ALREADY_REQUESTED',
         }),
       });
-
-      finishFirstRequest?.();
-      await firstCall;
     });
   });
 
@@ -2281,9 +2281,19 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
       );
 
       mockQuery
+        // 1. Reauth user lookup
         .mockResolvedValueOnce([
           { email: 'freed@example.com', phone: '+8801629795421' },
         ])
+        // 2. Pre-commit contact lookup (outside PG write tx — R37-009)
+        .mockResolvedValueOnce([
+          { email: 'freed@example.com', phone: '+8801629795421' },
+        ])
+        .mockResolvedValueOnce([
+          { provider: 'email', contact_value: 'freed@example.com' },
+          { provider: 'phone', contact_value: '+8801629795421' },
+        ])
+        // 3. Inside atomic PG write tx
         .mockResolvedValueOnce([
           {
             id: TEST_REQUEST_ID,
@@ -2346,11 +2356,10 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
         expect.arrayContaining([
           { channel: 'email', identifier: 'freed@example.com' },
           { channel: 'phone', identifier: '+8801629795421' },
-          { channel: 'email', identifier: 'tuplepublic@example.com' },
-          { channel: 'phone', identifier: '+8801711111111' },
-          { channel: 'email', identifier: 'tupleauth@example.com' },
-          { channel: 'phone', identifier: '+8801822222222' },
         ]),
+      );
+      expect(captureContactsState.mock.invocationCallOrder[0]).toBeLessThan(
+        mockTransaction.mock.invocationCallOrder[0],
       );
       expect(clearCapturedContactsState).toHaveBeenCalledWith(snapshot, [
         TEST_USER_ID,
@@ -2377,6 +2386,10 @@ describe('M03-02 Account Deletion: Re-Authentication, Atomic Cascade Execution &
 
       mockQuery
         .mockResolvedValueOnce([{ email: 'freed@example.com', phone: null }])
+        // Pre-commit contact lookup (outside PG write tx — R37-009)
+        .mockResolvedValueOnce([{ email: 'freed@example.com', phone: null }])
+        .mockResolvedValueOnce([])
+        // Inside atomic PG write tx
         .mockResolvedValueOnce([
           {
             id: TEST_REQUEST_ID,

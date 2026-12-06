@@ -10,7 +10,10 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { DataSource, type QueryRunner } from 'typeorm';
 import { DatabaseService } from '../../auth/services/database.service.js';
-import { readMaintenanceSchedulerConfiguration } from '../../config.js';
+import {
+  readDatabaseRuntimeConfiguration,
+  readMaintenanceSchedulerConfiguration,
+} from '../../config.js';
 import {
   PrivacyRetentionService,
   type PurgeExecutionResult,
@@ -92,6 +95,12 @@ export class MaintenanceSchedulerService
     MaintenanceRunOutcome<OutboxBatchResult>
   > | null = null;
 
+  private readonly configService?: ConfigService;
+  private readonly directDatabaseUrl: string | null;
+  private readonly mainDatabaseTransactionPooled: boolean;
+  private directDataSource: DataSource | null = null;
+  private directDataSourceInitPromise: Promise<DataSource> | null = null;
+
   constructor(
     @Inject(PrivacyRetentionService)
     private readonly privacyRetention: PrivacyRetentionService,
@@ -106,12 +115,37 @@ export class MaintenanceSchedulerService
     @Inject(ConfigService)
     configService?: ConfigService,
   ) {
+    this.configService = configService;
     const cfg = readMaintenanceSchedulerConfiguration(configService ?? {});
     this.enabled = cfg.enabled;
     this.retentionPurgeIntervalMs = cfg.retentionPurgeIntervalMs;
     this.providerCleanupIntervalMs = cfg.providerCleanupIntervalMs;
     this.retentionBatchSize = cfg.retentionBatchSize;
     this.providerCleanupBatchSize = cfg.providerCleanupBatchSize;
+    const directRaw = configService?.get<string>('DATABASE_DIRECT_URL')?.trim();
+    this.directDatabaseUrl =
+      directRaw && directRaw.length > 0 ? directRaw : null;
+    const poolMode = configService
+      ?.get<string>('DB_POOL_MODE')
+      ?.trim()
+      .toLowerCase();
+    const dbPort = String(
+      configService?.get<string | number>('DB_PORT') ?? '',
+    ).trim();
+    const dbHost = String(configService?.get<string>('DB_HOST') ?? '')
+      .trim()
+      .toLowerCase();
+    const dbUrl = String(configService?.get<string>('DATABASE_URL') ?? '')
+      .trim()
+      .toLowerCase();
+    this.mainDatabaseTransactionPooled =
+      poolMode === 'transaction' ||
+      dbPort === '6543' ||
+      dbHost.includes('pooler') ||
+      dbHost.includes('pgbouncer') ||
+      dbUrl.includes(':6543/') ||
+      dbUrl.includes('pooler') ||
+      dbUrl.includes('pgbouncer');
   }
 
   onApplicationBootstrap(): void {
@@ -135,6 +169,14 @@ export class MaintenanceSchedulerService
   }
 
   private assertQueryRunnerCapable(): void {
+    if (this.mainDatabaseTransactionPooled && !this.directDatabaseUrl) {
+      throw new Error(
+        'MaintenanceSchedulerService requires DATABASE_DIRECT_URL when the primary database uses transaction pooling',
+      );
+    }
+    if (this.directDatabaseUrl) {
+      return;
+    }
     const hasDataSourceRunner =
       typeof this.dataSource?.createQueryRunner === 'function';
     const hasDatabaseRunner =
@@ -146,7 +188,63 @@ export class MaintenanceSchedulerService
     }
   }
 
-  private createLockRunner(): AdvisoryLockRunner {
+  protected buildDirectLockDataSourceOptions(connectionString: string) {
+    const dbRuntime = readDatabaseRuntimeConfiguration(
+      this.configService ?? {},
+    );
+    return {
+      type: 'postgres' as const,
+      url: connectionString,
+      ssl: dbRuntime.ssl,
+      extra: {
+        max: 2,
+        idleTimeoutMillis: dbRuntime.idleTimeoutMillis,
+        connectionTimeoutMillis: dbRuntime.connectionTimeoutMillis,
+        statement_timeout: dbRuntime.statementTimeoutMs,
+      },
+      entities: [],
+      migrations: [],
+      migrationsRun: false,
+      synchronize: false,
+    };
+  }
+
+  protected async getOrCreateDirectDataSource(
+    connectionString: string,
+  ): Promise<DataSource> {
+    if (this.directDataSource?.isInitialized) {
+      return this.directDataSource;
+    }
+    if (!this.directDataSourceInitPromise) {
+      const ds = new DataSource(
+        this.buildDirectLockDataSourceOptions(connectionString),
+      );
+      this.directDataSourceInitPromise = ds
+        .initialize()
+        .then((initialized) => {
+          this.directDataSource = initialized;
+          return initialized;
+        })
+        .catch((err) => {
+          this.directDataSourceInitPromise = null;
+          throw err;
+        });
+    }
+    return this.directDataSourceInitPromise;
+  }
+
+  private async createLockRunner(): Promise<AdvisoryLockRunner> {
+    if (this.mainDatabaseTransactionPooled && !this.directDatabaseUrl) {
+      throw new Error(
+        'MaintenanceSchedulerService refuses session advisory locks over transaction-pooled connections without DATABASE_DIRECT_URL',
+      );
+    }
+    if (this.directDatabaseUrl) {
+      const directDs = await this.getOrCreateDirectDataSource(
+        this.directDatabaseUrl,
+      );
+      return directDs.createQueryRunner();
+    }
     if (typeof this.dataSource?.createQueryRunner === 'function') {
       return this.dataSource.createQueryRunner();
     }
@@ -212,6 +310,18 @@ export class MaintenanceSchedulerService
     }
     if (pending.length > 0) {
       await Promise.allSettled(pending);
+    }
+    if (this.directDataSource) {
+      const dsToClose = this.directDataSource;
+      this.directDataSource = null;
+      this.directDataSourceInitPromise = null;
+      try {
+        if (dsToClose.isInitialized) {
+          await dsToClose.destroy();
+        }
+      } catch {
+        // Ignore direct DataSource shutdown errors during teardown.
+      }
     }
   }
 
@@ -306,7 +416,7 @@ export class MaintenanceSchedulerService
       let qr: AdvisoryLockRunner | null = null;
       let lockAcquired = false;
       try {
-        qr = this.createLockRunner();
+        qr = await this.createLockRunner();
         await qr.connect();
         const rawRows = (await qr.query(
           'SELECT pg_try_advisory_lock($1::int, $2::int) AS locked',

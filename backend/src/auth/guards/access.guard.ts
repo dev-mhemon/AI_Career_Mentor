@@ -35,11 +35,25 @@ export class AccessGuard implements CanActivate {
                 WHERE a.user_id = u.id
                   AND a.session_id = $2::uuid
                   AND a.revoked_at IS NULL
-             ) AS unrevoked_session_approved
+             ) AS unrevoked_session_approved,
+             EXISTS (
+               SELECT 1
+                 FROM private.approved_auth_sessions a
+                WHERE a.user_id = u.id
+                  AND a.session_id = $2::uuid
+                  AND a.revoked_at IS NOT NULL
+             ) AS session_revoked
              FROM public.users u WHERE u.id=$1`,
           [req.user.sub, req.user.sessionId],
         );
         if (!u) fail(401, 'AUTH_REQUIRED', 'Application account required');
+        const sessionRevoked = Boolean(u.session_revoked);
+        if (sessionRevoked) {
+          if (p.allowRevokedSession) {
+            return true;
+          }
+          fail(401, 'INVALID_TOKEN', 'Session has been revoked');
+        }
         if (!p.allowSuspended && u.status !== 'active')
           fail(403, 'ACCOUNT_SUSPENDED', 'Account suspended');
         const approved = p.allowSuspended

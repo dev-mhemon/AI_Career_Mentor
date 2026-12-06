@@ -12,6 +12,7 @@ import type { TechnologyUpdateOutput, UiLanguage } from '../../ai/ai.types.js';
 import { AiGatewayService } from '../../ai/services/ai-gateway.service.js';
 import {
   readAiGatewayConfiguration,
+  readDatabaseRuntimeConfiguration,
   readTechnologyUpdateConfiguration,
   type AiExecutionModeConfig,
 } from '../../config.js';
@@ -249,6 +250,7 @@ export class TechnologyUpdateSchedulerService
   readonly executionMode: AiExecutionModeConfig;
   readonly directDatabaseUrl?: string;
 
+  private readonly configService?: ConfigService;
   private timer: ReturnType<typeof setInterval> | null = null;
   private isShuttingDown = false;
   private activeSweepPromise: Promise<TechnologyUpdateSweepSummary> | null =
@@ -267,6 +269,7 @@ export class TechnologyUpdateSchedulerService
     @Inject(ConfigService)
     configService?: ConfigService,
   ) {
+    this.configService = configService;
     const techCfg = readTechnologyUpdateConfiguration(configService ?? {});
     const aiCfg = readAiGatewayConfiguration(configService ?? {});
     if (techCfg.schedulerEnabled && aiCfg.executionMode === 'synthetic_live') {
@@ -319,6 +322,27 @@ export class TechnologyUpdateSchedulerService
     }
   }
 
+  protected buildDirectDataSourceOptions(connectionString: string) {
+    const dbRuntime = readDatabaseRuntimeConfiguration(
+      this.configService ?? {},
+    );
+    return {
+      type: 'postgres' as const,
+      url: connectionString,
+      ssl: dbRuntime.ssl,
+      extra: {
+        max: this.concurrency,
+        idleTimeoutMillis: dbRuntime.idleTimeoutMillis,
+        connectionTimeoutMillis: dbRuntime.connectionTimeoutMillis,
+        statement_timeout: dbRuntime.statementTimeoutMs,
+      },
+      entities: [],
+      migrations: [],
+      migrationsRun: false,
+      synchronize: false,
+    };
+  }
+
   private async getOrCreateDirectDataSource(
     connectionString: string,
   ): Promise<DataSource> {
@@ -326,17 +350,9 @@ export class TechnologyUpdateSchedulerService
       return this.directDataSource;
     }
     if (!this.directDataSourceInitPromise) {
-      const ds = new DataSource({
-        type: 'postgres',
-        url: connectionString,
-        extra: {
-          max: this.concurrency,
-        },
-        entities: [],
-        migrations: [],
-        migrationsRun: false,
-        synchronize: false,
-      });
+      const ds = new DataSource(
+        this.buildDirectDataSourceOptions(connectionString),
+      );
       this.directDataSourceInitPromise = ds
         .initialize()
         .then((initialized) => {

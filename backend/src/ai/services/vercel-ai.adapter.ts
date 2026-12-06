@@ -789,9 +789,10 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
     this.assertModeAndModelEligible(request);
 
     const startMs = Date.now();
+    const MAX_ADAPTER_TIMEOUT_MS = 120_000;
     const effectiveTimeoutMs =
       Number.isFinite(request.timeoutMs) && request.timeoutMs > 0
-        ? Math.min(request.timeoutMs, this.defaultTimeoutMs)
+        ? Math.min(Math.floor(request.timeoutMs), MAX_ADAPTER_TIMEOUT_MS)
         : this.defaultTimeoutMs;
 
     const systemInstruction = buildSystemInstruction(request);
