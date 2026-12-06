@@ -918,7 +918,7 @@ describe('R32 Slice 03B — Zero-Cost AI Qualification (24-Cell Benchmark, Multi
             content: isEnglishTurn
               ? role.englishFollowUpReply
               : role.mentorReplies.bn,
-            language: isEnglishTurn ? 'en' : 'bn',
+            language: req.language,
             safety_mode: false,
             learning_claim_recorded: false,
           };

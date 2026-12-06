@@ -53,6 +53,11 @@ const VALID_PROD_BASE: Record<string, unknown> = {
   DB_USER: 'postgres',
   DB_PASSWORD: 'synthetic-prod-password',
   DB_NAME: 'postgres',
+  AUTH_REDIS_URL: 'rediss://redis.prod.example.com:6380/0',
+  AUTH_HMAC_SECRET: 'prod-synthetic-auth-hmac-secret-32-bytes-min',
+  IDEMPOTENCY_REDIS_URL: 'rediss://redis.prod.example.com:6380/1',
+  PROVIDER_CLEANUP_ENCRYPTION_KEY:
+    '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
 };
 
 const VALID_DEV_BASE: Record<string, unknown> = {

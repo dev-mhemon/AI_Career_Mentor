@@ -99,18 +99,21 @@ export class ProfileService {
       [id],
     );
     if (!levels || !levels.length) return 'deferred_until_level_confirmation';
-    let changed = false;
-    for (const { target_level } of levels) {
-      const rows = await db.query(
-        `INSERT INTO public.skill_progress(user_id,skill_id,career_level,learning_state,state_reason)
-        SELECT user_id,unnest(self_reported_skill_ids),$2,'learning','Self-reported skill; confirmed goal level'
-        FROM public.user_profiles WHERE user_id=$1 AND NOT existing_skills_none AND cardinality(self_reported_skill_ids) > 0
-        ON CONFLICT(user_id,skill_id,career_level) DO UPDATE SET learning_state='learning',state_reason=CASE WHEN skill_progress.state_reason IS DISTINCT FROM 'Self-reported skill; confirmed goal level' THEN 'Self-reported skill; confirmed goal level' ELSE 'Reconfirmed self-reported skill; confirmed goal level' END
-        WHERE skill_progress.learning_state='not_started' RETURNING id`,
-        [id, target_level],
-      );
-      changed ||= Array.isArray(rows) && rows.length > 0;
-    }
+    const targetLevels = levels.map((row: { target_level: string }) =>
+      String(row.target_level),
+    );
+    const rows = await db.query(
+      `INSERT INTO public.skill_progress(user_id,skill_id,career_level,learning_state,state_reason)
+      SELECT p.user_id,skill_id,lvl,'learning','Self-reported skill; confirmed goal level'
+      FROM public.user_profiles p
+      CROSS JOIN unnest(p.self_reported_skill_ids) AS skill_id
+      CROSS JOIN unnest($2::public.career_level[]) AS lvl
+      WHERE p.user_id=$1 AND NOT p.existing_skills_none AND cardinality(p.self_reported_skill_ids) > 0
+      ON CONFLICT(user_id,skill_id,career_level) DO UPDATE SET learning_state='learning',state_reason=CASE WHEN skill_progress.state_reason IS DISTINCT FROM 'Self-reported skill; confirmed goal level' THEN 'Self-reported skill; confirmed goal level' ELSE 'Reconfirmed self-reported skill; confirmed goal level' END
+      WHERE skill_progress.learning_state='not_started' RETURNING id`,
+      [id, targetLevels],
+    );
+    const changed = Array.isArray(rows) && rows.length > 0;
     return changed ? 'initialized' : 'unchanged';
   }
   async patch(id: string, input: ProfilePatch): Promise<ProfileResponseDTO> {
@@ -150,6 +153,7 @@ export class ProfileService {
         const unresolved: UnresolvedSkillDTO[] = [];
         if (input.existing_skills) {
           skillIds = [];
+          const validatedNames: string[] = [];
           for (const rawSkill of input.existing_skills) {
             const name =
               typeof rawSkill?.name === 'string' ? rawSkill.name.trim() : '';
@@ -167,27 +171,106 @@ export class ProfileService {
                 ],
               );
             }
-            const resolved = await db.query(
-              `SELECT DISTINCT s.id FROM public.skills s WHERE s.status='approved' AND s.deleted_at IS NULL AND (
-          lower(s.canonical_name)=lower($2) OR EXISTS(SELECT 1 FROM public.skill_aliases a WHERE a.skill_id=s.id AND a.status='validated' AND a.alias_normalized=lower($2)) OR EXISTS(SELECT 1 FROM public.user_skill_aliases a WHERE a.user_id=$1 AND a.skill_id=s.id AND a.alias_normalized=lower($2)))`,
-              [id, name],
+            validatedNames.push(name);
+          }
+
+          if (validatedNames.length > 0) {
+            const resolvedRows = await db.query(
+              `SELECT DISTINCT inp.idx::int AS idx, s.id
+                 FROM unnest($2::text[]) WITH ORDINALITY AS inp(name, idx)
+                 JOIN public.skills s
+                   ON s.status = 'approved'
+                  AND s.deleted_at IS NULL
+                  AND (
+                    lower(s.canonical_name) = lower(inp.name)
+                    OR EXISTS (
+                      SELECT 1
+                        FROM public.skill_aliases a
+                       WHERE a.skill_id = s.id
+                         AND a.status = 'validated'
+                         AND a.alias_normalized = lower(inp.name)
+                    )
+                    OR EXISTS (
+                      SELECT 1
+                        FROM public.user_skill_aliases a
+                       WHERE a.user_id = $1
+                         AND a.skill_id = s.id
+                         AND a.alias_normalized = lower(inp.name)
+                    )
+                  )
+                ORDER BY idx ASC`,
+              [id, validatedNames],
             );
-            if (Array.isArray(resolved) && resolved.length === 1) {
-              skillIds.push(String(resolved[0].id));
-            } else {
-              const candidates = await db.query(
-                "SELECT id AS skill_id,canonical_name AS name FROM public.skills WHERE status='approved' AND deleted_at IS NULL AND canonical_name ILIKE $1 ORDER BY canonical_name LIMIT 5",
-                [`%${name.replace(/[%_\\]/g, '\\$&')}%`],
+
+            const matchedByIdx = new Map<number, string[]>();
+            for (const row of Array.isArray(resolvedRows) ? resolvedRows : []) {
+              const idx = Number(row.idx);
+              if (!Number.isInteger(idx) || !row.id) continue;
+              const list = matchedByIdx.get(idx) ?? [];
+              list.push(String(row.id));
+              matchedByIdx.set(idx, list);
+            }
+
+            const unresolvedEntries: Array<{
+              input: string;
+              pattern: string;
+            }> = [];
+            for (let i = 0; i < validatedNames.length; i += 1) {
+              const name = validatedNames[i]!;
+              const matches = matchedByIdx.get(i + 1) ?? [];
+              if (matches.length === 1) {
+                skillIds.push(matches[0]!);
+              } else {
+                unresolvedEntries.push({
+                  input: name,
+                  pattern: `%${name.replace(/[%_\\]/g, '\\$&')}%`,
+                });
+              }
+            }
+
+            if (unresolvedEntries.length > 0) {
+              const patterns = unresolvedEntries.map((entry) => entry.pattern);
+              const candidateRows = await db.query(
+                `SELECT inp.idx::int AS idx,
+                        cand.skill_id,
+                        cand.name
+                   FROM unnest($1::text[]) WITH ORDINALITY AS inp(pattern, idx)
+                   JOIN LATERAL (
+                     SELECT id AS skill_id, canonical_name AS name
+                       FROM public.skills
+                      WHERE status = 'approved'
+                        AND deleted_at IS NULL
+                        AND canonical_name ILIKE inp.pattern ESCAPE '\\'
+                      ORDER BY canonical_name
+                      LIMIT 5
+                   ) cand ON true
+                  ORDER BY idx ASC, cand.name ASC`,
+                [patterns],
               );
-              unresolved.push({
-                input: name,
-                candidates: (Array.isArray(candidates) ? candidates : []).map(
-                  (c: any) => ({
-                    skill_id: String(c.skill_id),
-                    name: String(c.name),
-                  }),
-                ),
-              });
+
+              const candidatesByIdx = new Map<
+                number,
+                Array<{ skill_id: string; name: string }>
+              >();
+              for (const row of Array.isArray(candidateRows)
+                ? candidateRows
+                : []) {
+                const idx = Number(row.idx);
+                if (!Number.isInteger(idx) || !row.skill_id) continue;
+                const list = candidatesByIdx.get(idx) ?? [];
+                list.push({
+                  skill_id: String(row.skill_id),
+                  name: String(row.name),
+                });
+                candidatesByIdx.set(idx, list);
+              }
+
+              for (let i = 0; i < unresolvedEntries.length; i += 1) {
+                unresolved.push({
+                  input: unresolvedEntries[i]!.input,
+                  candidates: candidatesByIdx.get(i + 1) ?? [],
+                });
+              }
             }
           }
           skillIds = [...new Set(skillIds)];

@@ -95,13 +95,21 @@ export const loginScript = `
 local lock = redis.call('PTTL', KEYS[2])
 if lock == -1 or redis.call('PTTL', KEYS[1]) == -1 then return {6, 1000} end
 if lock >= 0 then return {8, math.max(1, lock)} end
+local busyMs = tonumber(ARGV[6]) or tonumber(ARGV[4])
 if ARGV[1] == 'begin' then
-  if not redis.call('SET', KEYS[3], ARGV[2], 'NX', 'PX', ARGV[4]) then
-    return {6, redis.call('PTTL', KEYS[3])}
+  if not redis.call('SET', KEYS[3], ARGV[2], 'NX', 'PX', busyMs) then
+    return {6, math.max(1, redis.call('PTTL', KEYS[3]))}
   end
   return {0, 0}
 end
-if redis.call('GET', KEYS[3]) ~= ARGV[2] then return {6, tonumber(ARGV[4])} end
+if ARGV[1] == 'abort' then
+  if redis.call('GET', KEYS[3]) == ARGV[2] then
+    redis.call('DEL', KEYS[3])
+    return {0, 0}
+  end
+  return {6, math.max(1, redis.call('PTTL', KEYS[3]))}
+end
+if redis.call('GET', KEYS[3]) ~= ARGV[2] then return {6, busyMs} end
 redis.call('DEL', KEYS[3])
 if ARGV[1] == 'valid' then
   redis.call('DEL', KEYS[1])

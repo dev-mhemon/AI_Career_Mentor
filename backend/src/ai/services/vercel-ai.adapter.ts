@@ -1,15 +1,18 @@
 import { Logger } from '@nestjs/common';
+import { createAnthropic, type AnthropicProvider } from '@ai-sdk/anthropic';
 import {
   createGoogleGenerativeAI,
   type GoogleGenerativeAIProvider,
   type GoogleGenerativeAIProviderOptions,
 } from '@ai-sdk/google';
+import { createOpenAI, type OpenAIProvider } from '@ai-sdk/openai';
 import {
   APICallError,
   NoObjectGeneratedError,
   Output,
   RetryError,
   generateText,
+  type LanguageModel,
   type LanguageModelUsage,
 } from 'ai';
 import type { AiTask, UiLanguage } from '../ai.types.js';
@@ -23,7 +26,11 @@ import {
 export type LiveExecutionMode = 'real_user' | 'synthetic_live';
 
 export interface VercelAiProviderAdapterOptions {
-  apiKey: string;
+  /** Legacy Google Gemini API key alias (equivalent to `googleApiKey`). */
+  apiKey?: string;
+  googleApiKey?: string;
+  openaiApiKey?: string;
+  anthropicApiKey?: string;
   defaultTimeoutMs?: number;
   allowedMode?: LiveExecutionMode;
 }
@@ -704,14 +711,20 @@ function parseJsonResponseText(rawText: string): unknown {
  */
 export class VercelAiProviderAdapter implements ProviderAdapter {
   private readonly logger = new Logger(VercelAiProviderAdapter.name);
-  private readonly googleProvider: GoogleGenerativeAIProvider;
+  private readonly googleProvider?: GoogleGenerativeAIProvider;
+  private readonly openaiProvider?: OpenAIProvider;
+  private readonly anthropicProvider?: AnthropicProvider;
   private readonly defaultTimeoutMs: number;
   private readonly allowedMode?: LiveExecutionMode;
 
   constructor(options: VercelAiProviderAdapterOptions) {
-    const trimmedKey = options.apiKey.trim();
-    if (!trimmedKey) {
-      throw new Error('VercelAiProviderAdapter requires a non-empty API key');
+    const googleKey = (options.googleApiKey ?? options.apiKey ?? '').trim();
+    const openaiKey = (options.openaiApiKey ?? '').trim();
+    const anthropicKey = (options.anthropicApiKey ?? '').trim();
+    if (!googleKey && !openaiKey && !anthropicKey) {
+      throw new Error(
+        'VercelAiProviderAdapter requires at least one non-empty provider API key',
+      );
     }
     this.defaultTimeoutMs =
       typeof options.defaultTimeoutMs === 'number' &&
@@ -720,7 +733,89 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
         ? options.defaultTimeoutMs
         : DEFAULT_GOOGLE_TIMEOUT_MS;
     this.allowedMode = options.allowedMode;
-    this.googleProvider = createGoogleGenerativeAI({ apiKey: trimmedKey });
+    if (googleKey) {
+      this.googleProvider = createGoogleGenerativeAI({ apiKey: googleKey });
+    }
+    if (openaiKey) {
+      this.openaiProvider = createOpenAI({ apiKey: openaiKey });
+    }
+    if (anthropicKey) {
+      this.anthropicProvider = createAnthropic({ apiKey: anthropicKey });
+    }
+  }
+
+  private resolveLanguageModel(
+    request: ProviderInvocationRequest,
+    effectiveMode: LiveExecutionMode,
+  ): { model: LanguageModel; isGoogle: boolean } {
+    const providerKey = request.model.provider_key;
+    if (
+      providerKey === 'google' ||
+      (effectiveMode === 'synthetic_live' &&
+        providerKey === 'google_synthetic_live')
+    ) {
+      if (!this.googleProvider) {
+        throw new ProviderInvocationError(
+          'provider_error',
+          'Google AI provider credentials are not configured',
+          503,
+          undefined,
+          { classification: 'auth_error', providerScoped: true },
+        );
+      }
+      return {
+        model: this.googleProvider(request.model.model_identifier),
+        isGoogle: true,
+      };
+    }
+
+    if (effectiveMode === 'synthetic_live') {
+      throw new ProviderInvocationError(
+        'policy_rejected',
+        'Unsupported AI provider key for synthetic_live Vercel AI SDK adapter',
+        503,
+      );
+    }
+
+    if (providerKey === 'openai') {
+      if (!this.openaiProvider) {
+        throw new ProviderInvocationError(
+          'provider_error',
+          'OpenAI provider credentials are not configured',
+          503,
+          undefined,
+          { classification: 'auth_error', providerScoped: true },
+        );
+      }
+      return {
+        model: this.openaiProvider(request.model.model_identifier),
+        isGoogle: false,
+      };
+    }
+
+    if (providerKey === 'anthropic') {
+      if (!this.anthropicProvider) {
+        throw new ProviderInvocationError(
+          'provider_error',
+          'Anthropic provider credentials are not configured',
+          503,
+          undefined,
+          { classification: 'auth_error', providerScoped: true },
+        );
+      }
+      return {
+        model: this.anthropicProvider(request.model.model_identifier),
+        isGoogle: false,
+      };
+    }
+
+    throw new ProviderInvocationError(
+      'policy_rejected',
+      'Unsupported AI provider key for configured Vercel AI SDK adapter',
+      503,
+      undefined,
+      { providerScoped: true },
+    );
   }
 
   private assertModeAndModelEligible(
@@ -741,19 +836,6 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
       throw new ProviderInvocationError(
         'policy_rejected',
         'Execution mode mismatch for configured Vercel AI provider adapter',
-        503,
-      );
-    }
-
-    const supportedGoogleProvider =
-      request.model.provider_key === 'google' ||
-      (effectiveMode === 'synthetic_live' &&
-        request.model.provider_key === 'google_synthetic_live');
-
-    if (!supportedGoogleProvider) {
-      throw new ProviderInvocationError(
-        'policy_rejected',
-        'Unsupported AI provider key for configured Vercel AI SDK adapter',
         503,
       );
     }
@@ -786,7 +868,11 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
   async invoke(
     request: ProviderInvocationRequest,
   ): Promise<ProviderInvocationResult> {
-    this.assertModeAndModelEligible(request);
+    const effectiveMode = this.assertModeAndModelEligible(request);
+    const { model: languageModel, isGoogle } = this.resolveLanguageModel(
+      request,
+      effectiveMode,
+    );
 
     const startMs = Date.now();
     const MAX_ADAPTER_TIMEOUT_MS = 120_000;
@@ -806,7 +892,7 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
       if (request.signal.aborted) {
         throw new ProviderInvocationError(
           'timeout',
-          'Google Gemini provider request aborted',
+          'AI provider request aborted',
           504,
         );
       }
@@ -821,7 +907,7 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
         reject(
           new ProviderInvocationError(
             'timeout',
-            'Google Gemini provider request timed out',
+            'AI provider request timed out',
             504,
           ),
         );
@@ -829,7 +915,7 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
     });
 
     const googleOptions: GoogleGenerativeAIProviderOptions | undefined =
-      FAST_JSON_TASKS.has(request.task)
+      isGoogle && FAST_JSON_TASKS.has(request.task)
         ? {
             thinkingConfig: buildFastTaskThinkingConfig(
               request.model.model_identifier,
@@ -845,7 +931,7 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
       try {
         const result = await Promise.race([
           generateText({
-            model: this.googleProvider(request.model.model_identifier),
+            model: languageModel,
             system: systemInstruction,
             prompt: request.userEnvelope,
             output: Output.json({ name: request.outputSchemaId }),

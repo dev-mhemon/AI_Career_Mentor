@@ -287,6 +287,7 @@ describe('MentorController (EP-M01..EP-M04 & R15 SSE)', () => {
       const accessGuard = new StubAccessGuard(gateState);
 
       const moduleRef = await Test.createTestingModule({
+        imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }])],
         controllers: [MentorController],
         providers: [
           { provide: MentorService, useValue: mockMentorService },

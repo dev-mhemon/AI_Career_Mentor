@@ -78,6 +78,7 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
     systemConfigMap = {
       'ai_quota.roadmap_drafts_per_24h': 5,
       'ai_quota.mentor_messages_per_24h': 50,
+      'ai_budget.daily_usd_ceiling': 10,
     };
     usedQuotaCount = 0;
 
@@ -1063,26 +1064,27 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
       ),
     ).toBe(false);
 
-    // 4. Unmetered task (goal_interpretation) also verifies existingRequestId before binding telemetryRequestId
-    const unmeteredUnpersisted = await quotaGuard.reserveUserQuota(
+    // 4. R37-016: goal_interpretation is now metered too — unpersisted or foreign existingRequestId
+    //    never bypasses quota reservation and binds telemetry to the newly created sync reservationId.
+    const meteredGoalUnpersisted = await quotaGuard.reserveUserQuota(
       USER_ID,
       'goal_interpretation',
       'en',
       unpersistedCorrelationId,
     );
-    expect(unmeteredUnpersisted).toEqual({
-      reservationId: null,
-      telemetryRequestId: null,
+    expect(meteredGoalUnpersisted).toEqual({
+      reservationId,
+      telemetryRequestId: reservationId,
     });
-    const unmeteredForeign = await quotaGuard.reserveUserQuota(
+    const meteredGoalForeign = await quotaGuard.reserveUserQuota(
       USER_ID,
       'goal_interpretation',
       'en',
       foreignOwnerRowId,
     );
-    expect(unmeteredForeign).toEqual({
-      reservationId: null,
-      telemetryRequestId: null,
+    expect(meteredGoalForeign).toEqual({
+      reservationId,
+      telemetryRequestId: reservationId,
     });
   });
 

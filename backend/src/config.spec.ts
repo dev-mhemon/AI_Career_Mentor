@@ -536,6 +536,7 @@ describe('Public runtime key boundary', () => {
       reaperIntervalSeconds: 30,
       pollIntervalMs: 1_000,
       retryAfterSeconds: 3,
+      concurrency: 2,
     });
 
     expect(
@@ -829,6 +830,11 @@ describe('Public runtime key boundary', () => {
         SUPABASE_URL: 'https://project.supabase.co',
         CORS_ALLOWED_ORIGINS: 'https://app.example.com',
         DB_PORT: '6543',
+        AUTH_REDIS_URL: 'rediss://redis.prod.example.com:6380/0',
+        AUTH_HMAC_SECRET: 'prod-synthetic-auth-hmac-secret-32-bytes-min',
+        IDEMPOTENCY_REDIS_URL: 'rediss://redis.prod.example.com:6380/1',
+        PROVIDER_CLEANUP_ENCRYPTION_KEY:
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
         TECH_UPDATE_SCHEDULER_ENABLED: 'true',
         AI_EXECUTION_MODE: 'real_user',
         TECH_UPDATE_SOURCE_MODE: 'live',

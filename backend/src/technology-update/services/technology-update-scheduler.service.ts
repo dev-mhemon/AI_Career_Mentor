@@ -419,7 +419,8 @@ export class TechnologyUpdateSchedulerService
    * - Local hour `>= 6` in `COALESCE(up.timezone, 'Asia/Dhaka')`
    * - No `update_delivery_history` row for `(u.id, user_local_date)`
    */
-  async findEligibleCandidates(): Promise<EligibleCandidateRow[]> {
+  async findEligibleCandidates(limit = 500): Promise<EligibleCandidateRow[]> {
+    const boundedLimit = Math.max(1, Math.min(Math.trunc(limit), 2_000));
     return this.dataSource.query<EligibleCandidateRow[]>(
       `SELECT
          u.id AS user_id,
@@ -442,7 +443,9 @@ export class TechnologyUpdateSchedulerService
             WHERE d.user_id = u.id
               AND d.local_date = (clock_timestamp() AT TIME ZONE COALESCE(up.timezone, 'Asia/Dhaka'))::date
          )
-       ORDER BY u.last_active_at DESC, u.id ASC`,
+       ORDER BY u.last_active_at DESC, u.id ASC
+       LIMIT $1`,
+      [boundedLimit],
     );
   }
 
@@ -803,7 +806,9 @@ export class TechnologyUpdateSchedulerService
            FROM public.update_delivery_history d
            INNER JOIN public.technology_updates tu ON tu.id = d.update_id
           WHERE d.user_id = $1::uuid
-            AND d.update_id IS NOT NULL`,
+            AND d.update_id IS NOT NULL
+          ORDER BY d.local_date DESC, d.created_at DESC
+          LIMIT 200`,
           [userId],
         ),
       ]);

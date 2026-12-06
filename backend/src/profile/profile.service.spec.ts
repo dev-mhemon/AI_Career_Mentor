@@ -264,14 +264,19 @@ describe('ProfileService (EP-P01–EP-P05, R07, R29)', () => {
         if (sql.includes('SELECT * FROM public.user_profiles')) {
           return [baseProfile];
         }
-        if (sql.includes('SELECT DISTINCT s.id FROM public.skills')) {
-          if (params?.[1] === 'React.js') {
-            return [{ id: reactId }];
-          }
-          return [];
+        if (
+          sql.includes('unnest($2::text[])') &&
+          sql.includes('public.skills')
+        ) {
+          const names = Array.isArray(params?.[1])
+            ? (params[1] as string[])
+            : [];
+          return names.flatMap((n, idx) =>
+            n === 'React.js' ? [{ idx: idx + 1, id: reactId }] : [],
+          );
         }
         if (sql.includes('canonical_name ILIKE')) {
-          return [{ skill_id: candidateId, name: 'Node.js' }];
+          return [{ idx: 1, skill_id: candidateId, name: 'Node.js' }];
         }
         if (sql.includes('SELECT DISTINCT target_level')) {
           return [{ target_level: 'junior' }];
@@ -332,7 +337,7 @@ describe('ProfileService (EP-P01–EP-P05, R07, R29)', () => {
       expect(String(progressInsert![0])).toContain(
         "WHERE skill_progress.learning_state='not_started'",
       );
-      expect(progressInsert![1]).toEqual(['user-1', 'junior']);
+      expect(progressInsert![1]).toEqual(['user-1', ['junior']]);
     });
 
     it('EP-P05 alias upserts user-scoped user_skill_aliases, enforces 100-skill cap, and initializes confirmed levels', async () => {

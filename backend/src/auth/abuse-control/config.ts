@@ -8,6 +8,7 @@ export const operatingDefaults = {
   AUTH_LOGIN_MAX_FAILURES: 5,
   AUTH_LOGIN_WINDOW_SECONDS: 900,
   AUTH_LOGIN_LOCKOUT_SECONDS: 900,
+  AUTH_LOGIN_BUSY_SECONDS: 20,
   AUTH_REDIS_TIMEOUT_MS: 1000,
   AUTH_REDIS_RETRY_SECONDS: 5,
 } as const;
@@ -61,6 +62,14 @@ export function readAbuseConfiguration(
     )
       throw new Error(`Invalid ${name}: expected a positive bounded integer`);
     policy[name] = Number(value);
+  }
+  if (
+    policy.AUTH_LOGIN_BUSY_SECONDS < 15 ||
+    policy.AUTH_LOGIN_BUSY_SECONDS > 30
+  ) {
+    throw new Error(
+      'Invalid AUTH_LOGIN_BUSY_SECONDS: expected an integer between 15 and 30',
+    );
   }
   return { url: url.toString(), secret: raw.AUTH_HMAC_SECRET, policy };
 }

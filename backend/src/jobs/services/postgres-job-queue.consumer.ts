@@ -286,6 +286,7 @@ export class PostgresJobQueueConsumer
   readonly maxAttempts: number;
   readonly maxAgeSeconds: number;
   readonly pollIntervalMs: number;
+  readonly concurrency: number;
   private readonly randomFn: () => number;
   private readonly handlers = new Map<string, JobHandler>();
   private fallbackHandler: JobHandler | null = null;
@@ -293,6 +294,8 @@ export class PostgresJobQueueConsumer
   private pollingActive = false;
   private pollingInFlight = false;
   private activePollPromise: Promise<unknown> | null = null;
+  private readonly activeJobPromises = new Set<Promise<void>>();
+  private configuredConcurrency: number;
   private stoppedExplicitly = false;
   private destroyed = false;
 
@@ -308,11 +311,23 @@ export class PostgresJobQueueConsumer
     this.maxAttempts = cfg.maxAttempts;
     this.maxAgeSeconds = cfg.maxAgeSeconds;
     this.pollIntervalMs = cfg.pollIntervalMs;
+    this.concurrency = cfg.concurrency;
+    this.configuredConcurrency = cfg.concurrency;
     this.randomFn = randomFn ?? Math.random;
     this.workerId =
       typeof workerId === 'string' && workerId.trim()
         ? workerId.trim()
         : `worker-${process.pid}-${randomUUID().slice(0, 8)}`;
+  }
+
+  /** Returns the current number of in-flight async jobs held by this replica's semaphore. */
+  getActiveJobCount(): number {
+    return this.activeJobPromises.size;
+  }
+
+  /** Returns the configured maximum in-flight job concurrency for this replica (`1..10`). */
+  getMaxConcurrency(): number {
+    return this.configuredConcurrency;
   }
 
   /**
@@ -1147,10 +1162,72 @@ export class PostgresJobQueueConsumer
   }
 
   /**
-   * Starts a single idempotent non-overlapping polling loop (`pollIntervalMs`).
+   * Claims up to `availableSlots` jobs using the per-process in-flight semaphore (`1..10`)
+   * and schedules each claimed job concurrently without blocking remaining slots on a single
+   * long-running AI invocation (`R37-023`).
+   */
+  private async claimAndDispatchAvailableSlots(
+    maxConcurrency: number,
+  ): Promise<void> {
+    if (this.destroyed || this.stoppedExplicitly || this.pollingInFlight) {
+      return;
+    }
+    const availableSlots = Math.max(
+      0,
+      maxConcurrency - this.activeJobPromises.size,
+    );
+    if (availableSlots <= 0) {
+      return;
+    }
+    if (!this.fallbackHandler && this.handlers.size === 0) {
+      return;
+    }
+
+    this.pollingInFlight = true;
+    try {
+      const claimed = await this.claimBatch(
+        availableSlots,
+        this.fallbackHandler ? null : undefined,
+      );
+      if (claimed.length === 0) {
+        return;
+      }
+
+      for (const job of claimed) {
+        const resolvedHandler =
+          this.handlers.get(job.job_kind) ?? this.fallbackHandler;
+        if (!resolvedHandler) {
+          this.logger.warn(
+            JSON.stringify({
+              operation: 'job_queue.dispatch',
+              code: 'UNREGISTERED_JOB_KIND',
+              jobKind: job.job_kind,
+              jobId: job.id,
+            }),
+          );
+          continue;
+        }
+        const jobPromise = this.processClaimedJob(job, resolvedHandler)
+          .then(() => undefined)
+          .catch(() => {
+            this.logger.warn('Queue worker job failed (JOB_QUEUE_JOB_ERROR)');
+          })
+          .finally(() => {
+            this.activeJobPromises.delete(jobPromise);
+          });
+        this.activeJobPromises.add(jobPromise);
+        void jobPromise;
+      }
+    } finally {
+      this.pollingInFlight = false;
+    }
+  }
+
+  /**
+   * Starts a single idempotent bounded-concurrency polling loop (`pollIntervalMs`, `JOB_WORKER_CONCURRENCY`).
    * Safe to invoke from multiple modules' `onModuleInit()` hooks.
    */
-  start(handlerOrBatchSize?: JobHandler | number, batchSizeArg = 1): void {
+  start(handlerOrBatchSize?: JobHandler | number, batchSizeArg?: number): void {
     if (this.destroyed) {
       return;
     }
@@ -1166,25 +1243,25 @@ export class PostgresJobQueueConsumer
       this.pollingActive = true;
       return;
     }
-    const effectiveBatchSize =
+    const requestedConcurrency =
       typeof handlerOrBatchSize === 'number'
         ? handlerOrBatchSize
-        : batchSizeArg;
+        : (batchSizeArg ?? this.concurrency);
+    const effectiveConcurrency = Math.max(
+      1,
+      Math.min(Math.trunc(requestedConcurrency), 10),
+    );
+    this.configuredConcurrency = effectiveConcurrency;
 
     this.pollTimer = setInterval(() => {
       if (this.pollingInFlight || this.destroyed) {
         return;
       }
-      this.pollingInFlight = true;
-      const pollRun = this.pollOnce(
-        this.fallbackHandler ?? effectiveBatchSize,
-        effectiveBatchSize,
-      )
+      const pollRun = this.claimAndDispatchAvailableSlots(effectiveConcurrency)
         .catch(() => {
           this.logger.warn('Queue poll failed (JOB_QUEUE_POLL_ERROR)');
         })
         .finally(() => {
-          this.pollingInFlight = false;
           if (this.activePollPromise === pollRun) {
             this.activePollPromise = null;
           }
@@ -1230,20 +1307,26 @@ export class PostgresJobQueueConsumer
   }
 
   /**
-   * Gracefully stops polling and awaits any active poll cycle within a bounded
-   * deadline so in-flight commits finish before the DB pool closes.
+   * Gracefully stops polling and awaits any active poll claim and all in-flight
+   * jobs within a bounded deadline so commits finish before the DB pool closes.
    */
   async shutdown(drainTimeoutMs = 10_000): Promise<void> {
     this.destroyed = true;
     this.stop();
-    const active = this.activePollPromise;
-    if (!active) {
+    const pending: Array<Promise<unknown>> = [];
+    if (this.activePollPromise) {
+      pending.push(this.activePollPromise);
+    }
+    for (const activeJob of this.activeJobPromises) {
+      pending.push(activeJob);
+    }
+    if (pending.length === 0) {
       return;
     }
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        active,
+        Promise.allSettled(pending),
         new Promise<void>((resolve) => {
           timeoutHandle = setTimeout(resolve, Math.max(1, drainTimeoutMs));
           timeoutHandle.unref?.();

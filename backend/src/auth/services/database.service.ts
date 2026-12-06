@@ -12,6 +12,16 @@ export class DatabaseService {
   createQueryRunner(): QueryRunner {
     return this.source.createQueryRunner();
   }
+  /**
+   * Executes a database operation inside a `READ COMMITTED` transaction with
+   * `SET LOCAL ROLE service_role` and no user-scoped advisory lock (`R37-024`).
+   * Used by background retention, provider-cleanup outbox, and maintenance workers.
+   */
+  async serviceRoleTransaction<T>(
+    operation: (db: EntityManager) => Promise<T>,
+  ): Promise<T> {
+    return this.transaction(null, operation, false, false, true);
+  }
   /** All application writes use a real transaction; the lock precedes data access. */
   async transaction<T>(
     userId: string | null,

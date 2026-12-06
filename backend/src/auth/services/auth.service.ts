@@ -1698,13 +1698,32 @@ export class AuthService {
       `SELECT p.*,pr.learning_preference,EXISTS(SELECT 1 FROM public.career_goals g WHERE g.user_id=p.user_id AND g.status='confirmed') AS has_confirmed_goal FROM public.user_profiles p LEFT JOIN public.user_preferences pr USING(user_id) WHERE p.user_id=$1`,
       [id],
     );
+    const accessRows = await db.query(
+      `SELECT f::text AS feature_key,
+              private.effective_feature_access($1, f) AS enabled
+         FROM unnest($2::public.feature_key[]) AS f`,
+      [id, features],
+    );
     const effective_access: Record<string, boolean> = {};
-    for (const f of features) {
-      const [row] = await db.query(
-        'SELECT private.effective_feature_access($1,$2::public.feature_key) AS enabled',
-        [id, f],
-      );
-      effective_access[f] = !!row.enabled;
+    if (
+      Array.isArray(accessRows) &&
+      accessRows.length === 1 &&
+      accessRows[0]?.feature_key === undefined
+    ) {
+      const fallbackEnabled = !!accessRows[0]?.enabled;
+      for (const f of features) {
+        effective_access[f] = fallbackEnabled;
+      }
+    } else {
+      const byFeature = new Map<string, boolean>();
+      for (const row of Array.isArray(accessRows) ? accessRows : []) {
+        if (typeof row?.feature_key === 'string') {
+          byFeature.set(row.feature_key, !!row.enabled);
+        }
+      }
+      for (const f of features) {
+        effective_access[f] = byFeature.get(f) ?? false;
+      }
     }
     const [focus] = await db.query(
       'SELECT id FROM public.roadmaps WHERE user_id=$1 AND is_focus=true LIMIT 1',

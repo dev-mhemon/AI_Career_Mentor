@@ -1,4 +1,4 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
 import { DatabaseService } from '../../auth/services/database.service.js';
@@ -8,6 +8,41 @@ import type { AiTask, UiLanguage } from '../ai.types.js';
 
 export const R26_MIN_OPERATIONAL_LIMIT = 1;
 export const R26_MAX_OPERATIONAL_LIMIT = 10_000;
+export const DAILY_USD_CEILING_CONFIG_KEY = 'ai_budget.daily_usd_ceiling';
+export const DAILY_BUDGET_WARNING_RATIO = 0.8;
+export const DAILY_BUDGET_CRITICAL_RATIO = 1.0;
+
+/**
+ * Background generation tasks throttled at 100% daily spend ceiling (or when no valid
+ * `ai_budget.daily_usd_ceiling` is configured) per C08 §15.
+ * Interactive mentor chat (`mentor_chat`) and quiz grading (`practice_review`) are explicitly
+ * preserved by C08 §15, and interactive synchronous onboarding (`goal_interpretation`) is not a
+ * background generation job.
+ */
+export const BACKGROUND_GENERATION_AI_TASKS: ReadonlySet<AiTask> =
+  new Set<AiTask>([
+    'roadmap_generate',
+    'roadmap_revision',
+    'merge_proposal',
+    'topic_content',
+    'quiz_generate',
+    'technology_update',
+  ]);
+
+/** Explicitly exempt interactive tasks preserved even when daily spend reaches 100% (`C08 §15`). */
+export const INTERACTIVE_BUDGET_EXEMPT_TASKS: ReadonlySet<AiTask> =
+  new Set<AiTask>(['mentor_chat', 'practice_review']);
+
+export type DailySpendStatus =
+  'normal' | 'warning' | 'critical' | 'unconfigured';
+
+export interface DailySpendEvaluation {
+  status: DailySpendStatus;
+  dailySpendUsd: number;
+  ceilingUsd: number | null;
+  utilizationRatio: number | null;
+  throttled: boolean;
+}
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -36,31 +71,84 @@ interface BoundedConfigSpec {
   max: number;
 }
 
-const SYSTEM_CONFIG_SPECS: Readonly<Record<string, BoundedConfigSpec>> = {
-  'ai_quota.roadmap_drafts_per_24h': {
-    defaultValue: 5,
-    min: R26_MIN_OPERATIONAL_LIMIT,
-    max: R26_MAX_OPERATIONAL_LIMIT,
-  },
-  'ai_quota.mentor_messages_per_24h': {
-    defaultValue: 50,
-    min: R26_MIN_OPERATIONAL_LIMIT,
-    max: R26_MAX_OPERATIONAL_LIMIT,
-  },
-  'roadmap.soft_size_max_topics': {
-    defaultValue: 45,
-    min: R26_MIN_OPERATIONAL_LIMIT,
-    max: R26_MAX_OPERATIONAL_LIMIT,
-  },
-};
+export const SYSTEM_CONFIG_SPECS: Readonly<Record<string, BoundedConfigSpec>> =
+  {
+    'ai_quota.roadmap_drafts_per_24h': {
+      defaultValue: 5,
+      min: R26_MIN_OPERATIONAL_LIMIT,
+      max: R26_MAX_OPERATIONAL_LIMIT,
+    },
+    'ai_quota.mentor_messages_per_24h': {
+      defaultValue: 50,
+      min: R26_MIN_OPERATIONAL_LIMIT,
+      max: R26_MAX_OPERATIONAL_LIMIT,
+    },
+    'ai_quota.goal_interpretations_per_24h': {
+      defaultValue: 20,
+      min: R26_MIN_OPERATIONAL_LIMIT,
+      max: R26_MAX_OPERATIONAL_LIMIT,
+    },
+    'ai_quota.roadmap_revisions_per_24h': {
+      defaultValue: 5,
+      min: R26_MIN_OPERATIONAL_LIMIT,
+      max: R26_MAX_OPERATIONAL_LIMIT,
+    },
+    'ai_quota.merge_proposals_per_24h': {
+      defaultValue: 10,
+      min: R26_MIN_OPERATIONAL_LIMIT,
+      max: R26_MAX_OPERATIONAL_LIMIT,
+    },
+    'ai_quota.topic_content_per_24h': {
+      defaultValue: 30,
+      min: R26_MIN_OPERATIONAL_LIMIT,
+      max: R26_MAX_OPERATIONAL_LIMIT,
+    },
+    'ai_quota.quiz_generations_per_24h': {
+      defaultValue: 10,
+      min: R26_MIN_OPERATIONAL_LIMIT,
+      max: R26_MAX_OPERATIONAL_LIMIT,
+    },
+    'ai_quota.practice_reviews_per_24h': {
+      defaultValue: 20,
+      min: R26_MIN_OPERATIONAL_LIMIT,
+      max: R26_MAX_OPERATIONAL_LIMIT,
+    },
+    'ai_quota.technology_updates_per_24h': {
+      defaultValue: 1,
+      min: R26_MIN_OPERATIONAL_LIMIT,
+      max: R26_MAX_OPERATIONAL_LIMIT,
+    },
+    'quiz.retry_limit': {
+      defaultValue: 1,
+      min: R26_MIN_OPERATIONAL_LIMIT,
+      max: R26_MAX_OPERATIONAL_LIMIT,
+    },
+    'roadmap.soft_size_max_topics': {
+      defaultValue: 45,
+      min: R26_MIN_OPERATIONAL_LIMIT,
+      max: R26_MAX_OPERATIONAL_LIMIT,
+    },
+  };
 
-const TASK_TO_QUOTA_KEY: Readonly<Partial<Record<AiTask, string>>> = {
+export const TASK_TO_QUOTA_KEY: Readonly<Record<AiTask, string>> = {
+  goal_interpretation: 'ai_quota.goal_interpretations_per_24h',
   roadmap_generate: 'ai_quota.roadmap_drafts_per_24h',
+  roadmap_revision: 'ai_quota.roadmap_revisions_per_24h',
+  merge_proposal: 'ai_quota.merge_proposals_per_24h',
+  topic_content: 'ai_quota.topic_content_per_24h',
+  quiz_generate: 'ai_quota.quiz_generations_per_24h',
+  practice_review: 'ai_quota.practice_reviews_per_24h',
   mentor_chat: 'ai_quota.mentor_messages_per_24h',
+  technology_update: 'ai_quota.technology_updates_per_24h',
 };
 
 interface CachedConfigEntry {
   value: number;
+  expiresAtMs: number;
+}
+
+interface CachedCeilingEntry {
+  value: number | null;
   expiresAtMs: number;
 }
 
@@ -91,16 +179,19 @@ export interface TelemetryQueryExecutor {
  */
 @Injectable()
 export class QuotaGuardService {
+  private readonly logger = new Logger(QuotaGuardService.name);
   private readonly cache = new Map<string, CachedConfigEntry>();
+  private budgetCeilingCache: CachedCeilingEntry | null = null;
   readonly cacheTtlMs: number;
 
   constructor(
     @Inject(DatabaseService) private readonly database: DatabaseService,
     @Optional() @Inject(ConfigService) configService?: ConfigService,
   ) {
-    this.cacheTtlMs = readAiGatewayConfiguration(
-      configService ?? process.env,
-    ).quotaCacheTtlMs;
+    this.cacheTtlMs = Math.min(
+      readAiGatewayConfiguration(configService ?? process.env).quotaCacheTtlMs,
+      5_000,
+    );
   }
 
   private async runTx<T>(
@@ -122,9 +213,139 @@ export class QuotaGuardService {
   invalidateCache(configKey?: string): void {
     if (configKey) {
       this.cache.delete(configKey);
+      if (configKey === DAILY_USD_CEILING_CONFIG_KEY) {
+        this.budgetCeilingCache = null;
+      }
       return;
     }
     this.cache.clear();
+    this.budgetCeilingCache = null;
+  }
+
+  /**
+   * Reads `ai_budget.daily_usd_ceiling` from `public.system_configurations` (`C08 §15`, `R37-016`).
+   * Never invents an owner-approved monetary ceiling: missing or invalid values return `null` so
+   * background generation fails closed while explicitly exempt interactive tasks remain available.
+   * Cached for at most `cacheTtlMs` (`<= 5s`).
+   */
+  async getDailyUsdCeiling(): Promise<number | null> {
+    const now = Date.now();
+    if (this.budgetCeilingCache && now < this.budgetCeilingCache.expiresAtMs) {
+      return this.budgetCeilingCache.value;
+    }
+
+    let resolved: number | null = null;
+    try {
+      const rows = await this.runTx((db) =>
+        db.query<Array<{ config_value: unknown }>>(
+          `SELECT config_value
+             FROM public.system_configurations
+            WHERE config_key = $1`,
+          [DAILY_USD_CEILING_CONFIG_KEY],
+        ),
+      );
+      const raw = Array.isArray(rows) ? rows[0]?.config_value : undefined;
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+        resolved = raw;
+      }
+    } catch {
+      resolved = null;
+    }
+
+    this.budgetCeilingCache = {
+      value: resolved,
+      expiresAtMs: now + this.cacheTtlMs,
+    };
+    return resolved;
+  }
+
+  /**
+   * Queries authoritative UTC daily USD spend from `public.ai_generations` using
+   * database-generated `cost_usd` values (`private.calculate_ai_cost`).
+   */
+  async getCurrentDailySpendUsd(tx?: TelemetryQueryExecutor): Promise<number> {
+    const runQuery = async (
+      executor: TelemetryQueryExecutor,
+    ): Promise<number> => {
+      const rows = await executor.query<
+        Array<{ daily_spend_usd: number | string | null }>
+      >(
+        `SELECT COALESCE(SUM(cost_usd), 0)::double precision AS daily_spend_usd
+           FROM public.ai_generations
+          WHERE created_at >= date_trunc('day', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
+      );
+      const raw = Array.isArray(rows) ? rows[0]?.daily_spend_usd : 0;
+      const numeric = Number(raw ?? 0);
+      return Number.isFinite(numeric) && numeric >= 0 ? numeric : 0;
+    };
+    if (tx) {
+      return runQuery(tx);
+    }
+    return this.runTx(runQuery);
+  }
+
+  /**
+   * Evaluates C08 §15 daily spend thresholds (80% warning, 100% critical) for `task`.
+   * Background generation jobs are throttled when spend reaches 100% of ceiling OR when no valid
+   * ceiling is configured; interactive mentor chat and quiz grading (`practice_review`) are
+   * explicitly preserved.
+   */
+  async evaluateDailySpendCeiling(
+    task: AiTask,
+    tx?: TelemetryQueryExecutor,
+  ): Promise<DailySpendEvaluation> {
+    const ceilingUsd = await this.getDailyUsdCeiling();
+    const isBackgroundTask = BACKGROUND_GENERATION_AI_TASKS.has(task);
+
+    if (ceilingUsd === null) {
+      this.logger.warn(
+        `AI daily spend ceiling (${DAILY_USD_CEILING_CONFIG_KEY}) is unconfigured or invalid; task=${task} backgroundThrottled=${isBackgroundTask}`,
+      );
+      return {
+        status: 'unconfigured',
+        dailySpendUsd: 0,
+        ceilingUsd: null,
+        utilizationRatio: null,
+        throttled: isBackgroundTask,
+      };
+    }
+
+    const dailySpendUsd = await this.getCurrentDailySpendUsd(tx);
+    const utilizationRatio = dailySpendUsd / ceilingUsd;
+
+    if (utilizationRatio >= DAILY_BUDGET_CRITICAL_RATIO) {
+      this.logger.error(
+        `AI daily spend ceiling CRITICAL (>=100%): spendUsd=${dailySpendUsd.toFixed(4)} ceilingUsd=${ceilingUsd.toFixed(4)} utilization=${(utilizationRatio * 100).toFixed(1)}% task=${task} backgroundThrottled=${isBackgroundTask}`,
+      );
+      return {
+        status: 'critical',
+        dailySpendUsd,
+        ceilingUsd,
+        utilizationRatio,
+        throttled: isBackgroundTask,
+      };
+    }
+
+    if (utilizationRatio >= DAILY_BUDGET_WARNING_RATIO) {
+      this.logger.warn(
+        `AI daily spend ceiling WARNING (>=80%): spendUsd=${dailySpendUsd.toFixed(4)} ceilingUsd=${ceilingUsd.toFixed(4)} utilization=${(utilizationRatio * 100).toFixed(1)}% task=${task}`,
+      );
+      return {
+        status: 'warning',
+        dailySpendUsd,
+        ceilingUsd,
+        utilizationRatio,
+        throttled: false,
+      };
+    }
+
+    return {
+      status: 'normal',
+      dailySpendUsd,
+      ceilingUsd,
+      utilizationRatio,
+      throttled: false,
+    };
   }
 
   /**
@@ -200,36 +421,18 @@ export class QuotaGuardService {
         ? existingRequestId.trim().toLowerCase()
         : null;
 
-    const configKey = TASK_TO_QUOTA_KEY[task];
-    if (!configKey) {
-      if (normalizedExistingId === null) {
-        return {
-          reservationId: null,
-          telemetryRequestId: null,
-        };
-      }
-      const verifiedExistingId = await this.runTx(async (db) => {
-        const existingRows = await db.query<Array<{ id?: string }>>(
-          `SELECT id
-             FROM public.ai_requests
-            WHERE id = $1
-              AND user_id = $2
-              AND task = $3::public.ai_task
-              AND status = 'preparing'
-              AND created_at > clock_timestamp() - interval '24 hours'
-            LIMIT 1`,
-          [normalizedExistingId, normalizedUserId, task],
-        );
-        return Array.isArray(existingRows) && existingRows.length > 0
-          ? normalizedExistingId
-          : null;
-      });
-      return {
-        reservationId: null,
-        telemetryRequestId: verifiedExistingId,
-      };
+    const dailySpendEval = await this.evaluateDailySpendCeiling(task);
+    if (dailySpendEval.throttled) {
+      fail(
+        503,
+        'AI_BUDGET_EXHAUSTED',
+        'AI capacity is temporarily unavailable. Existing data remains accessible.',
+        undefined,
+        true,
+      );
     }
 
+    const configKey = TASK_TO_QUOTA_KEY[task];
     const limit = await this.getBoundedConfigInteger(configKey);
 
     return this.runTx(async (db) => {

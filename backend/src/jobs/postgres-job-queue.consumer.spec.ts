@@ -862,7 +862,7 @@ describe('PostgresJobQueueConsumer (R12/R13 SKIP LOCKED, Fence, Heartbeat & Comm
     expect(persistArtifact).not.toHaveBeenCalled();
   });
 
-  it('waits for all started batch jobs via Promise.allSettled before clearing pollingInFlight when a sibling job rejects', async () => {
+  it('enforces bounded semaphore slots when a sibling job rejects while another remains in-flight (R37-023)', async () => {
     vi.useFakeTimers();
 
     const jobA = makeClaimedJob({
@@ -901,20 +901,22 @@ describe('PostgresJobQueueConsumer (R12/R13 SKIP LOCKED, Fence, Heartbeat & Comm
 
     consumer.start(dummyHandler, 2);
 
-    // 1st poll tick claims [jobA, jobB]; jobA rejects immediately while jobB remains pending
+    // 1st poll tick claims up to 2 slots ([jobA, jobB]); jobA rejects and releases 1 slot while jobB stays active
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(claimSpy).toHaveBeenCalledTimes(1);
+    expect(claimSpy).toHaveBeenNthCalledWith(1, 2, null);
+    expect(consumer.getActiveJobCount()).toBe(1);
 
-    // Next poll ticks MUST NOT overlap because pollingInFlight remains locked until jobB settles
-    await vi.advanceTimersByTimeAsync(3_000);
-    expect(claimSpy).toHaveBeenCalledTimes(1);
+    // Next poll tick may claim ONLY the 1 freed slot (never exceeding concurrency 2)
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(claimSpy).toHaveBeenNthCalledWith(2, 1, null);
+    expect(consumer.getActiveJobCount()).toBe(1);
 
-    // Resolve jobB -> pollOnce finishes settling -> pollingInFlight clears -> next tick runs
+    // Resolve jobB -> semaphore returns to 0 active -> next tick may claim full 2 slots again
     resolveJobB();
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(consumer.getActiveJobCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(claimSpy).toHaveBeenCalledTimes(2);
+    expect(claimSpy).toHaveBeenLastCalledWith(2, null);
     consumer.stop();
   });
 

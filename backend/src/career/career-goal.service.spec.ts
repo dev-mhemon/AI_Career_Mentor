@@ -270,7 +270,7 @@ describe('CareerGoalService (EP-C01–EP-C07, R07, R24, R29)', () => {
       expect(aiExecuteMock).toHaveBeenCalledTimes(1);
       const aiReq = aiExecuteMock.mock.calls[0][0] as AIRequestDTO;
       expect(aiReq.task).toBe('goal_interpretation');
-      expect(aiReq.budget.timeout_ms).toBe(25_000);
+      expect(aiReq.budget.timeout_ms).toBe(10_000);
       expect(aiReq.untrusted_inputs).toEqual([
         'Backend developer, mainly Node.js',
       ]);
@@ -1543,7 +1543,7 @@ describe('CareerGoalService (EP-C01–EP-C07, R07, R24, R29)', () => {
           return goalConfirmationWritten ? [{ target_level: 'mid' }] : [];
         }
         if (sql.includes('INSERT INTO public.skill_progress')) {
-          expect(params).toEqual([USER_A, 'mid']);
+          expect(params).toEqual([USER_A, ['mid']]);
           return [{ id: 'sp-1' }];
         }
         if (sql.includes('FROM public.career_goals g')) {
