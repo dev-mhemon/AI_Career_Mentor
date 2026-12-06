@@ -214,6 +214,39 @@ describe('Reviewed AccessGuard policy order', () => {
     });
   });
 
+  it('R37-003: allows unrevoked unapproved verified-contact session on GET /auth/me (accountInspection: true)', async () => {
+    const f = fixture({ allowSuspended: true, accountInspection: true }, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: false,
+        },
+      ],
+    ]);
+    expect(await f.guard.canActivate(f.context)).toBe(true);
+  });
+
+  it('R37-003: rejects unrevoked unapproved verified-contact session on protected profile update (403)', async () => {
+    const f = fixture({}, [
+      [
+        {
+          status: 'active',
+          verified_contact: true,
+          session_approved: false,
+          unrevoked_session_approved: false,
+          session_revoked: false,
+        },
+      ],
+    ]);
+    await expect(f.guard.canActivate(f.context)).rejects.toMatchObject({
+      status: 403,
+      response: { code: 'UNVERIFIED_ACCOUNT' },
+    });
+  });
+
   it('R37-003: rejects revoked session on GET /auth/me (accountInspection: true)', async () => {
     const f = fixture({ allowSuspended: true, accountInspection: true }, [
       [

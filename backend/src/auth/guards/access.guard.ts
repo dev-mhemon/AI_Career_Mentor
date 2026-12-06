@@ -62,10 +62,9 @@ export class AccessGuard implements CanActivate {
         const unverifiedContactExempt =
           Boolean(p.allowUnverifiedContact) && !u.verified_contact;
         if (
-          (!p.accountInspection &&
-            !unverifiedContactExempt &&
-            (!u.verified_contact || !approved)) ||
-          (p.accountInspection && u.verified_contact === true && !approved)
+          !p.accountInspection &&
+          !unverifiedContactExempt &&
+          (!u.verified_contact || !approved)
         )
           fail(403, 'UNVERIFIED_ACCOUNT', 'Approved session required');
         if (p.admin) {
