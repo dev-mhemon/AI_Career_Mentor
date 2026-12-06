@@ -1,6 +1,7 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
+import * as tls from 'node:tls';
 
 export const MAX_EXTERNAL_SOURCE_REDIRECTS = 3;
 export const DEFAULT_EXTERNAL_SOURCE_TIMEOUT_MS = 10_000;
@@ -570,6 +571,96 @@ export function createPinnedDnsLookup(
   return lookupFn as unknown as NonNullable<https.RequestOptions['lookup']>;
 }
 
+function splitSubjectAltNames(altNames: string): string[] {
+  const entries: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  let escaped = false;
+
+  for (let i = 0; i < altNames.length; i += 1) {
+    const ch = altNames[i]!;
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inQuotes) {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+      continue;
+    }
+    if (!inQuotes && ch === ',' && altNames[i + 1] === ' ') {
+      entries.push(current);
+      current = '';
+      i += 1;
+      continue;
+    }
+    current += ch;
+  }
+
+  if (current.length > 0) {
+    entries.push(current);
+  }
+
+  return entries;
+}
+
+/**
+ * Strict TLS server identity check compatible with Node 24.17+–24.19+
+ * (`nodejs/node#64144` regression where `tls.checkServerIdentity` skips
+ * IP-SAN matching for IPv6 literals and falls through to DNS-SAN matching).
+ *
+ * - For DNS hostnames and IPv4 literals: delegates strictly to Node's built-in
+ *   `tls.checkServerIdentity`.
+ * - For IPv6 literals: delegates first to `tls.checkServerIdentity`; if Node
+ *   rejects it, accepts ONLY when an unquoted `IP Address:<ipv6>` SAN in
+ *   `cert.subjectaltname` matches the expected 128-bit IPv6 address exactly.
+ */
+export function verifyPinnedServerIdentity(
+  host: string,
+  cert: tls.PeerCertificate,
+): Error | undefined {
+  const defaultResult = tls.checkServerIdentity(host, cert);
+  if (!defaultResult) {
+    return undefined;
+  }
+
+  const normalizedHost = stripIpv6Brackets(host);
+  if (isIP(normalizedHost) !== 6) {
+    return defaultResult;
+  }
+
+  const expectedGroups = expandIpv6Groups(normalizedHost);
+  if (!expectedGroups || !cert.subjectaltname) {
+    return defaultResult;
+  }
+
+  const entries = splitSubjectAltNames(cert.subjectaltname);
+  for (const entry of entries) {
+    if (!entry.startsWith('IP Address:')) {
+      continue;
+    }
+    const rawSanIp = entry.slice('IP Address:'.length).trim();
+    if (isIP(rawSanIp) !== 6) {
+      continue;
+    }
+    const sanGroups = expandIpv6Groups(rawSanIp);
+    if (
+      sanGroups &&
+      sanGroups.every((group, idx) => group === expectedGroups[idx])
+    ) {
+      return undefined;
+    }
+  }
+
+  return defaultResult;
+}
+
 export interface PinnedHttpsTransportConfig {
   /** Optional trusted CA bundle (primarily for deterministic local TLS verification). */
   ca?: string | Buffer | Array<string | Buffer>;
@@ -672,6 +763,7 @@ export function createPinnedHttpsTransport(
         method: 'GET',
         agent: false,
         rejectUnauthorized: true,
+        checkServerIdentity: verifyPinnedServerIdentity,
         headers: {
           ...headers,
           Host: url.host,

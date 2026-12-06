@@ -1,6 +1,7 @@
 import { createSign, generateKeyPairSync } from 'node:crypto';
 import * as https from 'node:https';
 import type { AddressInfo } from 'node:net';
+import type { PeerCertificate } from 'node:tls';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   assertSafeExternalSourceUrl,
@@ -11,6 +12,7 @@ import {
   ExternalSourceSsrfError,
   fetchSafeExternalSource,
   isBlockedIpAddress,
+  verifyPinnedServerIdentity,
 } from './services/external-source-ssrf.js';
 
 // --- Minimal RFC 5280 ASN.1 DER X.509 v3 self-signed cert generator (zero external deps) ---
@@ -458,6 +460,51 @@ describe('SEC-W4-001 — Real Node 24 Pinned-IP HTTPS Transport & SSRF Hardening
         signal: new AbortController().signal,
       }),
     ).rejects.toThrow(/Hostname|altnames|does not match/i);
+  });
+
+  it('verifyPinnedServerIdentity enforces strict 128-bit IPv6 IP-SAN matching and rejects spoofed or mismatched SANs', () => {
+    const makeCert = (subjectaltname: string): PeerCertificate =>
+      ({
+        subject: { CN: 'safe-source.example.test' },
+        subjectaltname,
+      }) as unknown as PeerCertificate;
+
+    const matchingV6Cert = makeCert(
+      'DNS:safe-source.example.test, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1',
+    );
+    expect(verifyPinnedServerIdentity('::1', matchingV6Cert)).toBeUndefined();
+    // Bracketed IPv6 forces the fallback path on all Node 24 patch releases
+    expect(verifyPinnedServerIdentity('[::1]', matchingV6Cert)).toBeUndefined();
+
+    // Mismatched IPv6 SAN must be rejected
+    const wrongV6Cert = makeCert(
+      'DNS:safe-source.example.test, IP Address:0:0:0:0:0:0:0:2',
+    );
+    expect(verifyPinnedServerIdentity('::1', wrongV6Cert)).toBeInstanceOf(
+      Error,
+    );
+    expect(verifyPinnedServerIdentity('[::1]', wrongV6Cert)).toBeInstanceOf(
+      Error,
+    );
+
+    // Spoofed IPv6 inside a quoted URI SAN must be rejected
+    const spoofedQuotedSanCert = makeCert(
+      'DNS:evil.example.test, URI:"https://evil.example.test/?q=1, IP Address:0:0:0:0:0:0:0:1"',
+    );
+    expect(
+      verifyPinnedServerIdentity('[::1]', spoofedQuotedSanCert),
+    ).toBeInstanceOf(Error);
+
+    // DNS SAN containing an IPv6 literal or IPv4-only SAN must be rejected
+    const dnsOnlyV6Cert = makeCert('DNS:::1, IP Address:127.0.0.1');
+    expect(verifyPinnedServerIdentity('[::1]', dnsOnlyV6Cert)).toBeInstanceOf(
+      Error,
+    );
+
+    // Non-IPv6 hostname mismatch remains strictly rejected
+    expect(
+      verifyPinnedServerIdentity('other.example.test', matchingV6Cert),
+    ).toBeInstanceOf(Error);
   });
 
   it('rejects non-443 ports, loopback, RFC1918, IPv6 ULA/link-local/reserved, IPv4-mapped IPv6, and mixed DNS answers', async () => {
