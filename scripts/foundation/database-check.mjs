@@ -171,7 +171,7 @@ try {
       "db",
       path.join(local, "supabase/tests/database"),
     ]);
-    if (!/Files=10, Tests=225/.test(native) || !/Result: PASS/.test(native))
+    if (!/Files=10, Tests=251/.test(native) || !/Result: PASS/.test(native))
       throw Error("Native CLI assertion count/result mismatch");
     sql(
       stage + "-pgtap-extension",
@@ -198,8 +198,8 @@ try {
     }
     if (baselineEmitted !== 185)
       throw Error("Expected 185 baseline assertions, got " + baselineEmitted);
-    if (additiveEmitted !== 40)
-      throw Error("Expected 40 additive Wave 4 + R39 assertions, got " + additiveEmitted);
+    if (additiveEmitted !== 66)
+      throw Error("Expected 66 additive Wave 4 + R39 assertions, got " + additiveEmitted);
     const emitted = baselineEmitted + additiveEmitted;
     writeFileSync(
       path.join(dir, stage + "-summary.json"),
@@ -266,7 +266,7 @@ try {
   run("concurrency", process.execPath, ["scripts/foundation/concurrency.mjs"]);
   run("baseline-after", "python3", ["scripts/foundation/verify-baseline.py"]);
   console.log(
-    `PASS: ${expected.length} first forwards; 225 TAP (185 baseline + 26 Wave 4 + 14 R39); ${expected.length} downs; ${expected.length} reapply; 225 post-reapply TAP; boundaries + concurrency. Evidence: ` +
+    `PASS: ${expected.length} first forwards; 251 TAP (185 baseline + 26 Wave 4 + 40 R39); ${expected.length} downs; ${expected.length} reapply; 251 post-reapply TAP; boundaries + concurrency. Evidence: ` +
       dir,
   );
 } catch (error) {
