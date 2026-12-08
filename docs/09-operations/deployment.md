@@ -1,6 +1,6 @@
 # Deployment, Operations & Release Acceptance Plan (`M14-D`)
 
-**Status:** Draft / review pending (authored `M14-D`, 2026-11-25). Derived from [PRD §54–56/§60 (C01)](../01-product/PRD.md), [SAD §9–12 (C02)](../02-architecture/SAD.md), [DIS §8–10 (C04)](../04-database/DIS.md), [API Specification `EP-H01` / §17 (C05)](../05-api/API-Specification.md), [DMS §17–20 / `R22` / `R23` / `E01` (C06)](../04-database/DMS.md), and [runbook.md](runbook.md).
+**Status:** Draft / review pending (authored `M14-D`, 2026-11-25; reconciled in `R39`, 2026-12-07). Derived from [PRD §54–56/§60 (C01)](../01-product/PRD.md), [SAD §9–12 (C02)](../02-architecture/SAD.md), [DIS §8–10 (C04)](../04-database/DIS.md), [API Specification `EP-H01` / §17 (C05)](../05-api/API-Specification.md), [DMS §17–20 / `R22` / `R23` / `E01` (C06)](../04-database/DMS.md), [runbook.md](runbook.md), and the 15-scenario [Operational Runbooks Suite](runbooks/README.md).
 
 > [!IMPORTANT]
 > **NO PRODUCTION DEPLOYMENT IS AUTHORIZED BY THIS DOCUMENT.** Live infrastructure provisioning, cloud secret creation, provider activation, staging cutover, and production release each require explicit separate owner authorization and signed `R32` sub-gate evidence.
@@ -54,11 +54,11 @@ No live pilot or production launch may proceed until each role below has a named
   - Executes bounded (`<= 2,000ms`) single-flight coalesced `SELECT 1` (`checks.database`) and `public.ai_requests` accessibility + `PostgresJobQueueConsumer.isReady()` (active polling loop + registered handlers + post-probe recheck) check (`checks.queue`).
   - Returns HTTP `200` only when both `database === 'ok'` and `queue === 'ok'`.
   - Returns HTTP `503 Service Unavailable` with `status: 'unavailable'` and the failing component marked `'error'` when either dependency fails, times out, or the consumer stops mid-probe.
-  - Orchestrators MUST gate ingress traffic readiness on `GET /health` returning `200`, and MUST configure probe intervals `>= 10s` with timeout `>= 3s`.
+  - Orchestrators MUST gate ingress traffic readiness on `GET /ready` (which validates PostgreSQL, durable job queue, fail-closed Redis, and reports non-secret operational flags such as `daily_budget_configured`) returning HTTP `200`, while retaining canonical `GET /health` (`EP-H01`) for liveness/load-balancer health checks, and MUST configure probe intervals `>= 10s` with timeout `>= 3s`. Prometheus metrics are scraped from `GET /metrics` with `Authorization: Bearer <METRICS_AUTH_TOKEN>` using alert rules in [ops/monitoring/prometheus-alerts.yml](../../ops/monitoring/prometheus-alerts.yml).
 
 ### 3.2 Standard Rollout Procedure
 1. **Pre-Flight Gate:** Confirm exact release candidate Git SHA, green CI across backend/frontend/alignment/baseline verifiers, and zero unreviewed SQL edits (`verify-baseline.py` exit `0`).
-2. **Database Forward Migrations (If Any):** Review and apply only approved forward migrations (`synchronize = false`, `migrationsRun = false` in TypeORM). Never edit applied `000`–`027` migrations.
+2. **Database Forward Migrations (If Any):** Review and apply only approved forward migrations (`synchronize = false`, `migrationsRun = false` in TypeORM). Never edit applied `000`–`029` migrations; follow [Runbook 05](runbooks/05-migration-deployment.md) (including `CREATE INDEX CONCURRENTLY` policy for populated tables and `ai_budget.daily_usd_ceiling` preflight).
 3. **Config & Secrets Verification:** Verify all required environment variables in [config-register.md](../00-governance/config-register.md) are present and consistent across every backend instance (especially `R31` auth abuse settings and `IDEMPOTENCY_REDIS_EPOCH`).
 4. **Canary / Rolling Deploy:** Deploy backend + worker image, confirm `GET /health` returns `200` (`checks.database = 'ok'`, `checks.queue = 'ok'`), then deploy frontend Next.js build and verify `/manifest.webmanifest` and `/login` return `200`.
 5. **Post-Deploy Smoke:** Verify public `GET /health`, synthetic authenticated `EP-A13 /api/v1/auth/me`, and zero spike in `5xx` or `AI_VALIDATION_FAILED` logs.
@@ -72,7 +72,7 @@ No live pilot or production launch may proceed until each role below has a named
 
 ## 4. Platform Admin Bootstrap & Credential Rotation (`supabase/seeds/admin_bootstrap.sql`)
 
-- **Out-of-Band Provisioning Only:** Platform administrators are never created via learner self-registration. Operators execute [admin_bootstrap.sql](../../supabase/seeds/admin_bootstrap.sql) directly via privileged SQL in a single `psql` session using session-scoped `SET app.admin_bootstrap_password = '<strong-operator-secret>';`, immediately followed by `\i supabase/seeds/admin_bootstrap.sql` and `RESET app.admin_bootstrap_password;` (or inside one explicit transaction block if using `SET LOCAL`). **Never** run `SET LOCAL` in autocommit mode prior to the script's own `BEGIN;`, because `SET LOCAL` expires at the end of the autocommit statement and would cause the script to fall back to the local development default password.
+- **Out-of-Band Provisioning Only:** Platform administrators are never created via learner self-registration. Operators execute [admin_bootstrap.sql](../../supabase/seeds/admin_bootstrap.sql) directly via privileged SQL in a single `psql` session using session-scoped `SET app.admin_bootstrap_password = '<strong-operator-secret>';`, immediately followed by `\i supabase/seeds/admin_bootstrap.sql` and `RESET app.admin_bootstrap_password;` (or inside one explicit transaction block if using `SET LOCAL`). **Never** run `SET LOCAL` in autocommit mode prior to the script's own `BEGIN;`, because `SET LOCAL` expires at the end of the autocommit statement and causes the script to fail closed because `app.admin_bootstrap_password` is mandatory (minimum 16 characters, zero hardcoded fallback password).
 - **Pre-Registration Hijack Guard:** The script fails closed if any pre-existing non-admin row exists in `auth.users` for the target email, preventing account takeover via pre-registration.
 - **Rotation & Revocation Scope:** The script includes documented SQL blocks for password rotation and consistent email rotation across `auth.users`, `auth.identities`, `public.users`, and `public.user_auth_providers`, revoking `private.approved_auth_sessions`, `auth.refresh_tokens`, and `auth.sessions`.
   - Revoking `private.approved_auth_sessions` immediately invalidates all NestJS backend API calls (`AccessGuard`).
@@ -105,9 +105,9 @@ Both subsystems require a single standalone Redis 7+ authority configured with `
 
 ---
 
-## 7. PostgreSQL Autovacuum Tuning (`C06 §20`)
+## 7. PostgreSQL Autovacuum Tuning & Idle Transaction Timeout (`C06 §20`, Migration `030`)
 
-Apply the adopted per-table autovacuum overrides from [DMS §20](../04-database/DMS.md) on staging and production PostgreSQL databases to prevent dead-tuple bloat on high-churn queue and message tables:
+The adopted per-table autovacuum overrides from [DMS §20](../04-database/DMS.md) and database-level `idle_in_transaction_session_timeout = '60s'` are codified directly in forward migration `supabase/migrations/030_r39_zero_cost_remediation.sql` (and mirrored via `DB_IDLE_IN_TX_TIMEOUT_MS` in TypeORM runtime options):
 
 ```sql
 ALTER TABLE public.ai_requests

@@ -373,14 +373,21 @@ describe('M14-A C05 §17.6 Cross-Cutting Contract, Route Parity & R10 Access Mat
       expect(duplicates).toEqual([]);
       // 81 canonical C05 catalog HTTP operations (including EP-H01 GET /health)
       // + 4 documented transitional/compatibility aliases (POST /auth/sync, POST /auth/resend-otp,
-      //   POST /auth/verify-otp, GET /quiz/{id}/results) = 85 total registered & documented routes.
+      //   POST /auth/verify-otp, GET /quiz/{id}/results)
+      // + 2 unversioned operational observability routes (GET /ready, GET /metrics)
+      // = 87 total registered & documented routes.
+      const operationalOperationIds = new Set([
+        'getOperationalReadiness',
+        'getPrometheusMetrics',
+      ]);
       const canonicalEntries = entries.filter(
         (entry) =>
           entry.operationId !== 'transitionalSync' &&
-          !entry.operationId.endsWith('Alias'),
+          !entry.operationId.endsWith('Alias') &&
+          !operationalOperationIds.has(entry.operationId),
       );
       expect(canonicalEntries.length).toBe(81);
-      expect(entries.length).toBe(85);
+      expect(entries.length).toBe(87);
 
       const openApiRouteCounts = new Map<RouteKey, number>();
       for (const entry of entries) {

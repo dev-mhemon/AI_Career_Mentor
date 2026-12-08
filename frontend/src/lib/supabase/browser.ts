@@ -55,9 +55,16 @@ export function serializeBrowserCookie(
     typeof window !== "undefined" ? window.location?.protocol : undefined;
   const enforceSecure =
     policy?.enforceSecure ??
-    shouldEnforceSecureCookies(process.env, {
-      requestProtocol: browserProtocol,
-    });
+    shouldEnforceSecureCookies(
+      {
+        NODE_ENV: process.env.NODE_ENV,
+        NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
+        NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
+      },
+      {
+        requestProtocol: browserProtocol,
+      },
+    );
   const effective = hardenCookieOptions(options, { enforceSecure });
 
   const parts = [`${name}=${encodeURIComponent(value)}`];

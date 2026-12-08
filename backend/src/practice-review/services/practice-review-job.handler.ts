@@ -530,7 +530,11 @@ export class PracticeReviewJobHandler implements JobHandler {
 
     const aiResponse = await this.aiGateway.execute<PracticeReviewOutput>(
       aiRequest,
-      { persistTelemetry: false, signal },
+      {
+        persistTelemetry: false,
+        workerAttemptCount: job.attempt_count,
+        signal,
+      },
     );
     if (aiResponse.status !== 'ok' || !aiResponse.output) {
       fail(
@@ -558,6 +562,8 @@ export class PracticeReviewJobHandler implements JobHandler {
       inputUnits: aiResponse.usage_units.input,
       outputUnits: aiResponse.usage_units.output,
       latencyMs: aiResponse.latency_ms,
+      pricingKnown: aiResponse.pricing_known,
+      attemptKey: aiResponse.attempt_key,
       output: validatedOutput,
     };
   }

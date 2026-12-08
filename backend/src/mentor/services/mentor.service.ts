@@ -5,6 +5,7 @@ import { AiGatewayService } from '../../ai/services/ai-gateway.service.js';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import { detectUiLanguage } from '../../career/services/career-goal.service.js';
 import { fail } from '../../common/http.js';
+import { sanitizeErrorNameForLog } from '../../common/redact.js';
 import {
   CONVERSATION_CONTEXT_VALUES,
   isValidMentorUserMessageContent,
@@ -1226,15 +1227,14 @@ export class MentorService {
       );
       if (compactPromise && typeof compactPromise.catch === 'function') {
         void compactPromise.catch((error: unknown) => {
-          const errorType =
-            error instanceof Error ? error.name : 'UnknownError';
+          const errorType = sanitizeErrorNameForLog(error, 'UnknownError');
           this.logger.warn(
             `Post-commit episodic summary check skipped for conversation=${conversationId} errorType=${errorType}`,
           );
         });
       }
     } catch (error: unknown) {
-      const errorType = error instanceof Error ? error.name : 'UnknownError';
+      const errorType = sanitizeErrorNameForLog(error, 'UnknownError');
       this.logger.warn(
         `Post-commit episodic summary check skipped for conversation=${conversationId} errorType=${errorType}`,
       );

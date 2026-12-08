@@ -94,8 +94,6 @@ const SEARCH_USERS: PaginatedAdminUsersDTO = {
   items: [
     {
       id: USER_ID,
-      email: 'learner@example.com',
-      phone: null,
       contact_masked: 'l***@example.com',
       status: 'active',
       created_at: '2026-11-01T10:00:00.000Z',
@@ -112,8 +110,6 @@ function makeUserDetail(
 ): AdminUserDetailDTO {
   return {
     id: USER_ID,
-    email: 'learner@example.com',
-    phone: null,
     contact_masked: 'l***@example.com',
     status: 'active',
     created_at: '2026-11-01T10:00:00.000Z',
@@ -298,7 +294,7 @@ describe('AdminFeaturesView (Screen 25 /admin/features — EP-AD04..EP-AD06)', (
     );
 
     fireEvent.click(
-      within(userList).getByRole('button', { name: /learner@example\.com/i }),
+      within(userList).getByRole('button', { name: /l\*\*\*@example\.com/i }),
     );
 
     const overrideRegion = await screen.findByRole('region', {
@@ -438,15 +434,13 @@ describe('AdminFeaturesView (Screen 25 /admin/features — EP-AD04..EP-AD06)', (
     await screen.findByRole('region', {
       name: 'Per-user feature overrides table',
     });
-    expect(screen.getByText('learner@example.com')).toBeInTheDocument();
+    expect(screen.getByText('l***@example.com')).toBeInTheDocument();
 
     // Typing a new query immediately clears User A so accidental edits are impossible
     mockListAdminUsers.mockResolvedValueOnce({
       items: [
         {
           id: USER_B_ID,
-          email: 'bob@example.com',
-          phone: null,
           contact_masked: 'b***@example.com',
           status: 'active',
           created_at: '2026-11-10T10:00:00.000Z',
@@ -460,8 +454,6 @@ describe('AdminFeaturesView (Screen 25 /admin/features — EP-AD04..EP-AD06)', (
     mockGetAdminUser.mockResolvedValueOnce(
       makeUserDetail({
         id: USER_B_ID,
-        email: 'bob@example.com',
-        phone: null,
         contact_masked: 'b***@example.com',
       }),
     );
@@ -482,14 +474,14 @@ describe('AdminFeaturesView (Screen 25 /admin/features — EP-AD04..EP-AD06)', (
       { timeout: 1500 },
     );
     fireEvent.click(
-      within(userList).getByRole('button', { name: /bob@example\.com/i }),
+      within(userList).getByRole('button', { name: /b\*\*\*@example\.com/i }),
     );
 
     await screen.findByRole('region', {
       name: 'Per-user feature overrides table',
     });
-    expect(screen.getByText('bob@example.com')).toBeInTheDocument();
-    expect(screen.queryByText('learner@example.com')).not.toBeInTheDocument();
+    expect(screen.getByText('b***@example.com')).toBeInTheDocument();
+    expect(screen.queryByText('l***@example.com')).not.toBeInTheDocument();
   });
 
   it('displays suspended account override precedence warning when inspected user is suspended', async () => {

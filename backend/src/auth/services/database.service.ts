@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DataSource, EntityManager, type QueryRunner } from 'typeorm';
 import { fail } from '../../common/http.js';
+import { sanitizeErrorForLog } from '../../common/redact.js';
 @Injectable()
 export class DatabaseService {
   private readonly logger = new Logger(DatabaseService.name);
@@ -80,11 +81,9 @@ export class DatabaseService {
           try {
             await qr.rollbackTransaction();
           } catch (rollbackError) {
+            const sanitized = sanitizeErrorForLog(rollbackError);
             this.logger.error(
-              'Transaction rollback failed',
-              rollbackError instanceof Error
-                ? rollbackError.stack
-                : String(rollbackError),
+              `Transaction rollback failed: ${sanitized.name}: ${sanitized.message}`,
             );
           }
         }
@@ -93,11 +92,9 @@ export class DatabaseService {
         try {
           await qr.release();
         } catch (releaseError) {
+          const sanitized = sanitizeErrorForLog(releaseError);
           this.logger.error(
-            'Transaction release failed',
-            releaseError instanceof Error
-              ? releaseError.stack
-              : String(releaseError),
+            `Transaction release failed: ${sanitized.name}: ${sanitized.message}`,
           );
         }
       }

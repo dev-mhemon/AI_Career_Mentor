@@ -1185,6 +1185,7 @@ export class RoadmapJobHandler implements JobHandler {
       aiRequest,
       {
         persistTelemetry: false,
+        workerAttemptCount: job.attempt_count,
         signal,
       },
     );
@@ -1211,6 +1212,8 @@ export class RoadmapJobHandler implements JobHandler {
       inputUnits: aiResponse.usage_units.input,
       outputUnits: aiResponse.usage_units.output,
       latencyMs: aiResponse.latency_ms,
+      pricingKnown: aiResponse.pricing_known,
+      attemptKey: aiResponse.attempt_key,
       output: aiResponse.output,
     };
   }

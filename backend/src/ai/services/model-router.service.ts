@@ -2,14 +2,24 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import { fail } from '../../common/http.js';
-import { readAiGatewayConfiguration } from '../../config.js';
+import {
+  isProductionEnvironment,
+  readAiGatewayConfiguration,
+} from '../../config.js';
 import type { AiExecutionMode, AiModelRecord, AiTask } from '../ai.types.js';
 import { CircuitBreakerService } from './circuit-breaker.service.js';
+import {
+  DEFAULT_TRUSTED_PRICING_REGISTRY,
+  TRUSTED_PRICING_REGISTRY,
+  evaluateModelPricing,
+  type TrustedPricingRegistry,
+} from './quota-guard.service.js';
 
 export interface RouteSelectionResult {
   candidates: AiModelRecord[];
   totalApprovedCount: number;
   quarantinedCount: number;
+  unverifiedPricingSkippedCount?: number;
   cooldownSkippedCount?: number;
   probeInFlightSkippedCount?: number;
   skippedHigherRankCount?: number;
@@ -32,16 +42,25 @@ export interface RouteSelectionResult {
 @Injectable()
 export class ModelRouterService {
   private readonly defaultMode: AiExecutionMode;
+  private readonly isProduction: boolean;
+  private readonly trustedPricingRegistry: TrustedPricingRegistry;
 
   constructor(
     @Inject(DatabaseService) private readonly database: DatabaseService,
     @Inject(CircuitBreakerService)
     private readonly circuitBreaker: CircuitBreakerService,
     @Optional() @Inject(ConfigService) configService?: ConfigService,
+    @Optional()
+    @Inject(TRUSTED_PRICING_REGISTRY)
+    trustedPricingRegistry?: TrustedPricingRegistry,
   ) {
-    this.defaultMode = readAiGatewayConfiguration(
-      configService ?? process.env,
-    ).executionMode;
+    const configSource = configService ?? process.env;
+    this.isProduction = isProductionEnvironment(configSource);
+    this.trustedPricingRegistry =
+      this.isProduction || !trustedPricingRegistry
+        ? DEFAULT_TRUSTED_PRICING_REGISTRY
+        : trustedPricingRegistry;
+    this.defaultMode = readAiGatewayConfiguration(configSource).executionMode;
   }
 
   private async runRead<T>(
@@ -81,9 +100,18 @@ export class ModelRouterService {
       );
     }
 
-    return (requestedMode ?? this.defaultMode) === 'synthetic'
-      ? 'synthetic'
-      : 'real_user';
+    const requestedEffectiveMode =
+      (requestedMode ?? this.defaultMode) === 'synthetic'
+        ? 'synthetic'
+        : 'real_user';
+    if (requestedEffectiveMode === 'synthetic' && this.isProduction) {
+      fail(
+        503,
+        'AI_SERVICE_ERROR',
+        'AI service encountered an error. Please try again later.',
+      );
+    }
+    return requestedEffectiveMode;
   }
 
   /**
@@ -105,6 +133,9 @@ export class ModelRouterService {
                   display_name,
                   input_price_per_m_units::float8 AS input_price_per_m_units,
                   output_price_per_m_units::float8 AS output_price_per_m_units,
+                  pricing_status,
+                  pricing_verified_at,
+                  pricing_source,
                   approved_tasks::text[] AS approved_tasks,
                   real_user_data_approved,
                   fallback_rank,
@@ -129,6 +160,9 @@ export class ModelRouterService {
                 display_name,
                 input_price_per_m_units::float8 AS input_price_per_m_units,
                 output_price_per_m_units::float8 AS output_price_per_m_units,
+                pricing_status,
+                pricing_verified_at,
+                pricing_source,
                 approved_tasks::text[] AS approved_tasks,
                 real_user_data_approved,
                 fallback_rank,
@@ -144,6 +178,7 @@ export class ModelRouterService {
       );
     });
 
+    let unverifiedPricingSkippedCount = 0;
     const eligible = (rows ?? [])
       .filter((row) => {
         if (!row || row.is_active === false) {
@@ -156,16 +191,42 @@ export class ModelRouterService {
           return false;
         }
         if (effectiveMode === 'synthetic_live') {
-          return (
-            row.real_user_data_approved === false &&
-            row.provider_key !== 'synthetic'
-          );
+          if (
+            row.real_user_data_approved !== false ||
+            row.provider_key === 'synthetic'
+          ) {
+            return false;
+          }
+        } else if (effectiveMode === 'real_user') {
+          if (
+            row.real_user_data_approved !== true ||
+            row.provider_key === 'synthetic'
+          ) {
+            return false;
+          }
+        } else if (
+          row.provider_key === 'synthetic' &&
+          (this.isProduction || row.real_user_data_approved === true)
+        ) {
+          return false;
         }
-        if (effectiveMode === 'real_user') {
-          return (
-            row.real_user_data_approved === true &&
-            row.provider_key !== 'synthetic'
-          );
+
+        // P6-F2: Independent pricing-verification gate (separate from real_user_data_approved).
+        // Unverified models (missing/invalid/contradictory pricing provenance) are ineligible
+        // for dispatch and never pollute circuit-breaker state.
+        const normalizedRow = {
+          ...row,
+          input_price_per_m_units: Number(row.input_price_per_m_units ?? 0),
+          output_price_per_m_units: Number(row.output_price_per_m_units ?? 0),
+        };
+        if (
+          !evaluateModelPricing(normalizedRow, {
+            isProduction: this.isProduction,
+            trustedPricingRegistry: this.trustedPricingRegistry,
+          }).known
+        ) {
+          unverifiedPricingSkippedCount += 1;
+          return false;
         }
         return true;
       })
@@ -247,6 +308,7 @@ export class ModelRouterService {
       candidates,
       totalApprovedCount: eligible.length,
       quarantinedCount,
+      unverifiedPricingSkippedCount,
       cooldownSkippedCount,
       probeInFlightSkippedCount,
       skippedHigherRankCount,

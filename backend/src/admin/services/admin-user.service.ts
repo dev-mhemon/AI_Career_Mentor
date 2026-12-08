@@ -259,8 +259,6 @@ export async function loadAdminUserDetailInTx(
 
   return {
     id: user.id,
-    email: user.email ?? null,
-    phone: user.phone ?? null,
     contact_masked: formatMaskedContact(user.email, user.phone),
     status: user.status,
     created_at: toIsoString(user.created_at),
@@ -412,8 +410,6 @@ export class AdminUserService {
         const pageRows = hasMore ? rows.slice(0, limit) : rows;
         const items: AdminUserSummaryDTO[] = pageRows.map((row) => ({
           id: row.id,
-          email: row.email ?? null,
-          phone: row.phone ?? null,
           contact_masked: formatMaskedContact(row.email, row.phone),
           status: row.status,
           created_at: toIsoString(row.created_at),

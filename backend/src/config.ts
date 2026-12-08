@@ -87,7 +87,10 @@ export function resolveFirstNonBlankValue(
 export function validateOptionalRedisUrl(
   rawUrl: unknown,
   keyName: string,
-  options?: { requireTlsForNonLoopback?: boolean },
+  options?: {
+    requireTlsForNonLoopback?: boolean;
+    requireAuthForNonLoopback?: boolean;
+  },
 ): void {
   if (
     rawUrl === undefined ||
@@ -120,14 +123,50 @@ export function validateOptionalRedisUrl(
   } catch {
     throw new Error(`Invalid ${keyName}`);
   }
+  const nonLoopback = !isLoopbackHostname(parsed.hostname);
   if (
     options?.requireTlsForNonLoopback &&
     parsed.protocol !== 'rediss:' &&
-    !isLoopbackHostname(parsed.hostname)
+    nonLoopback
   ) {
     throw new Error(
       `Invalid ${keyName}: production non-loopback Redis requires rediss: TLS protocol`,
     );
+  }
+  if (options?.requireAuthForNonLoopback && nonLoopback && !parsed.password) {
+    throw new Error(
+      `Invalid ${keyName}: production non-loopback Redis requires authentication credentials`,
+    );
+  }
+}
+
+export function validateOptionalRedisClusterNodes(
+  rawNodes: unknown,
+  keyName: string,
+  options?: {
+    requireTlsForNonLoopback?: boolean;
+    requireAuthForNonLoopback?: boolean;
+  },
+): void {
+  if (
+    rawNodes === undefined ||
+    rawNodes === null ||
+    (typeof rawNodes === 'string' && rawNodes.trim() === '')
+  ) {
+    return;
+  }
+  if (typeof rawNodes !== 'string') {
+    throw new Error(`Invalid ${keyName}`);
+  }
+  const nodes = rawNodes
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (nodes.length === 0) {
+    throw new Error(`Invalid ${keyName}`);
+  }
+  for (const node of nodes) {
+    validateOptionalRedisUrl(node, keyName, options);
   }
 }
 
@@ -477,6 +516,7 @@ export interface DatabaseRuntimeConfiguration {
   idleTimeoutMillis: number;
   connectionTimeoutMillis: number;
   statementTimeoutMs: number;
+  idleInTransactionSessionTimeoutMs: number;
 }
 
 export interface MaintenanceSchedulerConfiguration {
@@ -504,6 +544,7 @@ export interface TypeOrmPostgresRuntimeOptions {
     idleTimeoutMillis: number;
     connectionTimeoutMillis: number;
     statement_timeout: number;
+    idle_in_transaction_session_timeout: number;
   };
 }
 
@@ -655,6 +696,13 @@ export function readDatabaseRuntimeConfiguration(
     1_000,
     120_000,
   );
+  const idleInTransactionSessionTimeoutMs = readBoundedPositiveInteger(
+    getConfigValue(source, 'DB_IDLE_IN_TX_TIMEOUT_MS'),
+    'DB_IDLE_IN_TX_TIMEOUT_MS',
+    60_000,
+    1_000,
+    300_000,
+  );
 
   const ssl: DatabaseSslOption = sslEnabled
     ? {
@@ -669,6 +717,7 @@ export function readDatabaseRuntimeConfiguration(
     idleTimeoutMillis,
     connectionTimeoutMillis,
     statementTimeoutMs,
+    idleInTransactionSessionTimeoutMs,
   };
 }
 
@@ -708,6 +757,8 @@ export function buildTypeOrmPostgresOptions(
       idleTimeoutMillis: dbRuntime.idleTimeoutMillis,
       connectionTimeoutMillis: dbRuntime.connectionTimeoutMillis,
       statement_timeout: dbRuntime.statementTimeoutMs,
+      idle_in_transaction_session_timeout:
+        dbRuntime.idleInTransactionSessionTimeoutMs,
     },
   };
 }
@@ -1021,6 +1072,10 @@ export function readAiGatewayConfiguration(
   const syntheticLiveAllowedEmailDomains =
     readSyntheticLiveAllowedDomains(source);
   const syntheticLiveAllowedUserIds = readSyntheticLiveAllowedUserIds(source);
+
+  if (executionMode === 'synthetic' && isProductionEnvironment(source)) {
+    throw new Error('AI_EXECUTION_MODE=synthetic is forbidden in production');
+  }
 
   if (executionMode === 'synthetic_live') {
     assertNonProductionEnvironmentForSyntheticLive(source);
@@ -1352,6 +1407,53 @@ export function validateConfiguration(raw: Record<string, unknown>) {
   if (hasAuthRedisUrl) {
     validateOptionalRedisUrl(raw.AUTH_REDIS_URL, 'AUTH_REDIS_URL');
   }
+  validateOptionalRedisClusterNodes(
+    raw.REDIS_CLUSTER_NODES,
+    'REDIS_CLUSTER_NODES',
+  );
+  if (
+    raw.DELETION_RECEIPT_SECRET !== undefined &&
+    raw.DELETION_RECEIPT_SECRET !== ''
+  ) {
+    if (
+      typeof raw.DELETION_RECEIPT_SECRET !== 'string' ||
+      !raw.DELETION_RECEIPT_SECRET.trim() ||
+      Buffer.byteLength(raw.DELETION_RECEIPT_SECRET) < 32 ||
+      raw.DELETION_RECEIPT_SECRET.startsWith('replace_')
+    ) {
+      throw new Error(
+        'DELETION_RECEIPT_SECRET requires at least 32 secret bytes',
+      );
+    }
+  }
+  if (
+    raw.HTTP_REQUEST_TIMEOUT_MS !== undefined &&
+    raw.HTTP_REQUEST_TIMEOUT_MS !== ''
+  ) {
+    const reqTimeout = readOptionalPositiveInteger(
+      raw.HTTP_REQUEST_TIMEOUT_MS,
+      'HTTP_REQUEST_TIMEOUT_MS',
+    );
+    if (
+      reqTimeout === undefined ||
+      reqTimeout < 5_000 ||
+      reqTimeout > 120_000
+    ) {
+      throw new Error(
+        'Invalid HTTP_REQUEST_TIMEOUT_MS: must be an integer between 5000 and 120000',
+      );
+    }
+  }
+  if (raw.HTTP_BODY_LIMIT !== undefined && raw.HTTP_BODY_LIMIT !== '') {
+    if (
+      typeof raw.HTTP_BODY_LIMIT !== 'string' ||
+      !/^[1-9][0-9]{0,5}(?:b|kb|mb)$/i.test(raw.HTTP_BODY_LIMIT.trim())
+    ) {
+      throw new Error(
+        'Invalid HTTP_BODY_LIMIT: must match positive integer with b, kb, or mb unit (e.g. 100kb)',
+      );
+    }
+  }
   readAbuseConfiguration(raw);
   const effectiveIdempotencyTimeoutMs =
     idempotencyTimeoutMs ??
@@ -1439,6 +1541,7 @@ export function validateConfiguration(raw: Record<string, unknown>) {
     }
     validateOptionalRedisUrl(raw.AUTH_REDIS_URL, 'AUTH_REDIS_URL', {
       requireTlsForNonLoopback: true,
+      requireAuthForNonLoopback: true,
     });
     if (
       typeof raw.AUTH_HMAC_SECRET !== 'string' ||
@@ -1450,18 +1553,59 @@ export function validateConfiguration(raw: Record<string, unknown>) {
         'AUTH_HMAC_SECRET is required in production and must be at least 32 secret bytes',
       );
     }
+    if (
+      typeof raw.AUTH_OTP_HMAC_SECRET !== 'string' ||
+      !raw.AUTH_OTP_HMAC_SECRET.trim() ||
+      Buffer.byteLength(raw.AUTH_OTP_HMAC_SECRET) < 32 ||
+      raw.AUTH_OTP_HMAC_SECRET.startsWith('replace_')
+    ) {
+      throw new Error(
+        'AUTH_OTP_HMAC_SECRET is required in production and must be at least 32 secret bytes',
+      );
+    }
+    if (
+      typeof raw.DELETION_RECEIPT_SECRET !== 'string' ||
+      !raw.DELETION_RECEIPT_SECRET.trim() ||
+      Buffer.byteLength(raw.DELETION_RECEIPT_SECRET) < 32 ||
+      raw.DELETION_RECEIPT_SECRET.startsWith('replace_')
+    ) {
+      throw new Error(
+        'DELETION_RECEIPT_SECRET is required in production and must be at least 32 secret bytes',
+      );
+    }
     if (!hasIdempotencyUrl) {
       throw new Error('IDEMPOTENCY_REDIS_URL is required in production');
     }
     validateOptionalRedisUrl(
       raw.IDEMPOTENCY_REDIS_URL,
       'IDEMPOTENCY_REDIS_URL',
-      { requireTlsForNonLoopback: true },
+      { requireTlsForNonLoopback: true, requireAuthForNonLoopback: true },
     );
     if (typeof raw.REDIS_URL === 'string' && raw.REDIS_URL.trim().length > 0) {
       validateOptionalRedisUrl(raw.REDIS_URL, 'REDIS_URL', {
         requireTlsForNonLoopback: true,
+        requireAuthForNonLoopback: true,
       });
+    }
+    validateOptionalRedisClusterNodes(
+      raw.REDIS_CLUSTER_NODES,
+      'REDIS_CLUSTER_NODES',
+      { requireTlsForNonLoopback: true, requireAuthForNonLoopback: true },
+    );
+    const metricsTokenRaw =
+      typeof raw.METRICS_TOKEN === 'string' && raw.METRICS_TOKEN.trim()
+        ? raw.METRICS_TOKEN.trim()
+        : typeof raw.METRICS_AUTH_TOKEN === 'string'
+          ? raw.METRICS_AUTH_TOKEN.trim()
+          : '';
+    if (
+      !metricsTokenRaw ||
+      Buffer.byteLength(metricsTokenRaw) < 16 ||
+      metricsTokenRaw.startsWith('replace_')
+    ) {
+      throw new Error(
+        'METRICS_TOKEN (or METRICS_AUTH_TOKEN) is required in production and must be at least 16 secret bytes',
+      );
     }
   }
   resolveCorsAllowedOrigins(

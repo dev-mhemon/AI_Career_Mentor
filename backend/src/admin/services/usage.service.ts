@@ -1,6 +1,7 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import { fail } from '../../common/http.js';
+import { MetricsService } from '../../observability/metrics.service.js';
 import {
   type AdminUsageQueryDTO,
   ISO_UTC_DATE_PATTERN,
@@ -32,6 +33,8 @@ interface RawUsageSummary {
     fallbacks_used?: number | string;
     usage_units?: { input?: number | string; output?: number | string };
     estimated_cost_usd?: number | string;
+    unknown_pricing_generations?: number | string;
+    pending_reserved_usd?: number | string;
     by_day?: Array<{
       day?: string;
       requests?: number | string;
@@ -116,6 +119,9 @@ export class UsageService {
   constructor(
     @Inject(DatabaseService)
     private readonly database: DatabaseService,
+    @Optional()
+    @Inject(MetricsService)
+    private readonly metrics?: MetricsService,
   ) {}
 
   /**
@@ -205,6 +211,13 @@ export class UsageService {
       false,
       true,
     );
+
+    // R39-REV-004 & R39-REV-006: Historical admin date-range reporting MUST NEVER mutate
+    // current operational Prometheus gauges (`acm_ai_pending_reserved_usd`,
+    // `acm_ai_unknown_pricing_generations`, `acm_ai_daily_cost_burn_usd`). Current operational
+    // gauges are refreshed exclusively from authoritative current-day state via
+    // `QuotaGuardService.refreshOperationalBudgetMetrics()`.
+    void this.metrics;
 
     return this.buildUsageSummaryDto(
       rawSummary,

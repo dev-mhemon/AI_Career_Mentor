@@ -53,9 +53,13 @@ const VALID_PROD_BASE: Record<string, unknown> = {
   DB_USER: 'postgres',
   DB_PASSWORD: 'synthetic-prod-password',
   DB_NAME: 'postgres',
-  AUTH_REDIS_URL: 'rediss://redis.prod.example.com:6380/0',
+  AUTH_REDIS_URL: 'rediss://:prod-redis-pass@redis.prod.example.com:6380/0',
   AUTH_HMAC_SECRET: 'prod-synthetic-auth-hmac-secret-32-bytes-min',
-  IDEMPOTENCY_REDIS_URL: 'rediss://redis.prod.example.com:6380/1',
+  AUTH_OTP_HMAC_SECRET: 'prod-synthetic-otp-hmac-secret-32-bytes-min',
+  DELETION_RECEIPT_SECRET: 'prod-synthetic-deletion-secret-32-bytes-min',
+  METRICS_TOKEN: 'prod-synthetic-metrics-token-16b',
+  IDEMPOTENCY_REDIS_URL:
+    'rediss://:prod-redis-pass@redis.prod.example.com:6380/1',
   PROVIDER_CLEANUP_ENCRYPTION_KEY:
     '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
 };
@@ -175,6 +179,7 @@ describe('R34 Pillar 1 — Database TLS, CA Verification, Pool Bounds, and Timeo
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 5_000,
         statement_timeout: 15_000,
+        idle_in_transaction_session_timeout: 60_000,
       },
     });
   });
@@ -289,6 +294,7 @@ describe('R34 Pillar 1 — Database TLS, CA Verification, Pool Bounds, and Timeo
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
       statement_timeout: 15_000,
+      idle_in_transaction_session_timeout: 60_000,
     });
 
     // Non-loopback host in non-production defaults to TLS enabled
@@ -312,6 +318,7 @@ describe('R34 Pillar 1 — Database TLS, CA Verification, Pool Bounds, and Timeo
       idleTimeoutMillis: 45_000,
       connectionTimeoutMillis: 8_000,
       statement_timeout: 20_000,
+      idle_in_transaction_session_timeout: 60_000,
     });
 
     // Out-of-bounds values fail fast

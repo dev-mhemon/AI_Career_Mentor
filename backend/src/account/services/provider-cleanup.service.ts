@@ -1,9 +1,14 @@
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { isProductionEnvironment } from '../../config.js';
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import { fail } from '../../common/http.js';
+import {
+  AEAD_CIPHERTEXT_PATTERN,
+  decryptProviderPayload,
+  encryptProviderPayload,
+  resolveProviderCleanupEncryptionKey,
+} from '../../common/provider-token-crypto.js';
+import { sanitizeErrorForLog } from '../../common/redact.js';
 
 /**
  * Valid workflow state for a bounded provider cleanup outbox entry (`R35`).
@@ -46,18 +51,6 @@ export interface OutboxBatchResult {
   /** Number of provider cleanup entries scrubbed due to the 30-day deadline. */
   entriesExpired: number;
 }
-
-/**
- * Fallback 32-byte key used only in development and test environments when
- * `PROVIDER_CLEANUP_ENCRYPTION_KEY` is not provided.
- */
-const TEST_FALLBACK_ENCRYPTION_KEY = Buffer.from(
-  '01234567890123456789012345678901',
-  'utf8',
-);
-
-/** Pattern matching AEAD ciphertext output `v1:<ivHex>:<tagHex>:<cipherHex>`. */
-const AEAD_CIPHERTEXT_PATTERN = /^v1:[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/i;
 
 /** Maximum allowed attempts before an outbox entry is considered exhausted (`R35`). */
 export const MAX_OUTBOX_ATTEMPTS = 5;
@@ -111,53 +104,7 @@ export class ProviderCleanupService {
   }
 
   private getEncryptionKey(): Buffer {
-    const rawKey =
-      this.config?.get<string>('PROVIDER_CLEANUP_ENCRYPTION_KEY') ??
-      process.env.PROVIDER_CLEANUP_ENCRYPTION_KEY;
-
-    const envSource = this.config ?? process.env;
-    const isProd = isProductionEnvironment(envSource);
-    const nodeEnv = (
-      this.config?.get<string>('NODE_ENV') ?? process.env.NODE_ENV
-    )?.trim();
-
-    if (
-      rawKey !== undefined &&
-      rawKey !== null &&
-      String(rawKey).trim().length > 0
-    ) {
-      const keyStr = String(rawKey).trim();
-      if (isProd && keyStr.startsWith('replace_')) {
-        fail(
-          503,
-          'SERVICE_UNAVAILABLE',
-          'Provider cleanup encryption key must not use placeholder values',
-        );
-      }
-      // Handle hex-encoded 64-character strings or raw 32-byte UTF-8 strings
-      if (keyStr.length === 64 && /^[0-9a-f]+$/i.test(keyStr)) {
-        return Buffer.from(keyStr, 'hex');
-      }
-      const keyBuffer = Buffer.from(keyStr, 'utf8');
-      if (keyBuffer.byteLength >= 32) {
-        return keyBuffer.subarray(0, 32);
-      }
-      fail(
-        503,
-        'SERVICE_UNAVAILABLE',
-        'Provider cleanup encryption key must be at least 32 bytes',
-      );
-    }
-
-    if (isProd || (nodeEnv !== 'test' && nodeEnv !== 'development')) {
-      fail(
-        503,
-        'SERVICE_UNAVAILABLE',
-        'Provider cleanup encryption key is not configured',
-      );
-    }
-
-    return TEST_FALLBACK_ENCRYPTION_KEY;
+    return resolveProviderCleanupEncryptionKey(this.config);
   }
 
   /**
@@ -181,19 +128,11 @@ export class ProviderCleanupService {
       );
     }
 
-    const key = this.getEncryptionKey();
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', key, iv);
-    const aad = Buffer.from(`${requestId}:${providerKey}`, 'utf8');
-    cipher.setAAD(aad);
-
-    const ciphertext = Buffer.concat([
-      cipher.update(plainObjectRef, 'utf8'),
-      cipher.final(),
-    ]);
-    const tag = cipher.getAuthTag();
-
-    return `v1:${iv.toString('hex')}:${tag.toString('hex')}:${ciphertext.toString('hex')}`;
+    return encryptProviderPayload(
+      `${requestId}:${providerKey}`,
+      plainObjectRef,
+      this.config,
+    );
   }
 
   /**
@@ -217,27 +156,12 @@ export class ProviderCleanupService {
       );
     }
 
-    const parts = formattedCiphertext.split(':');
-    const ivHex = parts[1];
-    const tagHex = parts[2];
-    const cipherHex = parts[3];
-
-    const key = this.getEncryptionKey();
-    const iv = Buffer.from(ivHex, 'hex');
-    const tag = Buffer.from(tagHex, 'hex');
-    const encrypted = Buffer.from(cipherHex, 'hex');
-
     try {
-      const decipher = createDecipheriv('aes-256-gcm', key, iv);
-      const aad = Buffer.from(`${requestId}:${providerKey}`, 'utf8');
-      decipher.setAAD(aad);
-      decipher.setAuthTag(tag);
-
-      const decrypted = Buffer.concat([
-        decipher.update(encrypted),
-        decipher.final(),
-      ]);
-      return decrypted.toString('utf8');
+      return decryptProviderPayload(
+        `${requestId}:${providerKey}`,
+        formattedCiphertext,
+        this.config,
+      );
     } catch {
       fail(
         400,
@@ -363,13 +287,27 @@ export class ProviderCleanupService {
   buildOutboxEntries(
     requestId: string,
     userIdOrProviders:
-      string | Array<{ provider: string; providerSubject: string }>,
+      | string
+      | Array<{
+          provider: string;
+          providerSubject: string;
+          providerTokenCiphertext?: string | null;
+        }>,
     providersOrNow?:
-      Array<{ provider: string; providerSubject: string }> | Date,
+      | Array<{
+          provider: string;
+          providerSubject: string;
+          providerTokenCiphertext?: string | null;
+        }>
+      | Date,
     nowArg?: Date,
   ): ProviderCleanupEntry[] {
     let userId: string | undefined;
-    let rawProviders: Array<{ provider: string; providerSubject: string }> = [];
+    let rawProviders: Array<{
+      provider: string;
+      providerSubject: string;
+      providerTokenCiphertext?: string | null;
+    }> = [];
     let now: Date = new Date();
 
     if (typeof userIdOrProviders === 'string') {
@@ -426,10 +364,25 @@ export class ProviderCleanupService {
       }
       seenProviders.add(providerKey);
 
+      let payloadForOutbox = item.providerSubject;
+      if (
+        providerKey === 'google' &&
+        userId &&
+        typeof item.providerTokenCiphertext === 'string' &&
+        item.providerTokenCiphertext.trim().length > 0
+      ) {
+        const decryptedToken = decryptProviderPayload(
+          `${userId}:oauth:${providerKey}`,
+          item.providerTokenCiphertext.trim(),
+          this.config,
+        );
+        payloadForOutbox = JSON.stringify({ token: decryptedToken });
+      }
+
       const encryptedRef = this.encryptObjectRef(
         requestId,
         providerKey,
-        item.providerSubject,
+        payloadForOutbox,
       );
 
       const entry: ProviderCleanupEntry = {
@@ -510,18 +463,127 @@ export class ProviderCleanupService {
         return res.ok || res.status === 404;
       }
 
-      // External providers (Google / Facebook / OAuth):
-      // No live external revocation adapter is configured yet. Keep entry pending/retried
-      // rather than falsely marking it cleaned up.
+      // Facebook OAuth app-level permission revocation (`R38-PRIV-002`):
+      // Uses Facebook Graph API `DELETE /{user-id}/permissions` authenticated via app access token.
+      // Never claims success unless Graph API explicitly confirms (HTTP 200 `{ success: true }` or 404).
+      if (providerKey === 'facebook') {
+        const explicitAppToken = (
+          this.config.get<string>('FACEBOOK_APP_ACCESS_TOKEN') ??
+          process.env.FACEBOOK_APP_ACCESS_TOKEN ??
+          ''
+        ).trim();
+        const clientId = (
+          this.config.get<string>('FACEBOOK_CLIENT_ID') ??
+          this.config.get<string>(
+            'SUPABASE_AUTH_EXTERNAL_FACEBOOK_CLIENT_ID',
+          ) ??
+          process.env.FACEBOOK_CLIENT_ID ??
+          ''
+        ).trim();
+        const clientSecret = (
+          this.config.get<string>('FACEBOOK_CLIENT_SECRET') ??
+          this.config.get<string>('SUPABASE_AUTH_EXTERNAL_FACEBOOK_SECRET') ??
+          process.env.FACEBOOK_CLIENT_SECRET ??
+          ''
+        ).trim();
+        const appToken =
+          explicitAppToken ||
+          (clientId && clientSecret ? `${clientId}|${clientSecret}` : '');
+        const fbSubject = decryptedRef.trim();
+
+        if (
+          !appToken ||
+          !fbSubject ||
+          !/^[A-Za-z0-9._-]{1,128}$/.test(fbSubject)
+        ) {
+          this.logger.warn(
+            'Facebook provider cleanup skipped: missing app credentials or valid subject reference',
+          );
+          return false;
+        }
+
+        const graphBase = (
+          this.config.get<string>('FACEBOOK_GRAPH_BASE_URL') ??
+          process.env.FACEBOOK_GRAPH_BASE_URL ??
+          'https://graph.facebook.com/v21.0'
+        ).replace(/\/$/, '');
+
+        const res = await fetch(
+          `${graphBase}/${encodeURIComponent(fbSubject)}/permissions`,
+          {
+            method: 'DELETE',
+            headers: {
+              Authorization: `Bearer ${appToken}`,
+              Accept: 'application/json',
+            },
+            signal: combinedSignal,
+          },
+        );
+        if (res.status === 404) {
+          return true;
+        }
+        if (!res.ok) {
+          return false;
+        }
+        try {
+          const body = (await res.json()) as { success?: unknown };
+          return body?.success === true;
+        } catch {
+          return false;
+        }
+      }
+
+      // Google OAuth token revocation (`R38-PRIV-002`):
+      // Google's `POST /revoke` endpoint requires an actual OAuth access/refresh token (not an OIDC `sub`).
+      // Supports encrypted `{"token":"..."}` payloads when provided; fails closed (never falsely marks
+      // revoked) when only an OIDC `sub` is available without a persisted OAuth token.
+      if (providerKey === 'google') {
+        let revocableToken: string | null = null;
+        if (decryptedRef.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(decryptedRef) as { token?: unknown };
+            if (
+              typeof parsed.token === 'string' &&
+              parsed.token.trim().length > 0
+            ) {
+              revocableToken = parsed.token.trim();
+            }
+          } catch {
+            revocableToken = null;
+          }
+        }
+        if (!revocableToken) {
+          this.logger.warn(
+            'Google provider cleanup cannot revoke without a persisted OAuth token (OIDC sub only); leaving entry unconfirmed rather than falsely claiming revocation',
+          );
+          return false;
+        }
+
+        const googleRevokeUrl = (
+          this.config.get<string>('GOOGLE_OAUTH_REVOKE_URL') ??
+          process.env.GOOGLE_OAUTH_REVOKE_URL ??
+          'https://oauth2.googleapis.com/revoke'
+        ).trim();
+
+        const res = await fetch(googleRevokeUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams({ token: revocableToken }).toString(),
+          signal: combinedSignal,
+        });
+        return res.status === 200;
+      }
+
       this.logger.warn(
-        `External provider cleanup adapter not yet configured for provider: ${providerKey}`,
+        `External provider cleanup adapter not configured for provider: ${providerKey}`,
       );
       return false;
     } catch (error) {
+      const sanitized = sanitizeErrorForLog(error);
       this.logger.warn(
-        `External provider cleanup dispatch failed for provider ${providerKey}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `External provider cleanup dispatch failed for provider ${providerKey}: ${sanitized.name}: ${sanitized.message}`,
       );
       return false;
     }

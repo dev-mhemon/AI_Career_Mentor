@@ -24,6 +24,12 @@ export interface ProviderInvocationRequest {
   task: AiTask;
   language: UiLanguage;
   systemPrompt: string;
+  /**
+   * Optional pre-constructed canonical system instruction (including output schema ID,
+   * language directive, `TASK_JSON_CONTRACTS[task]`, and raw-JSON instruction) so cost
+   * estimation, budget reservation, and provider invocation operate on the exact same payload (`R39-REV-001`).
+   */
+  canonicalSystemInstruction?: string;
   userEnvelope: string;
   outputSchemaId: string;
   maxOutputUnits: number;
@@ -32,10 +38,59 @@ export interface ProviderInvocationRequest {
   signal?: AbortSignal;
 }
 
+export type UsageVerificationFailureReason =
+  | 'missing_usage'
+  | 'partial_usage'
+  | 'invalid_usage'
+  | 'inconsistent_total'
+  | 'invalid_reasoning_breakdown'
+  | 'invalid_cached_tokens'
+  | 'zero_input_usage'
+  | 'zero_output_with_content'
+  | 'usage_verification_missing'
+  | 'estimated_usage_not_verified';
+
+export type ProviderUsageSource =
+  | 'provider_authoritative'
+  | 'synthetic_deterministic'
+  | 'estimated'
+  | 'missing';
+
+/**
+ * Explicit provider-outcome financial classification (`P5-005`).
+ *
+ * - `pre_dispatch_non_billable`: proven failure before HTTP dispatch (DNS/connect/TLS/preflight config).
+ * - `confirmed_non_billable`: confirmed provider rejection with documented non-billing guarantee
+ *   (e.g., 401/403 auth rejection, 400/422 invalid request, 429 rate limit, or explicit provider guarantee).
+ * - `ambiguous_outcome`: unknown post-dispatch billing state (generic HTTP 503, 500/502/504, timeout,
+ *   post-dispatch socket drop, or partial/unverified usage) -> MUST retain `billing_unknown` and block
+ *   automatic paid fallback.
+ * - `verified_billable_success`: provider returned verified billable token usage.
+ */
+export type ProviderBillingOutcome =
+  | 'pre_dispatch_non_billable'
+  | 'confirmed_non_billable'
+  | 'ambiguous_outcome'
+  | 'verified_billable_success';
+
 export interface ProviderInvocationResult {
   output: unknown;
   inputUnits: number;
   outputUnits: number;
+  /**
+   * Required explicit indicator of whether `inputUnits` and `outputUnits` came from complete,
+   * validated authoritative provider usage metadata (`R39-REV-001`, `P6-F3`).
+   * Real providers MUST explicitly assert `usageVerified: true` before settlement may treat
+   * usage as verified actual usage; `false` or missing values fail closed to `billing_unknown`.
+   */
+  usageVerified: boolean;
+  /** Explicit provenance classification of usage counts (`P6-F3`). Estimated counts are never settled as authoritative. */
+  usageSource?: ProviderUsageSource;
+  usageVerificationReason?: UsageVerificationFailureReason;
+  /** Additional billable reasoning tokens when reported separately from `outputUnits`. */
+  reasoningUnits?: number;
+  /** Optional provider-reported cached input tokens for reconciliation visibility. */
+  cachedInputUnits?: number;
   latencyMs: number;
   sources?: SourceRefDTO[];
 }
@@ -107,8 +162,47 @@ function inferFailureClassification(
   }
 }
 
+function inferDefaultBillingOutcome(
+  classification: ProviderFailureClassification,
+  options?: ProviderInvocationErrorOptions,
+): ProviderBillingOutcome {
+  if (options?.billingOutcome) {
+    return options.billingOutcome;
+  }
+  if (options?.usageVerified === false) {
+    return 'ambiguous_outcome';
+  }
+  if (
+    options?.usageVerified === true &&
+    options?.usageUnits &&
+    Number.isSafeInteger(options.usageUnits.inputUnits) &&
+    options.usageUnits.inputUnits > 0 &&
+    Number.isSafeInteger(options.usageUnits.outputUnits) &&
+    options.usageUnits.outputUnits >= 0
+  ) {
+    return 'verified_billable_success';
+  }
+  if (options?.usageUnits && options?.usageVerified !== true) {
+    return 'ambiguous_outcome';
+  }
+  if (
+    classification === 'rate_limit' ||
+    classification === 'auth_error' ||
+    classification === 'invalid_request' ||
+    classification === 'policy_rejected' ||
+    classification === 'budget_exceeded'
+  ) {
+    return 'confirmed_non_billable';
+  }
+  // Generic HTTP 503 (`provider_unavailable`), timeout, post-dispatch network_error,
+  // and provider_5xx MUST default to `ambiguous_outcome` (`P5-005`).
+  return 'ambiguous_outcome';
+}
+
 export interface ProviderInvocationErrorOptions {
   classification?: ProviderFailureClassification;
+  /** Explicit financial billing-outcome classification (`P5-005`). */
+  billingOutcome?: ProviderBillingOutcome;
   retryAfterMs?: number;
   /**
    * True when a `policy_rejected` failure originated from a specific upstream provider
@@ -117,6 +211,12 @@ export interface ProviderInvocationErrorOptions {
    * across providers (`R37-018`).
    */
   providerScoped?: boolean;
+  /** Real, completely verified provider-reported billable usage when a call failed after token consumption (`R38-AI-003`, `P4-001`, `P5-001`). */
+  usageUnits?: { inputUnits: number; outputUnits: number };
+  /** Explicit indicator of whether usage metadata on this error was completely verified (`P4-001`, `P5-001`). */
+  usageVerified?: boolean;
+  usageVerificationReason?: UsageVerificationFailureReason;
+  latencyMs?: number;
 }
 
 /**
@@ -125,9 +225,14 @@ export interface ProviderInvocationErrorOptions {
  */
 export class ProviderInvocationError extends Error {
   public readonly classification: ProviderFailureClassification;
+  public readonly billingOutcome: ProviderBillingOutcome;
   public readonly retryAfterMs?: number;
   public readonly retryAfterSeconds?: number;
   public readonly providerScoped: boolean;
+  public readonly usageUnits?: { inputUnits: number; outputUnits: number };
+  public readonly usageVerified?: boolean;
+  public readonly usageVerificationReason?: UsageVerificationFailureReason;
+  public readonly latencyMs?: number;
 
   constructor(
     public readonly kind: ProviderErrorKind,
@@ -138,8 +243,16 @@ export class ProviderInvocationError extends Error {
   ) {
     super(message);
     this.name = 'ProviderInvocationError';
+    this.usageUnits = options?.usageUnits;
+    this.usageVerified = options?.usageVerified;
+    this.usageVerificationReason = options?.usageVerificationReason;
+    this.latencyMs = options?.latencyMs;
     this.classification =
       options?.classification ?? inferFailureClassification(kind, statusCode);
+    this.billingOutcome = inferDefaultBillingOutcome(
+      this.classification,
+      options,
+    );
     this.providerScoped = Boolean(options?.providerScoped);
     const explicitMs =
       typeof options?.retryAfterMs === 'number' &&
@@ -1109,6 +1222,8 @@ export class SyntheticProviderAdapter implements ProviderAdapter {
           Math.ceil(Buffer.byteLength(request.userEnvelope, 'utf8') / 4),
         ),
         outputUnits: 12,
+        usageVerified: true,
+        usageSource: 'synthetic_deterministic',
         latencyMs: 15,
         sources: [],
       };
@@ -1138,6 +1253,8 @@ export class SyntheticProviderAdapter implements ProviderAdapter {
       output,
       inputUnits,
       outputUnits,
+      usageVerified: true,
+      usageSource: 'synthetic_deterministic',
       latencyMs: 25,
       sources: [
         {

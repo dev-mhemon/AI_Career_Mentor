@@ -198,6 +198,12 @@ describe('M10-B End-to-End Synthetic Mentor + AI Gateway Adversarial & Multiling
       if (sql.includes('INSERT INTO public.ai_generations')) {
         return [{ id: randomUUID() }];
       }
+      if (
+        sql.includes('INSERT INTO private.ai_budget_reservations') ||
+        sql.includes('UPDATE private.ai_budget_reservations')
+      ) {
+        return [{ id: randomUUID() }];
+      }
 
       if (sql.includes('FROM public.conversations')) {
         expect(sql).toMatch(/\buser_id\s*=\s*\$\d+/i);

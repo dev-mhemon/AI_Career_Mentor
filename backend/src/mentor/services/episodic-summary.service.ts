@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { PrivacyRetentionService } from '../../account/services/privacy-retention.service.js';
 import { redactPiiText } from '../../ai/services/context-builder.service.js';
 import { DatabaseService } from '../../auth/services/database.service.js';
+import { sanitizeErrorNameForLog } from '../../common/redact.js';
 
 /** Rolling compaction threshold (`C08` §10.1 / `C05` §18.3: every 20 conversation turns). */
 export const EPISODIC_SUMMARY_TURN_THRESHOLD = 20;
@@ -417,7 +418,7 @@ export class EpisodicSummaryService {
         };
       });
     } catch (error) {
-      const errorType = error instanceof Error ? error.name : 'UnknownError';
+      const errorType = sanitizeErrorNameForLog(error, 'UnknownError');
       this.logger.warn(
         `Episodic summary compaction failed for conversation=${conversationId} errorType=${errorType}`,
       );

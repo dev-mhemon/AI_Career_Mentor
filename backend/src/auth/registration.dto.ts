@@ -301,6 +301,7 @@ export function normalizeResetPasswordRequest(
  */
 export interface LinkIdentityRequestDTO {
   provider: 'google' | 'facebook';
+  provider_revocation_token?: string;
 }
 
 /**
@@ -310,7 +311,7 @@ export function normalizeLinkIdentityRequest(
   value: unknown,
 ): LinkIdentityRequestDTO {
   const input = object(value);
-  keys(input, ['provider']);
+  keys(input, ['provider', 'provider_revocation_token']);
   const provider =
     typeof input.provider === 'string'
       ? input.provider.trim().toLowerCase()
@@ -318,7 +319,24 @@ export function normalizeLinkIdentityRequest(
   if (provider !== 'google' && provider !== 'facebook') {
     invalid('provider', 'Choose google or facebook', 'INVALID_ENUM_VALUE');
   }
-  return { provider };
+  let providerRevocationToken: string | undefined;
+  if (input.provider_revocation_token !== undefined) {
+    if (
+      typeof input.provider_revocation_token !== 'string' ||
+      input.provider_revocation_token.trim().length === 0 ||
+      input.provider_revocation_token.trim().length > 4096
+    ) {
+      invalid(
+        'provider_revocation_token',
+        'Invalid provider revocation token',
+        'INVALID_FORMAT',
+      );
+    }
+    providerRevocationToken = input.provider_revocation_token.trim();
+  }
+  return providerRevocationToken
+    ? { provider, provider_revocation_token: providerRevocationToken }
+    : { provider };
 }
 
 /**

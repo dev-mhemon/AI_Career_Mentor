@@ -3006,8 +3006,6 @@ describe('M13 Admin API Client (EP-AD01..EP-AD08)', () => {
 
   const SAMPLE_USER_SUMMARY = {
     id: TARGET_USER_ID,
-    email: 'learner@example.com',
-    phone: '+8801712345678',
     contact_masked: 'l***@example.com / +8801****5678',
     status: 'active' as const,
     created_at: '2026-11-01T00:00:00.000Z',

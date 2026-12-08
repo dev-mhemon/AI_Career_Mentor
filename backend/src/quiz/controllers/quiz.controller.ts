@@ -15,6 +15,7 @@ import {
 import type { Response } from 'express';
 import { Policy } from '../../auth/policy.js';
 import { fail } from '../../common/http.js';
+import { sanitizeErrorNameForLog } from '../../common/redact.js';
 import type { JobAcceptedDto } from '../../jobs/dto/job-status.dto.js';
 import { IdempotencyService } from '../../jobs/services/idempotency.service.js';
 import {
@@ -159,7 +160,7 @@ export class QuizController {
       body && typeof body === 'object'
         ? (body as { code?: unknown })
         : undefined;
-    const errorName = error instanceof Error ? error.name : 'UnknownError';
+    const errorName = sanitizeErrorNameForLog(error, 'UnknownError');
     const code =
       typeof bodyObj?.code === 'string'
         ? bodyObj.code

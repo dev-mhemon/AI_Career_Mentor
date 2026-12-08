@@ -83,6 +83,9 @@ const PROD_APPROVED_GOOGLE_MODEL: AiModelRecord = {
   display_name: 'Google Gemini 3.8 Flash (Production Approved)',
   input_price_per_m_units: 0.75,
   output_price_per_m_units: 3.75,
+  pricing_status: 'verified',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: true,
   fallback_rank: 1,
@@ -96,6 +99,9 @@ const SYNTHETIC_LIVE_GOOGLE_MODEL: AiModelRecord = {
   display_name: 'Google Gemini 3.8 Flash (Synthetic-Live)',
   input_price_per_m_units: 0.75,
   output_price_per_m_units: 3.75,
+  pricing_status: 'verified',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: false,
   fallback_rank: 1,
@@ -122,6 +128,7 @@ const UNSUPPORTED_OPENAI_MODEL: AiModelRecord = {
   display_name: 'Unsupported OpenAI',
   input_price_per_m_units: 0.15,
   output_price_per_m_units: 0.6,
+  pricing_status: 'verified',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: false,
   fallback_rank: 1,
@@ -287,6 +294,12 @@ describe('Synthetic-Live Execution Mode Security & C08 §18.1 Isolation', () => 
       if (sql.includes('INSERT INTO public.ai_generations')) {
         return [{ id: GENERATION_ID }];
       }
+      if (
+        sql.includes('INSERT INTO private.ai_budget_reservations') ||
+        sql.includes('UPDATE private.ai_budget_reservations')
+      ) {
+        return [{ id: GENERATION_ID }];
+      }
       return [];
     });
 
@@ -311,6 +324,7 @@ describe('Synthetic-Live Execution Mode Security & C08 §18.1 Isolation', () => 
       },
       inputUnits: 120,
       outputUnits: 40,
+      usageVerified: true,
       latencyMs: 35,
     }));
   });

@@ -10,6 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { DataSource, type QueryRunner } from 'typeorm';
 import type { TechnologyUpdateOutput, UiLanguage } from '../../ai/ai.types.js';
 import { AiGatewayService } from '../../ai/services/ai-gateway.service.js';
+import { sanitizeErrorForLog } from '../../common/redact.js';
 import {
   readAiGatewayConfiguration,
   readDatabaseRuntimeConfiguration,
@@ -291,21 +292,40 @@ export class TechnologyUpdateSchedulerService
     this.startTimer();
   }
 
-  async onModuleDestroy(): Promise<void> {
+  async onModuleDestroy(drainTimeoutMs = 10_000): Promise<void> {
     this.isShuttingDown = true;
     this.stopTimer();
+    const boundedMs = Math.max(1, Math.trunc(drainTimeoutMs));
     if (this.activeSweepPromise) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await this.activeSweepPromise;
-      } catch {
-        // Ignore sweep error during shutdown.
+        await Promise.race([
+          this.activeSweepPromise.catch(() => undefined),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, boundedMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) {
+          clearTimeout(timer);
+        }
       }
     }
     if (this.directDataSourceInitPromise) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await this.directDataSourceInitPromise;
-      } catch {
-        // Ignore init error during teardown.
+        await Promise.race([
+          this.directDataSourceInitPromise.catch(() => undefined),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, boundedMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) {
+          clearTimeout(timer);
+        }
       }
       this.directDataSourceInitPromise = null;
     }
@@ -335,6 +355,8 @@ export class TechnologyUpdateSchedulerService
         idleTimeoutMillis: dbRuntime.idleTimeoutMillis,
         connectionTimeoutMillis: dbRuntime.connectionTimeoutMillis,
         statement_timeout: dbRuntime.statementTimeoutMs,
+        idle_in_transaction_session_timeout:
+          dbRuntime.idleInTransactionSessionTimeoutMs,
       },
       entities: [],
       migrations: [],
@@ -394,8 +416,9 @@ export class TechnologyUpdateSchedulerService
         return;
       }
       void this.runSweep().catch((err) => {
+        const sanitized = sanitizeErrorForLog(err);
         this.logger.warn(
-          `Hourly technology update sweep failed: ${err instanceof Error ? err.message : String(err)}`,
+          `Hourly technology update sweep failed: ${sanitized.name}: ${sanitized.message}`,
         );
       });
     }, DEFAULT_HOURLY_CHECK_INTERVAL_MS);
@@ -631,10 +654,9 @@ export class TechnologyUpdateSchedulerService
         learnerContext.deliveredSourceUrls ?? new Set<string>(),
       );
     } catch (error) {
+      const sanitized = sanitizeErrorForLog(error);
       this.logger.warn(
-        `Candidate technology update attempt aborted for user ${userId} on ${capturedLocalDate}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `Candidate technology update attempt aborted for user ${userId} on ${capturedLocalDate}: ${sanitized.name}: ${sanitized.message}`,
       );
       return {
         userId,

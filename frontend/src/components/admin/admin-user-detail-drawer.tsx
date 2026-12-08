@@ -260,20 +260,12 @@ function AdminUserDetailDrawerInner({
                   <UserStatusBadge status={detail.status} />
                 </div>
                 <dl className="grid grid-cols-1 gap-2 text-caption sm:grid-cols-2">
-                  <div>
+                  <div className="sm:col-span-2">
                     <dt className="text-text-tertiary">
-                      {t('admin.userDrawer.fields.email')}
+                      {t('admin.users.table.colContact')}
                     </dt>
                     <dd className="break-all font-medium text-text-primary">
-                      {detail.email?.trim() || '—'}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-text-tertiary">
-                      {t('admin.userDrawer.fields.phone')}
-                    </dt>
-                    <dd className="font-mono text-text-primary">
-                      {detail.phone?.trim() || '—'}
+                      {detail.contact_masked}
                     </dd>
                   </div>
                   <div>

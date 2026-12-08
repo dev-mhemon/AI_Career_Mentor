@@ -1,0 +1,285 @@
+# AI Career Mentor — Deployable Prometheus Alerting Rules (R38-OBS-001, C08 §19.1, R08)
+# Zero-cost self-hostable Prometheus/Alertmanager ruleset.
+# Note: End-to-end alert delivery to an external receiver (Slack/PagerDuty/Email)
+# requires funded staging/production Alertmanager deployment (R40).
+
+groups:
+  - name: ai_career_mentor_availability
+    interval: 30s
+    rules:
+      - alert: DependencyDatabaseNotReady
+        expr: acm_dependency_ready{dependency="database"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          component: database
+        annotations:
+          summary: "PostgreSQL readiness check failing"
+          description: "GET /ready reports database dependency unavailable for > 1 minute."
+          runbook: "docs/09-operations/runbooks/06-migration-failure-and-db-recovery.md"
+
+      - alert: DependencyQueueNotReady
+        expr: acm_dependency_ready{dependency="queue"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: worker
+        annotations:
+          summary: "Durable job queue consumer not ready"
+          description: "GET /ready reports PostgresJobQueueConsumer unavailable for > 2 minutes."
+          runbook: "docs/09-operations/runbooks/14-worker-failure-recovery.md"
+
+      - alert: DependencyRedisNotReady
+        expr: acm_dependency_ready{dependency="redis"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          component: redis
+        annotations:
+          summary: "Redis fail-closed dependency unavailable"
+          description: "Redis backing auth abuse controls, throttler, or idempotency is unreachable (fail-closed 503 active)."
+          runbook: "docs/09-operations/runbooks/07-redis-outage-recovery.md"
+
+      - alert: HttpServer5xxErrorRateHigh
+        expr: |
+          (
+            sum(rate(acm_http_requests_total{status_class="5xx"}[5m]))
+            /
+            clamp_min(sum(rate(acm_http_requests_total[5m])), 1e-6)
+          ) > 0.02
+        for: 5m
+        labels:
+          severity: critical
+          component: api
+        annotations:
+          summary: "HTTP 5xx error rate exceeds 2%"
+          description: "More than 2% of HTTP requests returned 5xx over the last 5 minutes."
+
+      - alert: HttpApiP95LatencyDegraded
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(acm_http_request_duration_ms_bucket[5m])) by (le)
+          ) > 1000
+        for: 5m
+        labels:
+          severity: warning
+          component: api
+        annotations:
+          summary: "API P95 latency exceeds 1000ms (C05 SLO)"
+          description: "Overall API P95 response latency exceeded 1000ms for 5 minutes."
+
+  - name: ai_career_mentor_ai_operations
+    interval: 30s
+    rules:
+      - alert: AiFailureRateWarning
+        expr: |
+          (
+            sum(rate(acm_ai_requests_total{status="failed"}[10m]))
+            /
+            clamp_min(sum(rate(acm_ai_requests_total[10m])), 1e-6)
+          ) > 0.02
+        for: 5m
+        labels:
+          severity: warning
+          component: ai
+        annotations:
+          summary: "AI failure rate > 2% (C08 §19.1 Warning)"
+          description: "AI request failure rate exceeded 2% over 10 minutes."
+          runbook: "docs/09-operations/runbooks/08-ai-provider-outage.md"
+
+      - alert: AiFailureRateCritical
+        expr: |
+          (
+            sum(rate(acm_ai_requests_total{status="failed"}[10m]))
+            /
+            clamp_min(sum(rate(acm_ai_requests_total[10m])), 1e-6)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          component: ai
+        annotations:
+          summary: "AI failure rate > 5% (C08 §19.1 Critical)"
+          description: "AI request failure rate exceeded 5% over 10 minutes."
+          runbook: "docs/09-operations/runbooks/08-ai-provider-outage.md"
+
+      - alert: AiFallbackRateWarning
+        expr: |
+          (
+            sum(rate(acm_ai_requests_total{fallback="true"}[10m]))
+            /
+            clamp_min(sum(rate(acm_ai_requests_total[10m])), 1e-6)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          component: ai
+        annotations:
+          summary: "AI fallback rate > 5% (C08 §19.1 Warning)"
+          description: "Primary AI model fallback rate exceeded 5% over 10 minutes."
+          runbook: "docs/09-operations/runbooks/08-ai-provider-outage.md"
+
+      - alert: AiFallbackRateCritical
+        expr: |
+          (
+            sum(rate(acm_ai_requests_total{fallback="true"}[10m]))
+            /
+            clamp_min(sum(rate(acm_ai_requests_total[10m])), 1e-6)
+          ) > 0.10
+        for: 5m
+        labels:
+          severity: critical
+          component: ai
+        annotations:
+          summary: "AI fallback rate > 10% (C08 §19.1 Critical)"
+          description: "Primary AI model fallback rate exceeded 10% over 10 minutes."
+          runbook: "docs/09-operations/runbooks/08-ai-provider-outage.md"
+
+      - alert: AiDailyBudgetCeilingUnconfigured
+        expr: acm_ai_daily_budget_configured == 0
+        for: 5m
+        labels:
+          severity: warning
+          component: ai
+        annotations:
+          summary: "ai_budget.daily_usd_ceiling is not configured (fail-closed throttling active)"
+          description: "Background AI generation tasks are fail-closed until an owner-approved USD ceiling is seeded."
+          runbook: "docs/09-operations/runbooks/09-ai-budget-exhaustion.md"
+
+      - alert: AiDailyBudgetUtilizationWarning
+        expr: |
+          (
+            acm_ai_daily_budget_configured == 1
+            and acm_ai_daily_budget_ceiling_usd > 0
+            and (acm_ai_daily_cost_burn_usd / acm_ai_daily_budget_ceiling_usd) >= 0.80
+            and (acm_ai_daily_cost_burn_usd / acm_ai_daily_budget_ceiling_usd) < 1.00
+          )
+        for: 2m
+        labels:
+          severity: warning
+          component: ai
+        annotations:
+          summary: "Daily AI spend reached >= 80% of configured ceiling (C08 §19.1 Warning)"
+          description: "Authoritative daily AI expenditure (committed + active/uncertain reservations) reached 80% of ai_budget.daily_usd_ceiling."
+          runbook: "docs/09-operations/runbooks/09-ai-budget-exhaustion.md"
+
+      - alert: AiDailyBudgetUtilizationCritical
+        expr: |
+          (
+            acm_ai_daily_budget_configured == 1
+            and acm_ai_daily_budget_ceiling_usd > 0
+            and (acm_ai_daily_cost_burn_usd / acm_ai_daily_budget_ceiling_usd) >= 1.00
+          )
+        for: 1m
+        labels:
+          severity: critical
+          component: ai
+        annotations:
+          summary: "Daily AI spend reached >= 100% of configured ceiling (C08 §19.1 Critical)"
+          description: "Authoritative daily AI expenditure reached 100% of ai_budget.daily_usd_ceiling; non-exempt background generation is throttled while interactive mentor chat and practice review remain available."
+          runbook: "docs/09-operations/runbooks/09-ai-budget-exhaustion.md"
+
+      - alert: AiLatencySyncP95High
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(acm_ai_request_duration_ms_bucket{mode="sync"}[5m])) by (le)
+          ) > 5000
+        for: 5m
+        labels:
+          severity: warning
+          component: ai
+        annotations:
+          summary: "Synchronous AI P95 latency exceeds 5s (C08 §19.1)"
+          description: "Synchronous AI requests exceeded 5000ms P95 latency over 5 minutes."
+          runbook: "docs/09-operations/runbooks/08-ai-provider-outage.md"
+
+      - alert: AiLatencyAsyncP95High
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(acm_ai_request_duration_ms_bucket{mode="async"}[15m])) by (le)
+          ) > 45000
+        for: 5m
+        labels:
+          severity: warning
+          component: ai
+        annotations:
+          summary: "Asynchronous AI P95 latency exceeds 45s (C08 §19.1)"
+          description: "Asynchronous AI generation jobs exceeded 45000ms P95 latency over 15 minutes."
+          runbook: "docs/09-operations/runbooks/14-worker-failure-recovery.md"
+
+      - alert: AiValidationFailureRateHigh
+        expr: |
+          (
+            sum(rate(acm_ai_validation_failures_total[15m]))
+            /
+            clamp_min(sum(rate(acm_ai_provider_attempts_total[15m])), 1e-6)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          component: ai
+        annotations:
+          summary: "AI output schema validation failure rate > 5% (C08 §19.1)"
+          description: "More than 5% of AI provider attempts failed strict output schema validation."
+          runbook: "docs/09-operations/runbooks/08-ai-provider-outage.md"
+
+      - alert: AiQueueDepthHigh
+        expr: acm_ai_queue_depth_pending > 50
+        for: 5m
+        labels:
+          severity: warning
+          component: worker
+        annotations:
+          summary: "Pending AI job queue depth exceeds 50 (C08 §19.1)"
+          description: "Durable PostgreSQL job queue backlog exceeded 50 queued jobs."
+          runbook: "docs/09-operations/runbooks/14-worker-failure-recovery.md"
+
+      - alert: AiUnknownPricingEventsDetected
+        expr: increase(acm_ai_unknown_pricing_events_total[15m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          component: ai
+        annotations:
+          summary: "AI model with unknown pricing detected (R39-REV-001)"
+          description: "One or more AI provider models lacked valid pricing metadata; fail-closed budget protection engaged."
+          runbook: "docs/09-operations/runbooks/09-ai-budget-exhaustion.md"
+
+      - alert: AiBudgetReservationOverrunDetected
+        expr: increase(acm_ai_budget_reservation_overruns_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          component: ai
+        annotations:
+          summary: "Verified AI expenditure exceeded pre-call budget reservation (R39-REV-001)"
+          description: "Actual provider expenditure exceeded the conservative budget reservation. Full verified expenditure was recorded without capping; inspect reconciliation ledger immediately."
+          runbook: "docs/09-operations/runbooks/09-ai-budget-exhaustion.md"
+
+  - name: ai_career_mentor_privacy_and_security
+    interval: 60s
+    rules:
+      - alert: RetentionPurgeLagExceeded24h
+        expr: acm_retention_purge_lag_seconds > 86400
+        for: 15m
+        labels:
+          severity: critical
+          component: privacy
+        annotations:
+          summary: "Privacy retention purge lag exceeds 24 hours (R08 / PRD §52)"
+          description: "Expired raw answers, mentor messages, or AI operational logs have remained unpurged for > 24 hours."
+          runbook: "docs/09-operations/runbooks/13-user-data-deletion.md"
+
+      - alert: AuthRateLimitingSpike
+        expr: sum(rate(acm_http_requests_total{route=~"/api/v1/auth/.*",status_class="4xx"}[5m])) > 2
+        for: 5m
+        labels:
+          severity: warning
+          component: security
+        annotations:
+          summary: "Elevated auth 4xx/429 rejection rate"
+          description: "Sustained spike in authentication rejections or rate-limit responses detected."
+          runbook: "docs/09-operations/runbooks/10-authentication-abuse-incident.md"

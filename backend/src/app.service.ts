@@ -6,13 +6,20 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { InjectThrottlerStorage } from '@nestjs/throttler';
 import { DataSource } from 'typeorm';
+import { MaintenanceSchedulerService } from './account/services/maintenance-scheduler.service.js';
+import { QuotaGuardService } from './ai/services/quota-guard.service.js';
+import { RedisThrottlerStorage } from './common/redis-throttler.storage.js';
 import { PostgresJobQueueConsumer } from './jobs/services/postgres-job-queue.consumer.js';
+import { MetricsService } from './observability/metrics.service.js';
+import { TechnologyUpdateSchedulerService } from './technology-update/services/technology-update-scheduler.service.js';
 
 export const HEALTH_CONTRACT_VERSION = '1.5.1';
 export const HEALTH_PROBE_TIMEOUT_MS = 2000;
 
 export type HealthCheckStatus = 'ok' | 'error';
+export type RedisReadinessStatus = 'ok' | 'error' | 'skipped_dev';
 
 export type HealthResponseDTO = {
   status: 'ok' | 'unavailable';
@@ -21,6 +28,22 @@ export type HealthResponseDTO = {
   checks: {
     database: HealthCheckStatus;
     queue: HealthCheckStatus;
+  };
+};
+
+export type ReadinessResponseDTO = {
+  status: 'ready' | 'not_ready';
+  version: string;
+  time: string;
+  checks: {
+    database: HealthCheckStatus;
+    queue: HealthCheckStatus;
+    redis: RedisReadinessStatus;
+  };
+  operational: {
+    daily_budget_configured: boolean;
+    maintenance_enabled: boolean;
+    tech_update_scheduler_enabled: boolean;
   };
 };
 
@@ -37,6 +60,21 @@ export class AppService implements OnApplicationBootstrap {
     @Optional()
     @Inject(PostgresJobQueueConsumer)
     private readonly jobQueueConsumer?: PostgresJobQueueConsumer,
+    @Optional()
+    @InjectThrottlerStorage()
+    private readonly throttlerStorage?: unknown,
+    @Optional()
+    @Inject(QuotaGuardService)
+    private readonly quotaGuard?: QuotaGuardService,
+    @Optional()
+    @Inject(MaintenanceSchedulerService)
+    private readonly maintenanceScheduler?: MaintenanceSchedulerService,
+    @Optional()
+    @Inject(TechnologyUpdateSchedulerService)
+    private readonly techUpdateScheduler?: TechnologyUpdateSchedulerService,
+    @Optional()
+    @Inject(MetricsService)
+    private readonly metrics?: MetricsService,
   ) {}
 
   async onApplicationBootstrap() {
@@ -193,6 +231,87 @@ export class AppService implements OnApplicationBootstrap {
     };
 
     if (!healthy) {
+      throw new ServiceUnavailableException(payload);
+    }
+
+    return payload;
+  }
+
+  private async checkRedis(): Promise<RedisReadinessStatus> {
+    const storage = this.throttlerStorage as
+      Partial<Pick<RedisThrottlerStorage, 'ping'>> | undefined;
+    if (!storage || typeof storage.ping !== 'function') {
+      return 'skipped_dev';
+    }
+    return storage.ping();
+  }
+
+  /**
+   * Executes deep operational readiness checks (`GET /ready`, `R38-OBS-002`):
+   * - PostgreSQL database connectivity (`database`)
+   * - Durable job queue consumer liveness + queue readability (`queue`)
+   * - Fail-closed Redis connectivity (`redis`)
+   * - Non-secret operational status flags (`daily_budget_configured`, schedulers)
+   */
+  async getReadiness(): Promise<ReadinessResponseDTO> {
+    const [database, probedQueue, redis, budgetStatus] = await Promise.all([
+      this.checkDatabase(),
+      this.checkQueue(),
+      this.checkRedis(),
+      this.quotaGuard
+        ? this.quotaGuard.getBudgetReadinessStatus().catch(() => ({
+            dailyCeilingConfigured: false,
+            monthlyCeilingConfigured: false,
+          }))
+        : Promise.resolve({
+            dailyCeilingConfigured: false,
+            monthlyCeilingConfigured: false,
+          }),
+    ]);
+
+    let queue: HealthCheckStatus = probedQueue;
+    if (queue === 'ok' && !this.isQueueConsumerReady()) {
+      queue = 'error';
+    }
+
+    this.metrics?.setDependencyReady('database', database === 'ok');
+    this.metrics?.setDependencyReady('queue', queue === 'ok');
+    this.metrics?.setDependencyReady('redis', redis !== 'error');
+    this.metrics?.setDailyBudgetConfigured(budgetStatus.dailyCeilingConfigured);
+    if (
+      this.metrics &&
+      this.quotaGuard &&
+      typeof this.quotaGuard.refreshOperationalBudgetMetrics === 'function'
+    ) {
+      await this.quotaGuard
+        .refreshOperationalBudgetMetrics()
+        .catch(() => undefined);
+    }
+
+    const ready =
+      database === 'ok' &&
+      queue === 'ok' &&
+      (redis === 'ok' || redis === 'skipped_dev');
+
+    const payload: ReadinessResponseDTO = {
+      status: ready ? 'ready' : 'not_ready',
+      version: HEALTH_CONTRACT_VERSION,
+      time: new Date().toISOString(),
+      checks: {
+        database,
+        queue,
+        redis,
+      },
+      operational: {
+        daily_budget_configured: budgetStatus.dailyCeilingConfigured,
+        maintenance_enabled: Boolean(this.maintenanceScheduler?.enabled),
+        tech_update_scheduler_enabled: Boolean(
+          this.techUpdateScheduler?.schedulerEnabled,
+        ),
+      },
+    };
+
+    if (!ready) {
       throw new ServiceUnavailableException(payload);
     }
 

@@ -340,27 +340,49 @@ describe('VercelAiProviderAdapter (C08 D-AI-01 Vercel AI SDK + @ai-sdk/google)',
     expect(roadmapCall.providerOptions).toBeUndefined();
   });
 
-  it('extracts fallback token counts from outputTokenDetails or length estimates when total usage fields are absent', async () => {
-    generateTextMock.mockResolvedValueOnce({
-      text: JSON.stringify({ ok: true }),
-      output: { ok: true },
-      usage: {
-        inputTokens: undefined,
-        outputTokens: undefined,
-        outputTokenDetails: {
-          textTokens: 30,
-          reasoningTokens: 12,
+  it('extracts verified outputTokenDetails when inputTokens is present, and marks partial usage unverified without fabricating character-length estimates (R39-REV-001)', async () => {
+    generateTextMock
+      .mockResolvedValueOnce({
+        text: JSON.stringify({ ok: true }),
+        output: { ok: true },
+        usage: {
+          inputTokens: 100,
+          outputTokens: undefined,
+          outputTokenDetails: {
+            textTokens: 30,
+            reasoningTokens: 12,
+          },
         },
-      },
-    });
+      })
+      .mockResolvedValueOnce({
+        text: JSON.stringify({ ok: true }),
+        output: { ok: true },
+        usage: {
+          inputTokens: undefined,
+          outputTokens: undefined,
+          outputTokenDetails: {
+            textTokens: 30,
+            reasoningTokens: 12,
+          },
+        },
+      });
 
     const adapter = new VercelAiProviderAdapter({
       apiKey: 'test-fake-google-key',
       allowedMode: 'real_user',
     });
-    const res = await adapter.invoke(makeRequest());
-    expect(res.inputUnits).toBeGreaterThan(0);
-    expect(res.outputUnits).toBe(42);
+
+    const verified = await adapter.invoke(makeRequest());
+    expect(verified.usageVerified).toBe(true);
+    expect(verified.inputUnits).toBe(100);
+    expect(verified.outputUnits).toBe(42);
+    expect(verified.reasoningUnits).toBe(12);
+
+    const partial = await adapter.invoke(makeRequest());
+    expect(partial.usageVerified).toBe(false);
+    expect(partial.usageVerificationReason).toBe('partial_usage');
+    expect(partial.inputUnits).toBe(0);
+    expect(partial.outputUnits).toBe(0);
   });
 
   it('strips raw and fenced JSON cleanly via stripMarkdownJsonFences', () => {

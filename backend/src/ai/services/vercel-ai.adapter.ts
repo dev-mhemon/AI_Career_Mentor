@@ -21,6 +21,7 @@ import {
   type ProviderAdapter,
   type ProviderInvocationRequest,
   type ProviderInvocationResult,
+  type UsageVerificationFailureReason,
 } from './provider.adapter.js';
 
 export type LiveExecutionMode = 'real_user' | 'synthetic_live';
@@ -244,8 +245,29 @@ export function buildLanguageDirective(
   }
 }
 
+export interface CanonicalProviderRequestInput {
+  task: AiTask;
+  language: UiLanguage;
+  systemPrompt: string;
+  userEnvelope: string;
+  outputSchemaId: string;
+  maxOutputUnits: number;
+}
+
+export interface CanonicalProviderRequest {
+  task: AiTask;
+  language: UiLanguage;
+  outputSchemaId: string;
+  systemInstruction: string;
+  userEnvelope: string;
+  maxOutputTokens: number;
+}
+
 export function buildSystemInstruction(
-  request: ProviderInvocationRequest,
+  request: Pick<
+    ProviderInvocationRequest,
+    'systemPrompt' | 'outputSchemaId' | 'language' | 'task'
+  >,
 ): string {
   return [
     request.systemPrompt.trim(),
@@ -254,6 +276,23 @@ export function buildSystemInstruction(
     TASK_JSON_CONTRACTS[request.task],
     'Output strictly raw JSON with no markdown code fences or surrounding commentary.',
   ].join('\n\n');
+}
+
+/**
+ * Single canonical provider-request construction path shared by conservative cost estimation,
+ * budget reservation, provider invocation, and usage reconciliation (`R39-REV-001`).
+ */
+export function buildCanonicalProviderRequest(
+  input: CanonicalProviderRequestInput,
+): CanonicalProviderRequest {
+  return {
+    task: input.task,
+    language: input.language,
+    outputSchemaId: input.outputSchemaId,
+    systemInstruction: buildSystemInstruction(input),
+    userEnvelope: input.userEnvelope,
+    maxOutputTokens: Math.max(1, Math.trunc(input.maxOutputUnits)),
+  };
 }
 
 /**
@@ -482,21 +521,60 @@ export function extractProviderRetryAfterMs(
   return undefined;
 }
 
-const TRANSIENT_NETWORK_ERROR_PATTERN =
-  /\b(?:ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_SOCKET|fetch\s+failed|socket\s+hang\s+up|network\s+error|connection\s+reset)\b/i;
+const PRE_DISPATCH_DNS_CODES: ReadonlySet<string> = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_NONAME',
+  'EAI_FAIL',
+  'EAI_NODATA',
+]);
 
-function isTransientNetworkError(error: unknown, depth = 0): boolean {
+const PRE_DISPATCH_CONNECT_CODES: ReadonlySet<string> = new Set([
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+const PRE_DISPATCH_TLS_HANDSHAKE_CODES: ReadonlySet<string> = new Set([
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'ERR_SSL_WRONG_VERSION_NUMBER',
+  'ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE',
+  'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION',
+  'ERR_SSL_NO_PROTOCOLS_AVAILABLE',
+  'ERR_SSL_UNSUPPORTED_PROTOCOL',
+]);
+
+const PRE_DISPATCH_NETWORK_ERROR_PATTERN =
+  /\b(?:ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|ERR_TLS_CERT_ALTNAME_INVALID|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|ERR_TLS_HANDSHAKE_TIMEOUT|ERR_SSL_WRONG_VERSION_NUMBER|ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE|ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION|ERR_SSL_NO_PROTOCOLS_AVAILABLE|ERR_SSL_UNSUPPORTED_PROTOCOL)\b/i;
+
+const GENERIC_EPROTO_PATTERN = /\bEPROTO\b/i;
+
+const TRANSIENT_NETWORK_ERROR_PATTERN =
+  /\b(?:ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE|EPROTO|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_SOCKET|fetch\s+failed|socket\s+hang\s+up|network\s+error|connection\s+reset)\b/i;
+
+function matchesNetworkPattern(
+  error: unknown,
+  pattern: RegExp,
+  depth = 0,
+): boolean {
   if (depth > 4 || !error) {
     return false;
   }
   if (error instanceof Error) {
-    if (
-      TRANSIENT_NETWORK_ERROR_PATTERN.test(`${error.name} ${error.message}`)
-    ) {
+    if (pattern.test(`${error.name} ${error.message}`)) {
       return true;
     }
     const cause = (error as { cause?: unknown }).cause;
-    if (cause && isTransientNetworkError(cause, depth + 1)) {
+    if (cause && matchesNetworkPattern(cause, pattern, depth + 1)) {
       return true;
     }
   }
@@ -504,24 +582,162 @@ function isTransientNetworkError(error: unknown, depth = 0): boolean {
     const rec = error as Record<string, unknown>;
     for (const field of ['code', 'errno', 'message', 'name']) {
       const val = rec[field];
-      if (
-        typeof val === 'string' &&
-        TRANSIENT_NETWORK_ERROR_PATTERN.test(val)
-      ) {
+      if (typeof val === 'string' && pattern.test(val)) {
         return true;
       }
     }
-    if (rec.cause && isTransientNetworkError(rec.cause, depth + 1)) {
+    if (rec.cause && matchesNetworkPattern(rec.cause, pattern, depth + 1)) {
       return true;
     }
   }
   return false;
 }
 
+function hasPreDispatchTransportEvidence(error: unknown, depth = 0): boolean {
+  if (depth > 4 || !error || typeof error !== 'object') {
+    return false;
+  }
+  if (extractHttpStatus(error) !== undefined) {
+    return false;
+  }
+  const rec = error as Record<string, unknown>;
+  const rawCode =
+    typeof rec.code === 'string'
+      ? rec.code.trim().toUpperCase()
+      : typeof rec.errno === 'string'
+        ? rec.errno.trim().toUpperCase()
+        : '';
+  const rawSyscall =
+    typeof rec.syscall === 'string' ? rec.syscall.trim().toLowerCase() : '';
+
+  // P6-F5: Generic EPROTO does NOT prove failure happened before HTTP dispatch;
+  // it MUST fail closed to ambiguous_outcome unless a nested/specific confirmed
+  // pre-dispatch handshake/connect code is present.
+  if (rawCode === 'EPROTO') {
+    return rec.cause
+      ? hasPreDispatchTransportEvidence(rec.cause, depth + 1)
+      : false;
+  }
+
+  if (
+    PRE_DISPATCH_DNS_CODES.has(rawCode) ||
+    PRE_DISPATCH_CONNECT_CODES.has(rawCode) ||
+    PRE_DISPATCH_TLS_HANDSHAKE_CODES.has(rawCode)
+  ) {
+    return true;
+  }
+
+  // Transport-phase syscall evidence: getaddrinfo (DNS) or connect (TCP handshake)
+  if (
+    rawSyscall === 'getaddrinfo' &&
+    (rawCode === '' || PRE_DISPATCH_DNS_CODES.has(rawCode))
+  ) {
+    return true;
+  }
+  if (
+    rawSyscall === 'connect' &&
+    (PRE_DISPATCH_CONNECT_CODES.has(rawCode) || rawCode === 'ETIMEDOUT')
+  ) {
+    return true;
+  }
+
+  if (rec.cause && hasPreDispatchTransportEvidence(rec.cause, depth + 1)) {
+    return true;
+  }
+
+  // Fallback for wrapped fetch/SDK errors that preserve an explicit confirmed pre-dispatch
+  // error code in message without generic EPROTO ambiguity.
+  if (error instanceof Error) {
+    const text = `${error.name} ${error.message}`;
+    if (
+      GENERIC_EPROTO_PATTERN.test(text) &&
+      !PRE_DISPATCH_NETWORK_ERROR_PATTERN.test(text)
+    ) {
+      return false;
+    }
+    if (PRE_DISPATCH_NETWORK_ERROR_PATTERN.test(text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true ONLY for DNS/TCP-connect/TLS handshake failures with reliable evidence that
+ * the failure occurred BEFORE the HTTP request was dispatched to the upstream provider (`P5-005`, `P6-F5`).
+ * Generic `EPROTO` and post-dispatch socket/protocol errors return `false` (`ambiguous_outcome`).
+ */
+export function isPreDispatchNetworkError(error: unknown): boolean {
+  return hasPreDispatchTransportEvidence(error);
+}
+
+function isTransientNetworkError(error: unknown): boolean {
+  return matchesNetworkPattern(error, TRANSIENT_NETWORK_ERROR_PATTERN);
+}
+
+function formatProviderDisplayLabel(providerKey?: string): string {
+  switch ((providerKey ?? '').trim().toLowerCase()) {
+    case 'openai':
+      return 'OpenAI';
+    case 'anthropic':
+      return 'Anthropic';
+    case 'google':
+    case 'google_synthetic_live':
+    case '':
+      return 'Google Gemini';
+    default:
+      return providerKey!.trim();
+  }
+}
+
+interface ExtractedErrorUsage {
+  usageVerified: boolean;
+  usageUnits?: { inputUnits: number; outputUnits: number };
+  reason?: UsageVerificationFailureReason;
+}
+
+/**
+ * Validates provider usage reported on an error payload (`P4-001`, `P5-001`).
+ * NEVER substitutes zero for a missing input or output component and NEVER accepts
+ * zero input tokens on a non-empty paid request as verified zero-cost usage.
+ */
+function extractReportedBillableUsage(
+  usage: Partial<LanguageModelUsage> | undefined,
+  providerKey?: string,
+  hasOutputContent = false,
+): ExtractedErrorUsage {
+  const verified = verifyProviderUsage(usage, {
+    providerKey,
+    requirePositiveInput: providerKey !== 'synthetic',
+    hasOutputContent,
+  });
+  if (!verified.usageVerified) {
+    return {
+      usageVerified: false,
+      reason: verified.reason,
+    };
+  }
+  if (verified.inputUnits === 0 && verified.outputUnits === 0) {
+    // Only reachable for offline synthetic provider; never for real paid requests.
+    return {
+      usageVerified: true,
+    };
+  }
+  return {
+    usageVerified: true,
+    usageUnits: {
+      inputUnits: verified.inputUnits,
+      outputUnits: verified.outputUnits,
+    },
+  };
+}
+
 function mapVercelAiError(
   error: unknown,
   timedOut: boolean,
   nowMs = Date.now(),
+  providerKey?: string,
+  latencyMs?: number,
 ): ProviderInvocationError {
   if (error instanceof ProviderInvocationError) {
     return error;
@@ -532,25 +748,48 @@ function mapVercelAiError(
     return unwrapped;
   }
 
+  const providerLabel = formatProviderDisplayLabel(providerKey);
   const retryAfterMs = extractProviderRetryAfterMs(unwrapped, nowMs);
 
   if (timedOut || isAbortError(unwrapped)) {
     return new ProviderInvocationError(
       'timeout',
-      'Google Gemini provider request timed out',
+      `${providerLabel} provider request timed out`,
       504,
       undefined,
-      { classification: 'timeout', retryAfterMs },
+      {
+        classification: 'timeout',
+        billingOutcome: 'ambiguous_outcome',
+        retryAfterMs,
+        latencyMs,
+      },
     );
   }
 
   if (NoObjectGeneratedError.isInstance(unwrapped)) {
+    const hasMalformedText =
+      typeof unwrapped.text === 'string' && unwrapped.text.trim().length > 0;
+    const reportedUsage = extractReportedBillableUsage(
+      unwrapped.usage,
+      providerKey,
+      hasMalformedText,
+    );
     return new ProviderInvocationError(
       'provider_error',
-      'Google Gemini provider returned malformed JSON',
+      `${providerLabel} provider returned malformed JSON`,
       502,
       undefined,
-      { classification: 'provider_5xx' },
+      {
+        classification: 'provider_5xx',
+        billingOutcome:
+          reportedUsage.usageVerified && reportedUsage.usageUnits
+            ? 'verified_billable_success'
+            : 'ambiguous_outcome',
+        usageUnits: reportedUsage.usageUnits,
+        usageVerified: reportedUsage.usageVerified,
+        usageVerificationReason: reportedUsage.reason,
+        latencyMs,
+      },
     );
   }
 
@@ -560,20 +799,33 @@ function mapVercelAiError(
   if (status === 429 || /RESOURCE_EXHAUSTED|RATE_LIMIT/i.test(text)) {
     return new ProviderInvocationError(
       'rate_limit',
-      'Google Gemini provider rate limit reached',
+      `${providerLabel} provider rate limit reached`,
       429,
       undefined,
-      { classification: 'rate_limit', retryAfterMs },
+      {
+        classification: 'rate_limit',
+        billingOutcome: 'confirmed_non_billable',
+        retryAfterMs,
+        latencyMs,
+      },
     );
   }
 
   if (status === 503 || /\bUNAVAILABLE\b|OVERLOADED/i.test(text)) {
+    // P5-005: Generic HTTP 503 after dispatch does NOT prove non-billing across all providers.
+    // Classify as `ambiguous_outcome` so the gateway retains `billing_unknown` and blocks
+    // unsafe automatic paid fallback unless a provider explicitly guarantees non-billing.
     return new ProviderInvocationError(
       'rate_limit',
-      'Google Gemini provider temporarily unavailable',
+      `${providerLabel} provider temporarily unavailable`,
       503,
       undefined,
-      { classification: 'provider_unavailable', retryAfterMs },
+      {
+        classification: 'provider_unavailable',
+        billingOutcome: 'ambiguous_outcome',
+        retryAfterMs,
+        latencyMs,
+      },
     );
   }
 
@@ -584,10 +836,14 @@ function mapVercelAiError(
   ) {
     return new ProviderInvocationError(
       'provider_error',
-      'Google Gemini provider authentication failed',
+      `${providerLabel} provider authentication failed`,
       status ?? 401,
       undefined,
-      { classification: 'auth_error' },
+      {
+        classification: 'auth_error',
+        billingOutcome: 'confirmed_non_billable',
+        latencyMs,
+      },
     );
   }
 
@@ -598,96 +854,348 @@ function mapVercelAiError(
   ) {
     return new ProviderInvocationError(
       'provider_error',
-      'Google Gemini provider rejected invalid request',
+      `${providerLabel} provider rejected invalid request`,
       status ?? 400,
       undefined,
-      { classification: 'invalid_request' },
+      {
+        classification: 'invalid_request',
+        billingOutcome: 'confirmed_non_billable',
+        latencyMs,
+      },
     );
   }
 
   if (status === 408 || status === 504 || /DEADLINE_EXCEEDED/i.test(text)) {
     return new ProviderInvocationError(
       'timeout',
-      'Google Gemini provider request timed out',
+      `${providerLabel} provider request timed out`,
       504,
       undefined,
-      { classification: 'timeout', retryAfterMs },
+      {
+        classification: 'timeout',
+        billingOutcome: 'ambiguous_outcome',
+        retryAfterMs,
+        latencyMs,
+      },
+    );
+  }
+
+  if (status === undefined && isPreDispatchNetworkError(unwrapped)) {
+    return new ProviderInvocationError(
+      'provider_error',
+      `${providerLabel} provider pre-dispatch network failure`,
+      502,
+      undefined,
+      {
+        classification: 'network_error',
+        billingOutcome: 'pre_dispatch_non_billable',
+        retryAfterMs,
+        latencyMs,
+      },
     );
   }
 
   if (status === undefined && isTransientNetworkError(unwrapped)) {
     return new ProviderInvocationError(
       'provider_error',
-      'Google Gemini provider transient network failure',
+      `${providerLabel} provider transient network failure`,
       502,
       undefined,
-      { classification: 'network_error', retryAfterMs },
+      {
+        classification: 'network_error',
+        billingOutcome: 'ambiguous_outcome',
+        retryAfterMs,
+        latencyMs,
+      },
     );
   }
 
   return new ProviderInvocationError(
     'provider_error',
-    'Google Gemini provider invocation failed',
+    `${providerLabel} provider invocation failed`,
     status ?? 502,
     undefined,
-    { classification: 'provider_5xx' },
+    {
+      classification: 'provider_5xx',
+      billingOutcome: 'ambiguous_outcome',
+      latencyMs,
+    },
   );
 }
 
-function extractUsageUnits(
-  usage: Partial<LanguageModelUsage> | undefined,
-  systemInstructionLength: number,
-  userEnvelopeLength: number,
-  serializedOutputLength: number,
-): { inputUnits: number; outputUnits: number } {
-  const rawInput = usage?.inputTokens;
-  const inputUnits =
-    typeof rawInput === 'number' && Number.isFinite(rawInput) && rawInput >= 0
-      ? Math.trunc(rawInput)
-      : Math.max(
-          1,
-          Math.ceil((systemInstructionLength + userEnvelopeLength) / 4),
-        );
-
-  const rawOutput = usage?.outputTokens;
-  if (
-    typeof rawOutput === 'number' &&
-    Number.isFinite(rawOutput) &&
-    rawOutput >= 0
-  ) {
-    return { inputUnits, outputUnits: Math.trunc(rawOutput) };
-  }
-
-  const textTokens = usage?.outputTokenDetails?.textTokens;
-  const reasoningTokens = usage?.outputTokenDetails?.reasoningTokens;
-  const validText =
-    typeof textTokens === 'number' &&
-    Number.isFinite(textTokens) &&
-    textTokens >= 0
-      ? Math.trunc(textTokens)
-      : undefined;
-  const validReasoning =
-    typeof reasoningTokens === 'number' &&
-    Number.isFinite(reasoningTokens) &&
-    reasoningTokens >= 0
-      ? Math.trunc(reasoningTokens)
-      : 0;
-
-  const outputUnits =
-    validText !== undefined
-      ? validText + validReasoning
-      : Math.max(1, Math.ceil(serializedOutputLength / 4)) + validReasoning;
-
-  return { inputUnits, outputUnits };
+export interface VerifyProviderUsageOptions {
+  providerKey?: string;
+  /** Require strictly positive inputTokens for non-empty paid requests (default: true for non-synthetic providers). */
+  requirePositiveInput?: boolean;
+  /** True when the provider returned non-empty output text/object (rejects outputTokens === 0 when true). */
+  hasOutputContent?: boolean;
 }
 
-function parseJsonResponseText(rawText: string): unknown {
+export interface VerifiedProviderUsage {
+  usageVerified: boolean;
+  reason?: UsageVerificationFailureReason;
+  inputUnits: number;
+  outputUnits: number;
+  reasoningUnits?: number;
+  cachedInputUnits?: number;
+}
+
+function isValidNonNegativeInteger(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    Number.isSafeInteger(value) &&
+    value >= 0
+  );
+}
+
+/**
+ * Strictly validates provider usage metadata without EVER fabricating token counts from
+ * character length heuristics (`R39-REV-001`, `P4-001`, `P5-001`).
+ *
+ * Enforces:
+ * - Complete safe non-negative integer `inputTokens` AND `outputTokens` (never substitutes 0 for missing components).
+ * - Strictly positive `inputTokens > 0` for non-empty paid provider requests (`zero_input_usage` -> unverified).
+ * - Explicit `outputTokens === 0` permitted ONLY when reported explicitly AND response semantics support empty output
+ *   (rejected as `zero_output_with_content` when non-empty output content was produced).
+ * - Consistent `outputTokenDetails` (`textTokens` + `reasoningTokens`) without double-counting or negative drift.
+ * - Valid `cachedInputTokens` relationship (`0 <= cachedInputTokens <= inputTokens`).
+ * - Exact `totalTokens` reconciliation (`totalTokens === inputUnits + outputUnits`).
+ */
+export function verifyProviderUsage(
+  usage: Partial<LanguageModelUsage> | undefined,
+  providerKeyOrOptions?: string | VerifyProviderUsageOptions,
+): VerifiedProviderUsage {
+  const opts: VerifyProviderUsageOptions =
+    typeof providerKeyOrOptions === 'string'
+      ? { providerKey: providerKeyOrOptions }
+      : (providerKeyOrOptions ?? {});
+  const isSynthetic = opts.providerKey === 'synthetic';
+  const requirePositiveInput = opts.requirePositiveInput ?? !isSynthetic;
+  const hasOutputContent = opts.hasOutputContent === true;
+
+  if (!usage || typeof usage !== 'object') {
+    return {
+      usageVerified: false,
+      reason: 'missing_usage',
+      inputUnits: 0,
+      outputUnits: 0,
+    };
+  }
+
+  const rawInput = usage.inputTokens;
+  const rawOutput = usage.outputTokens;
+  const rawTextTokens = usage.outputTokenDetails?.textTokens;
+  const rawReasoningTokens = usage.outputTokenDetails?.reasoningTokens;
+  const rawCachedInputTokens =
+    (usage as { inputTokenDetails?: { cacheReadTokens?: unknown } })
+      .inputTokenDetails?.cacheReadTokens ??
+    (usage as { cachedInputTokens?: unknown }).cachedInputTokens;
+  const rawTotalTokens = (usage as { totalTokens?: unknown }).totalTokens;
+
+  const hasAnyInputField = rawInput !== undefined && rawInput !== null;
+  const hasAnyOutputField =
+    (rawOutput !== undefined && rawOutput !== null) ||
+    (rawTextTokens !== undefined && rawTextTokens !== null);
+
+  if (!hasAnyInputField && !hasAnyOutputField) {
+    return {
+      usageVerified: false,
+      reason: 'missing_usage',
+      inputUnits: 0,
+      outputUnits: 0,
+    };
+  }
+
+  if (!hasAnyInputField || !hasAnyOutputField) {
+    return {
+      usageVerified: false,
+      reason: 'partial_usage',
+      inputUnits: 0,
+      outputUnits: 0,
+    };
+  }
+
+  if (!isValidNonNegativeInteger(rawInput)) {
+    return {
+      usageVerified: false,
+      reason: 'invalid_usage',
+      inputUnits: 0,
+      outputUnits: 0,
+    };
+  }
+
+  let outputUnits: number | undefined;
+  let reasoningUnits: number | undefined;
+
+  if (rawReasoningTokens !== undefined && rawReasoningTokens !== null) {
+    if (!isValidNonNegativeInteger(rawReasoningTokens)) {
+      return {
+        usageVerified: false,
+        reason: 'invalid_reasoning_breakdown',
+        inputUnits: 0,
+        outputUnits: 0,
+      };
+    }
+    reasoningUnits = rawReasoningTokens;
+  }
+
+  if (rawOutput !== undefined && rawOutput !== null) {
+    if (!isValidNonNegativeInteger(rawOutput)) {
+      return {
+        usageVerified: false,
+        reason: 'invalid_usage',
+        inputUnits: 0,
+        outputUnits: 0,
+      };
+    }
+    outputUnits = rawOutput;
+    if (rawTextTokens !== undefined && rawTextTokens !== null) {
+      if (!isValidNonNegativeInteger(rawTextTokens)) {
+        return {
+          usageVerified: false,
+          reason: 'invalid_reasoning_breakdown',
+          inputUnits: 0,
+          outputUnits: 0,
+        };
+      }
+      const reasoning = reasoningUnits ?? 0;
+      const combinedDetails = rawTextTokens + reasoning;
+      if (rawOutput === combinedDetails) {
+        // Provider already included reasoningTokens in outputTokens (no double counting).
+        outputUnits = combinedDetails;
+      } else if (rawOutput === rawTextTokens && reasoning > 0) {
+        // Provider reported reasoningTokens separately from outputTokens.
+        outputUnits = combinedDetails;
+      } else {
+        // Inconsistent text/reasoning breakdown (neither sum nor text-only match).
+        return {
+          usageVerified: false,
+          reason: 'invalid_reasoning_breakdown',
+          inputUnits: 0,
+          outputUnits: 0,
+        };
+      }
+    } else if (reasoningUnits !== undefined && reasoningUnits > rawOutput) {
+      // Reasoning tokens cannot exceed outputTokens when textTokens breakdown is absent.
+      return {
+        usageVerified: false,
+        reason: 'invalid_reasoning_breakdown',
+        inputUnits: 0,
+        outputUnits: 0,
+      };
+    }
+  } else if (rawTextTokens !== undefined && rawTextTokens !== null) {
+    if (!isValidNonNegativeInteger(rawTextTokens)) {
+      return {
+        usageVerified: false,
+        reason: 'invalid_reasoning_breakdown',
+        inputUnits: 0,
+        outputUnits: 0,
+      };
+    }
+    outputUnits = rawTextTokens + (reasoningUnits ?? 0);
+  }
+
+  if (outputUnits === undefined) {
+    return {
+      usageVerified: false,
+      reason: 'partial_usage',
+      inputUnits: 0,
+      outputUnits: 0,
+    };
+  }
+
+  let cachedInputUnits: number | undefined;
+  if (rawCachedInputTokens !== undefined && rawCachedInputTokens !== null) {
+    if (
+      !isValidNonNegativeInteger(rawCachedInputTokens) ||
+      rawCachedInputTokens > rawInput
+    ) {
+      return {
+        usageVerified: false,
+        reason: 'invalid_cached_tokens',
+        inputUnits: 0,
+        outputUnits: 0,
+      };
+    }
+    cachedInputUnits = rawCachedInputTokens;
+  }
+
+  if (rawTotalTokens !== undefined && rawTotalTokens !== null) {
+    if (!isValidNonNegativeInteger(rawTotalTokens)) {
+      return {
+        usageVerified: false,
+        reason: 'inconsistent_total',
+        inputUnits: 0,
+        outputUnits: 0,
+      };
+    }
+    const expectedTotal = rawInput + outputUnits;
+    if (rawTotalTokens !== expectedTotal) {
+      return {
+        usageVerified: false,
+        reason: 'inconsistent_total',
+        inputUnits: 0,
+        outputUnits: 0,
+      };
+    }
+  }
+
+  // P5-001: A non-empty paid provider request CANNOT legitimately consume 0 input tokens.
+  if (requirePositiveInput && rawInput === 0) {
+    return {
+      usageVerified: false,
+      reason: 'zero_input_usage',
+      inputUnits: 0,
+      outputUnits: 0,
+    };
+  }
+
+  // P5-001: Explicit zero output tokens is valid ONLY when the response semantics support
+  // zero output (not when the provider returned non-empty generated output content).
+  if (!isSynthetic && hasOutputContent && outputUnits === 0) {
+    return {
+      usageVerified: false,
+      reason: 'zero_output_with_content',
+      inputUnits: 0,
+      outputUnits: 0,
+    };
+  }
+
+  return {
+    usageVerified: true,
+    inputUnits: rawInput,
+    outputUnits,
+    ...(reasoningUnits !== undefined ? { reasoningUnits } : {}),
+    ...(cachedInputUnits !== undefined ? { cachedInputUnits } : {}),
+  };
+}
+
+function parseJsonResponseText(
+  rawText: string,
+  providerKey?: string,
+  reportedUsage?: ExtractedErrorUsage,
+  latencyMs?: number,
+): unknown {
+  const providerLabel = formatProviderDisplayLabel(providerKey);
   const cleaned = stripMarkdownJsonFences(rawText);
   if (!cleaned) {
     throw new ProviderInvocationError(
       'provider_error',
-      'Google Gemini provider returned empty response',
+      `${providerLabel} provider returned empty response`,
       502,
+      undefined,
+      {
+        billingOutcome:
+          reportedUsage?.usageVerified && reportedUsage?.usageUnits
+            ? 'verified_billable_success'
+            : 'ambiguous_outcome',
+        usageUnits: reportedUsage?.usageUnits,
+        usageVerified: reportedUsage?.usageVerified,
+        usageVerificationReason: reportedUsage?.reason,
+        latencyMs,
+      },
     );
   }
   try {
@@ -695,8 +1203,19 @@ function parseJsonResponseText(rawText: string): unknown {
   } catch {
     throw new ProviderInvocationError(
       'provider_error',
-      'Google Gemini provider returned malformed JSON',
+      `${providerLabel} provider returned malformed JSON`,
       502,
+      undefined,
+      {
+        billingOutcome:
+          reportedUsage?.usageVerified && reportedUsage?.usageUnits
+            ? 'verified_billable_success'
+            : 'ambiguous_outcome',
+        usageUnits: reportedUsage?.usageUnits,
+        usageVerified: reportedUsage?.usageVerified,
+        usageVerificationReason: reportedUsage?.reason,
+        latencyMs,
+      },
     );
   }
 }
@@ -760,7 +1279,11 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
           'Google AI provider credentials are not configured',
           503,
           undefined,
-          { classification: 'auth_error', providerScoped: true },
+          {
+            classification: 'auth_error',
+            billingOutcome: 'pre_dispatch_non_billable',
+            providerScoped: true,
+          },
         );
       }
       return {
@@ -784,7 +1307,11 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
           'OpenAI provider credentials are not configured',
           503,
           undefined,
-          { classification: 'auth_error', providerScoped: true },
+          {
+            classification: 'auth_error',
+            billingOutcome: 'pre_dispatch_non_billable',
+            providerScoped: true,
+          },
         );
       }
       return {
@@ -800,7 +1327,11 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
           'Anthropic provider credentials are not configured',
           503,
           undefined,
-          { classification: 'auth_error', providerScoped: true },
+          {
+            classification: 'auth_error',
+            billingOutcome: 'pre_dispatch_non_billable',
+            providerScoped: true,
+          },
         );
       }
       return {
@@ -881,7 +1412,20 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
         ? Math.min(Math.floor(request.timeoutMs), MAX_ADAPTER_TIMEOUT_MS)
         : this.defaultTimeoutMs;
 
-    const systemInstruction = buildSystemInstruction(request);
+    const canonicalRequest = buildCanonicalProviderRequest({
+      task: request.task,
+      language: request.language,
+      systemPrompt: request.systemPrompt,
+      userEnvelope: request.userEnvelope,
+      outputSchemaId: request.outputSchemaId,
+      maxOutputUnits: request.maxOutputUnits,
+    });
+    const systemInstruction =
+      typeof request.canonicalSystemInstruction === 'string' &&
+      request.canonicalSystemInstruction.length > 0
+        ? request.canonicalSystemInstruction
+        : canonicalRequest.systemInstruction;
+    const enforcedMaxOutputTokens = canonicalRequest.maxOutputTokens;
     const controller = new AbortController();
     let timedOut = false;
 
@@ -894,6 +1438,8 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
           'timeout',
           'AI provider request aborted',
           504,
+          undefined,
+          { billingOutcome: 'pre_dispatch_non_billable' },
         );
       }
       request.signal.addEventListener('abort', onExternalAbort, { once: true });
@@ -925,7 +1471,6 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
 
     try {
       let parsedOutput: unknown;
-      let rawTextLength = 0;
       let usage: Partial<LanguageModelUsage> | undefined;
 
       try {
@@ -935,7 +1480,7 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
             system: systemInstruction,
             prompt: request.userEnvelope,
             output: Output.json({ name: request.outputSchemaId }),
-            maxOutputTokens: request.maxOutputUnits,
+            maxOutputTokens: enforcedMaxOutputTokens,
             maxRetries: 0,
             abortSignal: controller.signal,
             ...(googleOptions
@@ -949,11 +1494,17 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
         const resultText = typeof result.text === 'string' ? result.text : '';
         if (result.output !== undefined && result.output !== null) {
           parsedOutput = result.output;
-          rawTextLength =
-            resultText.length || JSON.stringify(result.output).length;
         } else {
-          parsedOutput = parseJsonResponseText(resultText);
-          rawTextLength = stripMarkdownJsonFences(resultText).length;
+          parsedOutput = parseJsonResponseText(
+            resultText,
+            request.model.provider_key,
+            extractReportedBillableUsage(
+              result.usage,
+              request.model.provider_key,
+              resultText.trim().length > 0,
+            ),
+            Math.max(1, Date.now() - startMs),
+          );
         }
       } catch (innerError) {
         // Defensively recover if Gemini wrapped valid JSON in markdown code fences
@@ -964,32 +1515,67 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
           typeof innerError.text === 'string' &&
           innerError.text.trim().length > 0
         ) {
-          parsedOutput = parseJsonResponseText(innerError.text);
-          rawTextLength = stripMarkdownJsonFences(innerError.text).length;
+          parsedOutput = parseJsonResponseText(
+            innerError.text,
+            request.model.provider_key,
+            extractReportedBillableUsage(
+              innerError.usage,
+              request.model.provider_key,
+              true,
+            ),
+            Math.max(1, Date.now() - startMs),
+          );
           usage = innerError.usage;
         } else {
           throw innerError;
         }
       }
 
-      const { inputUnits, outputUnits } = extractUsageUnits(
-        usage,
-        systemInstruction.length,
-        request.userEnvelope.length,
-        rawTextLength,
-      );
+      const requestHasNonEmptyPrompt =
+        systemInstruction.trim().length > 0 ||
+        request.userEnvelope.trim().length > 0;
+      const responseHasNonEmptyOutput =
+        parsedOutput !== undefined &&
+        parsedOutput !== null &&
+        (typeof parsedOutput !== 'string' || parsedOutput.trim().length > 0);
+      const verifiedUsage = verifyProviderUsage(usage, {
+        providerKey: request.model.provider_key,
+        requirePositiveInput:
+          request.model.provider_key !== 'synthetic' &&
+          requestHasNonEmptyPrompt,
+        hasOutputContent: responseHasNonEmptyOutput,
+      });
 
       return {
         output: parsedOutput,
-        inputUnits,
-        outputUnits,
+        inputUnits: verifiedUsage.inputUnits,
+        outputUnits: verifiedUsage.outputUnits,
+        usageVerified: verifiedUsage.usageVerified,
+        usageSource: verifiedUsage.usageVerified
+          ? 'provider_authoritative'
+          : 'missing',
+        ...(verifiedUsage.reason
+          ? { usageVerificationReason: verifiedUsage.reason }
+          : {}),
+        ...(verifiedUsage.reasoningUnits !== undefined
+          ? { reasoningUnits: verifiedUsage.reasoningUnits }
+          : {}),
+        ...(verifiedUsage.cachedInputUnits !== undefined
+          ? { cachedInputUnits: verifiedUsage.cachedInputUnits }
+          : {}),
         latencyMs: Math.max(1, Date.now() - startMs),
       };
     } catch (error) {
-      const mapped = mapVercelAiError(error, timedOut);
       const latencyMs = Math.max(1, Date.now() - startMs);
+      const mapped = mapVercelAiError(
+        error,
+        timedOut,
+        Date.now(),
+        request.model.provider_key,
+        latencyMs,
+      );
       this.logger.warn(
-        `Vercel AI candidate failed provider=${request.model.provider_key} model=${request.model.model_identifier} task=${request.task} latencyMs=${latencyMs} kind=${mapped.kind} classification=${mapped.classification} status=${mapped.statusCode ?? 'unknown'} retryAfterMs=${mapped.retryAfterMs ?? 'none'}`,
+        `Vercel AI candidate failed provider=${request.model.provider_key} model=${request.model.model_identifier} task=${request.task} latencyMs=${latencyMs} kind=${mapped.kind} classification=${mapped.classification} billingOutcome=${mapped.billingOutcome} status=${mapped.statusCode ?? 'unknown'} retryAfterMs=${mapped.retryAfterMs ?? 'none'}`,
       );
       throw mapped;
     } finally {

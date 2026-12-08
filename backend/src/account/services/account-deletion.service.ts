@@ -7,6 +7,7 @@ import {
 } from '../../auth/abuse-control/abuse-control.service.js';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import { fail } from '../../common/http.js';
+import { sanitizeErrorForLog } from '../../common/redact.js';
 import { IdempotencyService } from '../../jobs/services/idempotency.service.js';
 import {
   AccountDeletionRequestInput,
@@ -355,11 +356,18 @@ export class AccountDeletionService {
                   provider: string;
                   provider_subject: string;
                   contact_value?: string | null;
+                  provider_token_ciphertext?: string | null;
                 }>
               >(
-                `SELECT provider, provider_subject, contact_value
-                   FROM public.user_auth_providers
-                  WHERE user_id = $1::uuid`,
+                `SELECT p.provider,
+                        p.provider_subject,
+                        p.contact_value,
+                        t.token_ciphertext AS provider_token_ciphertext
+                   FROM public.user_auth_providers p
+                   LEFT JOIN private.oauth_revocation_tokens t
+                     ON t.user_id = p.user_id
+                    AND t.provider = p.provider
+                  WHERE p.user_id = $1::uuid`,
                 [userId],
               );
               if (Array.isArray(providerRows) && providerRows.length > 0) {
@@ -394,6 +402,7 @@ export class AccountDeletionService {
                     providerRows.map((p) => ({
                       provider: p.provider,
                       providerSubject: p.provider_subject,
+                      providerTokenCiphertext: p.provider_token_ciphertext,
                     })),
                   );
                 if (outboxEntries.length > 0) {
@@ -407,9 +416,9 @@ export class AccountDeletionService {
                 }
               }
             } catch (outboxError) {
+              const sanitized = sanitizeErrorForLog(outboxError);
               this.logger.error(
-                `Failed to build or persist provider cleanup outbox for user ${userId}`,
-                outboxError,
+                `Failed to build or persist provider cleanup outbox: ${sanitized.name}: ${sanitized.message}`,
               );
               throw outboxError;
             }

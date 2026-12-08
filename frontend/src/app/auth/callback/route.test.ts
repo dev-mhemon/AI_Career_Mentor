@@ -678,4 +678,94 @@ describe('Auth Callback Route Handler (GET /auth/callback)', () => {
       );
     });
   });
+
+  describe('R39-REV-009 & R39-REV-003: Production Callback Origin Fail-Closed & OAuth Revocation Token Forwarding', () => {
+    const origNodeEnv = process.env.NODE_ENV;
+    const origSiteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+    const origSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+
+    afterEach(() => {
+      (process.env as Record<string, string | undefined>).NODE_ENV = origNodeEnv;
+      if (origSiteUrl === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+      else process.env.NEXT_PUBLIC_SITE_URL = origSiteUrl;
+      if (origSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = origSupabaseUrl;
+    });
+
+    it('fails closed with HTTP 500 (never redirecting to spoofed request origin) in production when NEXT_PUBLIC_SITE_URL is missing, malformed, or non-HTTPS', async () => {
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      delete process.env.NEXT_PUBLIC_SITE_URL;
+      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+
+      for (const badSiteUrl of [undefined, '', 'not-a-url', 'http://evil.example.com']) {
+        if (badSiteUrl === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+        else process.env.NEXT_PUBLIC_SITE_URL = badSiteUrl;
+
+        const req = new Request(
+          'https://attacker.spoofed.example/auth/callback?code=abc&provider=google',
+        );
+        const res = await GET(req);
+        expect(res.status).toBe(500);
+        expect(res.headers.get('location')).toBeNull();
+        const body = await res.json();
+        expect(body.error.code).toBe('CONFIGURATION_ERROR');
+      }
+    });
+
+    it('anchors production redirects strictly to configured HTTPS NEXT_PUBLIC_SITE_URL regardless of spoofed request origin', async () => {
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      process.env.NEXT_PUBLIC_SITE_URL = 'https://aicareermentor.app';
+
+      const req = new Request(
+        'https://attacker.spoofed.example/auth/callback?provider=google',
+      );
+      const res = await GET(req);
+      expect(res.status).toBe(307);
+      expect(res.headers.get('location')).toBe(
+        'https://aicareermentor.app/login?error=oauth_failed',
+      );
+    });
+
+    it('forwards Google OAuth provider_refresh_token/provider_token to backend during callback for encrypted deletion revocation', async () => {
+      mockExchangeCodeForSession.mockResolvedValueOnce({ error: null });
+      mockGetSession.mockResolvedValueOnce({
+        data: {
+          session: {
+            access_token: 'google-access-token',
+            provider_refresh_token: '1//google-refresh-rev-003',
+            user: {
+              id: 'user-rev-003',
+              email: 'rev003@example.com',
+              identities: [{ provider: 'google', id: 'google-sub-rev003' }],
+            },
+          },
+        },
+      });
+      vi.mocked(approveOAuthSession).mockResolvedValueOnce({
+        user: {
+          id: 'user-rev-003',
+          email: 'rev003@example.com',
+          phone: null,
+          role: 'USER',
+          status: 'active',
+          linked_providers: ['google'],
+          verified_contact: true,
+        },
+        profile_complete: true,
+        verified_contact_required: false,
+        next_step: 'app_home',
+      });
+
+      const req = new Request(
+        'http://localhost:3001/auth/callback?code=oauth-code&provider=google',
+      );
+      const res = await GET(req);
+      expect(approveOAuthSession).toHaveBeenCalledWith(
+        'google-access-token',
+        'google',
+        '1//google-refresh-rev-003',
+      );
+      expect(res.status).toBe(307);
+    });
+  });
 });

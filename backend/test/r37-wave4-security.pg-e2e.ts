@@ -424,6 +424,12 @@ describe('R37-028 — Real AppModule & Disposable PostgreSQL Security E2E', () =
       expect(adminUsers.body.success).toBe(true);
       expect(Array.isArray(adminUsers.body.data)).toBe(true);
       expect(adminUsers.body.data.length).toBeGreaterThanOrEqual(4);
+      // R38-PRIV-001: EP-AD01 returns contact_masked only (no raw email/phone)
+      for (const userRow of adminUsers.body.data) {
+        expect('email' in userRow).toBe(false);
+        expect('phone' in userRow).toBe(false);
+        expect(typeof userRow.contact_masked).toBe('string');
+      }
 
       const adminFeatures = await request(app.getHttpServer())
         .get('/api/v1/admin/features')
@@ -646,30 +652,67 @@ describe('R37-028 — Real AppModule & Disposable PostgreSQL Security E2E', () =
         expect(res.status).toBe(401);
       }
 
-      // 3. Cross-user WRITE IDOR rejection: User A cannot mutate User B's career goal, roadmap, or cancel User B's deletion request
-      const writeGoalRes = await request(app.getHttpServer())
-        .post(`/api/v1/career-goals/${GOAL_B_ID}/confirm`)
+      // 3. Cross-user WRITE IDOR rejection on REAL implemented write routes (R38-SEC-001):
+      // First prove the routes exist and accept legitimate owner User B (not dead 404 routes).
+      const tokenBApproved = authStub.signToken({
+        sub: USER_B_ID,
+        sessionId: SESS_B_APPROVED,
+        email: 'user-b@r37-e2e.invalid',
+      });
+      const [roleRowForIdor] = await dataSource.query(
+        `SELECT id FROM public.career_roles ORDER BY slug LIMIT 1`,
+      );
+      const legitimateRoadmapFocus = await request(app.getHttpServer())
+        .post(`/api/v1/roadmaps/${ROADMAP_B_ID}/focus`)
+        .set('Authorization', `Bearer ${tokenBApproved}`)
+        .send({});
+      expect(legitimateRoadmapFocus.status).toBe(200);
+
+      const legitimateGoalConfirm = await request(app.getHttpServer())
+        .post(`/api/v1/career/goals/${GOAL_B_ID}/confirm`)
+        .set('Authorization', `Bearer ${tokenBApproved}`)
+        .send({
+          canonical_role_id: roleRowForIdor.id,
+          target_level: 'senior',
+        });
+      // GOAL_B_ID is already confirmed, proving the real controller & service ran (409, not 404)
+      expect(legitimateGoalConfirm.status).toBe(409);
+
+      // Now verify User A is rejected with structured domain 404 RESOURCE_NOT_FOUND (never mutating User B's rows)
+      const writeGoalConfirmRes = await request(app.getHttpServer())
+        .post(`/api/v1/career/goals/${GOAL_B_ID}/confirm`)
         .set('Authorization', `Bearer ${validToken}`)
-        .send({ target_level: 'senior' });
-      expect([403, 404, 422]).toContain(writeGoalRes.status);
+        .send({
+          canonical_role_id: roleRowForIdor.id,
+          target_level: 'senior',
+        });
+      expect(writeGoalConfirmRes.status).toBe(404);
+      expect(writeGoalConfirmRes.body.error?.code).toBe('RESOURCE_NOT_FOUND');
+      expect(writeGoalConfirmRes.body.error?.message).toMatch(/goal/i);
 
       const writeRoadmapRes = await request(app.getHttpServer())
         .post(`/api/v1/roadmaps/${ROADMAP_B_ID}/focus`)
         .set('Authorization', `Bearer ${validToken}`)
         .send({});
-      expect([403, 404]).toContain(writeRoadmapRes.status);
+      expect(writeRoadmapRes.status).toBe(404);
+      expect(writeRoadmapRes.body.error?.code).toBe('RESOURCE_NOT_FOUND');
+      expect(writeRoadmapRes.body.error?.message).toMatch(/roadmap/i);
 
-      const writeCancelDelRes = await request(app.getHttpServer())
-        .post(`/api/v1/account/deletion-requests/${DEL_REQ_B_ID}/cancel`)
-        .set('Authorization', `Bearer ${validToken}`)
-        .send({});
-      expect([403, 404]).toContain(writeCancelDelRes.status);
+      const writeDiscontinueGoalRes = await request(app.getHttpServer())
+        .delete(`/api/v1/career/goals/${GOAL_B_ID}`)
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(writeDiscontinueGoalRes.status).toBe(404);
+      expect(writeDiscontinueGoalRes.body.error?.code).toBe(
+        'RESOURCE_NOT_FOUND',
+      );
+      expect(writeDiscontinueGoalRes.body.error?.message).toMatch(/goal/i);
 
       // Verify User B's database records were NOT modified by User A
       const [goalBAfter] = await dataSource.query(
-        `SELECT target_level FROM public.career_goals WHERE id = $1`,
+        `SELECT status, target_level FROM public.career_goals WHERE id = $1`,
         [GOAL_B_ID],
       );
+      expect(goalBAfter.status).toBe('confirmed');
       expect(goalBAfter.target_level).toBe('mid');
 
       const [delBAfter] = await dataSource.query(
@@ -677,6 +720,18 @@ describe('R37-028 — Real AppModule & Disposable PostgreSQL Security E2E', () =
         [DEL_REQ_B_ID],
       );
       expect(delBAfter.status).toBe('scheduled');
+
+      // 3b. R38-SEC-005: POST /api/v1/auth/sync rejects revoked sessions with 401 INVALID_TOKEN
+      const revokedTokenForSync = authStub.signToken({
+        sub: USER_A_ID,
+        sessionId: SESS_A_REVOKED,
+        email: 'user-a@r37-e2e.invalid',
+      });
+      const revokedSyncRes = await request(app.getHttpServer())
+        .post('/api/v1/auth/sync')
+        .set('Authorization', `Bearer ${revokedTokenForSync}`);
+      expect(revokedSyncRes.status).toBe(401);
+      expect(revokedSyncRes.body.error?.code).toBe('INVALID_TOKEN');
 
       // 4. Suspended administrator rejected on /api/v1/admin/* (403)
       const adminToken = authStub.signToken({

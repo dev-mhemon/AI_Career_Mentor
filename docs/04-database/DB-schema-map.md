@@ -1,13 +1,15 @@
-# Database Schema Map (`000`–`027`)
+# Database Schema Map (`000`–`030`)
 
-Derived from frozen SQL migrations [supabase/migrations](../../supabase/migrations/) (`000_extensions.sql`–`027_seed_gemini_real_user_models.sql`), standalone [admin_bootstrap.sql](../../supabase/seeds/admin_bootstrap.sql), [DMS](DMS.md), [DIS](DIS.md), and [validation report](validation-report.md). All SQL migrations `000`–`027` remain immutable; applied schema changes require separately reviewed forward migrations.
+Derived from frozen SQL migrations [supabase/migrations](../../supabase/migrations/) (`000_extensions.sql`–`029_r37_wave4_retention_indexes.sql`) plus forward migration `030_r39_zero_cost_remediation.sql` (note: migration number `021` is intentionally skipped in repository history), standalone [admin_bootstrap.sql](../../supabase/seeds/admin_bootstrap.sql), [ai_budget_ceiling.example.sql](../../supabase/seeds/ai_budget_ceiling.example.sql), [DMS](DMS.md), [DIS](DIS.md), and [validation report](validation-report.md). All historical SQL migrations `000`–`029` remain immutable; applied schema changes require separately reviewed forward migrations.
 
 ## 1. Migration Inventory & Baseline Counts
 
 - **Core DMS (`000`–`020`):** `50` `public` tables, `45` `public` enums, `103` `idx_*` secondary indexes, `68` `public` triggers, `44` RLS policies, `22` core `private` schema functions (`10` `SECURITY DEFINER` + `12` `SECURITY INVOKER`), and `0` write/delete grants on `public` tables to `anon`/`authenticated` (`ADR-019`).
-- **Session Approval Hardening (`022`–`024`):** Adds `1` private table (`private.approved_auth_sessions`) and hardens `private.approve_auth_session` / `private.has_approved_session` (including `revoked_at`/`updated_at` revocation checks).
+- **Session Approval Hardening (`022`–`024`; `021` intentionally unused):** Adds `1` private table (`private.approved_auth_sessions`) and hardens `private.approve_auth_session` / `private.has_approved_session` (including `revoked_at`/`updated_at` revocation checks).
 - **Catalog, Prompt & Approved Model Seeds (`025`–`027`):** Populates canonical `public.skills` catalog, the 9 frozen `public.prompt_versions` + synthetic model entry, and approved real-user Gemini model routing entries (`public.ai_models`).
-- **Standalone Out-of-Band Seed (`supabase/seeds/admin_bootstrap.sql`):** Not a migration; idempotent platform admin provisioning script with pre-registration hijack guard and documented SQL rotation/revocation blocks.
+- **Performance & Retention Indexes (`028`–`029`):** Adds bounded-query performance indexes (`028`) and retention purge indexes (`029`) using non-`idx_*` prefixes to preserve baseline `103` `idx_*` assertions.
+- **R39 Pre-Staging Hardening (`030`):** Revokes database `TEMP` privilege from `PUBLIC`/`anon`/`authenticated` (retaining `service_role`), hardens `private.has_approved_session` `pg_temp.__tcache__` ownership checks, applies `C06 §20` per-table autovacuum overrides + database `idle_in_transaction_session_timeout = '60s'`, and adds idempotent `attempt_key` + `pricing_known` accounting columns on `public.ai_generations`.
+- **Standalone Out-of-Band Seeds:** [admin_bootstrap.sql](../../supabase/seeds/admin_bootstrap.sql) (idempotent platform admin provisioning requiring `app.admin_bootstrap_password`) and [ai_budget_ceiling.example.sql](../../supabase/seeds/ai_budget_ceiling.example.sql) (fail-closed operator template for owner-approved `ai_budget.daily_usd_ceiling`).
 
 | Migration | Responsibility | Key Objects Added |
 |---|---|---|
@@ -38,7 +40,11 @@ Derived from frozen SQL migrations [supabase/migrations](../../supabase/migratio
 | `025_seed_skills_catalog.sql` | Approved skills catalog seed | Canonical technology `public.skills` rows for profile/roadmap resolution |
 | `026_seed_ai_prompts_and_synthetic_model.sql` | Frozen prompt & synthetic model seed | 9 frozen `public.prompt_versions` (SHA-256 verified) + synthetic `public.ai_models` row |
 | `027_seed_gemini_real_user_models.sql` | Approved Gemini routing seed | Active `real_user_data_approved` Gemini entries in `public.ai_models` |
+| `028_r37_wave3_performance_indexes.sql` | Bounded-query performance indexes | 6 additive non-`idx_*` performance indexes (`R37-026`) |
+| `029_r37_wave4_retention_indexes.sql` | Privacy retention purge indexes | 3 additive non-`idx_*` retention indexes (`SEC-W4-004`) |
+| `030_r39_zero_cost_remediation.sql` | TEMP bypass closure, C06 §20 tuning & AI accounting | Revokes `TEMP` from `PUBLIC`/`anon`/`authenticated`, hardens `has_approved_session`, sets C06 §20 autovacuum + `idle_in_transaction_session_timeout = '60s'`, adds `attempt_key` + `pricing_known` on `ai_generations` |
 | `supabase/seeds/admin_bootstrap.sql` | Standalone admin bootstrap (non-migration) | Idempotent `platform_admin` provisioning (`public.admin_users`) + documented rotation/revocation SQL |
+| `supabase/seeds/ai_budget_ceiling.example.sql` | Standalone AI budget ceiling seed (non-migration) | Fail-closed operator template for owner-approved `ai_budget.daily_usd_ceiling` / `ai_budget.monthly_usd_ceiling` |
 
 ## 2. Domain Table Mapping (50 Public Tables + 1 Private Auth Table)
 

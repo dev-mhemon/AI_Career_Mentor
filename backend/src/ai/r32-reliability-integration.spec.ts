@@ -62,6 +62,9 @@ const RANK1_MODEL: AiModelRecord = {
   display_name: 'Gemini 3.8 Flash',
   input_price_per_m_units: 0.75,
   output_price_per_m_units: 3.75,
+  pricing_status: 'verified',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: true,
   fallback_rank: 1,
@@ -73,8 +76,11 @@ const RANK2_MODEL: AiModelRecord = {
   provider_key: 'google',
   model_identifier: 'gemini-3.5-flash-lite',
   display_name: 'Gemini 3.5 Flash Lite',
-  input_price_per_m_units: 0.25,
-  output_price_per_m_units: 1.5,
+  input_price_per_m_units: 0.3,
+  output_price_per_m_units: 2.5,
+  pricing_status: 'verified',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: true,
   fallback_rank: 2,
@@ -86,8 +92,11 @@ const RANK3_MODEL: AiModelRecord = {
   provider_key: 'google',
   model_identifier: 'gemini-3.1-flash-lite',
   display_name: 'Gemini 3.1 Flash Lite',
-  input_price_per_m_units: 0.1,
-  output_price_per_m_units: 0.4,
+  input_price_per_m_units: 0.25,
+  output_price_per_m_units: 1.5,
+  pricing_status: 'verified',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: true,
   fallback_rank: 3,
@@ -175,6 +184,12 @@ function buildComposedPipeline(options: {
         validationStatus: String(params?.[6]),
         fallbackUsed: Boolean(params?.[7]),
       });
+      return [{ id: GENERATION_ID }];
+    }
+    if (
+      sql.includes('INSERT INTO private.ai_budget_reservations') ||
+      sql.includes('UPDATE private.ai_budget_reservations')
+    ) {
       return [{ id: GENERATION_ID }];
     }
     return [];
@@ -342,18 +357,24 @@ describe('R32 Slice 03B — Finding #1 Composed End-to-End Integration Verificat
         .mockRejectedValueOnce(sc.err)
         .mockResolvedValueOnce(makeOkResult());
 
-      const res = await gateway.execute(
-        makeRequest(`idem-transient-${sc.name}`),
-      );
+      // P4-001C: Ambiguous timeout/network error activates cooldown on RANK1 and blocks unsafe
+      // same-request paid fallback; subsequent request cleanly routes to RANK2 while RANK1 cools down.
+      await expect(
+        gateway.execute(makeRequest(`idem-transient-${sc.name}`)),
+      ).rejects.toBeInstanceOf(HttpException);
 
-      expect(res.model_id).toBe(RANK2_MODEL.id);
-      expect(res.fallback_used).toBe(true);
       expect(circuitBreaker.getCooldownState(RANK1_MODEL.id)).toMatchObject({
         active: true,
         reason: sc.expectedReason,
         consecutiveFailures: 1,
         remainingMs: 15_000,
       });
+
+      const res = await gateway.execute(
+        makeRequest(`idem-transient-after-cooldown-${sc.name}`),
+      );
+      expect(res.model_id).toBe(RANK2_MODEL.id);
+      expect(res.fallback_used).toBe(true);
       expect(persistedGenerations[0]).toEqual({
         providerKey: 'google',
         modelId: RANK2_MODEL.id,
@@ -686,21 +707,18 @@ describe('R32 Slice 03B — Finding #1 Composed End-to-End Integration Verificat
 
     // Confirm circuit breaker failure window was NOT inflated: 4 subsequent 502 server errors keep circuit CLOSED
     for (let i = 0; i < 4; i += 1) {
-      generateTextMock
-        .mockRejectedValueOnce(
-          new APICallError({
-            message: 'Bad Gateway',
-            url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',
-            requestBodyValues: {},
-            statusCode: 502,
-            isRetryable: true,
-          }),
-        )
-        .mockResolvedValueOnce(makeOkResult());
-      const res = await gateway.execute(
-        makeRequest(`idem-502-after-perm-${i}`),
+      generateTextMock.mockRejectedValueOnce(
+        new APICallError({
+          message: 'Bad Gateway',
+          url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',
+          requestBodyValues: {},
+          statusCode: 502,
+          isRetryable: true,
+        }),
       );
-      expect(res.model_id).toBe(RANK2_MODEL.id);
+      await expect(
+        gateway.execute(makeRequest(`idem-502-after-perm-${i}`)),
+      ).rejects.toBeInstanceOf(HttpException);
       expect(circuitBreaker.getState(RANK1_MODEL.id)).toBe('CLOSED');
     }
   });

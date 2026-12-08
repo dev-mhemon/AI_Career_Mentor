@@ -6,6 +6,7 @@ import {
   IsIn,
   IsNotEmpty,
   IsNumber,
+  IsOptional,
   ValidateIf,
   IsString,
   IsUUID,
@@ -185,4 +186,8 @@ export class ConfirmGoal {
 }
 export class OAuthSession {
   @IsIn(['google', 'facebook']) provider: string;
+  @IsOptional()
+  @IsString()
+  @MaxLength(4096)
+  provider_revocation_token?: string;
 }

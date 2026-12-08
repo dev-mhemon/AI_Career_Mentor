@@ -119,6 +119,15 @@ describe("SEC-W4-003 — Production Cookie Security Policy & Hardening", () => {
       { enforceSecure: false },
     );
     expect(crossSite.secure).toBe(true);
+
+    // POST-REM-003: sameSite: false is coerced to "lax" (never omitting SameSite)
+    const coercedSameSite = hardenCookieOptions(
+      { sameSite: false, secure: false },
+      { enforceSecure: true },
+    );
+    expect(coercedSameSite.sameSite).toBe("lax");
+    expect(coercedSameSite.secure).toBe(true);
+    expect(crossSite.secure).toBe(true);
   });
 
   it("hardens login, refresh, remember-me, renewed remember-me, and logout cookies in createSupabaseServerClient under NODE_ENV=production", async () => {

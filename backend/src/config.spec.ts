@@ -830,9 +830,14 @@ describe('Public runtime key boundary', () => {
         SUPABASE_URL: 'https://project.supabase.co',
         CORS_ALLOWED_ORIGINS: 'https://app.example.com',
         DB_PORT: '6543',
-        AUTH_REDIS_URL: 'rediss://redis.prod.example.com:6380/0',
+        AUTH_REDIS_URL:
+          'rediss://:prod-redis-pass@redis.prod.example.com:6380/0',
         AUTH_HMAC_SECRET: 'prod-synthetic-auth-hmac-secret-32-bytes-min',
-        IDEMPOTENCY_REDIS_URL: 'rediss://redis.prod.example.com:6380/1',
+        AUTH_OTP_HMAC_SECRET: 'prod-synthetic-otp-hmac-secret-32-bytes-min',
+        DELETION_RECEIPT_SECRET: 'prod-synthetic-deletion-secret-32-bytes-min',
+        METRICS_TOKEN: 'prod-synthetic-metrics-token-16b',
+        IDEMPOTENCY_REDIS_URL:
+          'rediss://:prod-redis-pass@redis.prod.example.com:6380/1',
         PROVIDER_CLEANUP_ENCRYPTION_KEY:
           '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
         TECH_UPDATE_SCHEDULER_ENABLED: 'true',

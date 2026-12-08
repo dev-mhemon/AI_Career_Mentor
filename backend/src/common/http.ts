@@ -12,11 +12,22 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import type { INestApplication } from '@nestjs/common';
+import express from 'express';
 import type { Request, Response } from 'express';
 import type { ValidationError } from 'class-validator';
-import { randomUUID } from 'node:crypto';
 import { map } from 'rxjs/operators';
 import { resolveCorsAllowedOrigins } from '../config.js';
+import { MetricsService } from '../observability/metrics.service.js';
+import {
+  resolveCorrelationRequestId,
+  resolveTraceparent,
+  runWithRequestContext,
+} from '../observability/request-context.js';
+import {
+  formatSanitizedErrorForLog,
+  sanitizeErrorNameForLog,
+  sanitizeStackForLog,
+} from './redact.js';
 export interface FieldError {
   field: string;
   code: string;
@@ -91,49 +102,67 @@ function isHealthResponsePayload(body: unknown): boolean {
   );
 }
 
+function isReadinessResponsePayload(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null) {
+    return false;
+  }
+  const record = body as Record<string, unknown>;
+  return (
+    (record.status === 'ready' || record.status === 'not_ready') &&
+    typeof record.version === 'string' &&
+    typeof record.time === 'string' &&
+    typeof record.checks === 'object' &&
+    record.checks !== null
+  );
+}
+
 function isHealthRequest(request?: Request): boolean {
   if (!request) {
     return false;
   }
   const routePath = (request.route as { path?: unknown } | undefined)?.path;
   if (typeof routePath === 'string') {
-    return routePath === '/health';
+    return (
+      routePath === '/health' ||
+      routePath === '/ready' ||
+      routePath === '/metrics'
+    );
   }
-  return request.path === '/health';
+  return (
+    request.path === '/health' ||
+    request.path === '/ready' ||
+    request.path === '/metrics'
+  );
 }
 
-function sanitizeStackForLog(error: unknown): string | undefined {
-  if (!(error instanceof Error) || typeof error.stack !== 'string') {
-    return undefined;
-  }
-  return error.stack
-    .split('\n')
-    .slice(0, 8)
-    .join('\n')
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
-    .replace(
-      /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
-      '[JWT_REDACTED]',
-    )
-    .replace(
-      /(password|secret|token|apikey|api_key|authorization|cookie)\s*[:=]\s*[^\s,;'"}\]]+/gi,
-      '$1=[REDACTED]',
-    )
-    .slice(0, 1200);
-}
-
-function resolveSafeRouteForLog(request?: Request): string {
+function resolveSafeRouteTemplate(request?: Request): {
+  route: string;
+  matchedTemplate: boolean;
+} {
   if (!request) {
-    return 'unknown';
+    return { route: 'unmatched', matchedTemplate: false };
   }
   const routeObj = (request as { route?: { path?: unknown } }).route;
   if (typeof routeObj?.path === 'string' && routeObj.path.length > 0) {
-    return routeObj.path;
+    const baseUrl =
+      typeof request.baseUrl === 'string' ? request.baseUrl.trim() : '';
+    const combined = baseUrl
+      ? `${baseUrl.replace(/\/+$/, '')}/${routeObj.path.replace(/^\/+/, '')}`
+      : routeObj.path;
+    return { route: combined, matchedTemplate: true };
   }
-  if (typeof request.path === 'string' && request.path.length > 0) {
-    return request.path;
+  if (
+    request.path === '/health' ||
+    request.path === '/ready' ||
+    request.path === '/metrics'
+  ) {
+    return { route: request.path, matchedTemplate: true };
   }
-  return 'unknown';
+  return { route: 'unmatched', matchedTemplate: false };
+}
+
+function resolveSafeRouteForLog(request?: Request): string {
+  return resolveSafeRouteTemplate(request).route;
 }
 
 @Catch()
@@ -147,13 +176,28 @@ export class ApiExceptionFilter implements ExceptionFilter {
         ? http.getRequest<Request | undefined>()
         : undefined;
     const response = http.getResponse<Response>();
-    const status = error instanceof HttpException ? error.getStatus() : 500;
+    const rawErrorStatus =
+      typeof error === 'object' && error !== null
+        ? ((error as { status?: unknown; statusCode?: unknown }).status ??
+          (error as { statusCode?: unknown }).statusCode)
+        : undefined;
+    const isPayloadTooLarge =
+      rawErrorStatus === 413 ||
+      (typeof error === 'object' &&
+        error !== null &&
+        (error as { type?: unknown }).type === 'entity.too.large');
+    const status =
+      error instanceof HttpException
+        ? error.getStatus()
+        : isPayloadTooLarge
+          ? 413
+          : 500;
     const body = error instanceof HttpException ? error.getResponse() : null;
     if (
       isHealthRequest(request) &&
       error instanceof ServiceUnavailableException &&
       status === 503 &&
-      isHealthResponsePayload(body)
+      (isHealthResponsePayload(body) || isReadinessResponsePayload(body))
     ) {
       response.status(503).json(body);
       return;
@@ -172,6 +216,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
                   401: 'INVALID_TOKEN',
                   403: 'PERMISSION_DENIED',
                   404: 'RESOURCE_NOT_FOUND',
+                  413: 'PAYLOAD_TOO_LARGE',
                   422: 'VALIDATION_FAILED',
                   429: 'RATE_LIMITED',
                   500: 'INTERNAL_ERROR',
@@ -183,8 +228,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
           };
     const requestId = response.getHeader('X-Request-Id');
     if (status >= 500) {
-      const errorName =
-        error instanceof Error && error.name ? error.name : 'UnknownError';
+      const errorName = sanitizeErrorNameForLog(error, 'UnknownError');
       const safeCode =
         typeof (coded as { code?: unknown }).code === 'string'
           ? (coded as { code: string }).code
@@ -198,7 +242,8 @@ export class ApiExceptionFilter implements ExceptionFilter {
           method: request?.method ?? 'UNKNOWN',
           route: resolveSafeRouteForLog(request),
           errorName,
-          stack: sanitizeStackForLog(error),
+          stack:
+            sanitizeStackForLog(error) ?? formatSanitizedErrorForLog(error),
         }),
       );
     }
@@ -290,17 +335,77 @@ export function resolveCorsOrigin(
 
 export const HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000;
 export const HTTP_HEADERS_TIMEOUT_MS = 66_000;
+export const HTTP_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_HTTP_BODY_LIMIT = '100kb';
+
+function readEnvString(
+  envSource:
+    | Record<string, unknown>
+    | { get<T = unknown>(propertyPath: string): T | undefined },
+  key: string,
+): string | undefined {
+  const raw =
+    typeof (envSource as { get?: unknown }).get === 'function'
+      ? (
+          envSource as { get<T = unknown>(propertyPath: string): T | undefined }
+        ).get(key)
+      : (envSource as Record<string, unknown>)[key];
+  return typeof raw === 'string' && raw.trim().length > 0
+    ? raw.trim()
+    : undefined;
+}
+
+export function resolveHttpRequestTimeoutMs(
+  envSource:
+    | Record<string, unknown>
+    | { get<T = unknown>(propertyPath: string): T | undefined } = process.env,
+): number {
+  const raw = readEnvString(envSource, 'HTTP_REQUEST_TIMEOUT_MS');
+  if (!raw) {
+    return HTTP_REQUEST_TIMEOUT_MS;
+  }
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed >= 5_000 && parsed <= 120_000) {
+    return parsed;
+  }
+  return HTTP_REQUEST_TIMEOUT_MS;
+}
+
+export function resolveHttpBodyLimit(
+  envSource:
+    | Record<string, unknown>
+    | { get<T = unknown>(propertyPath: string): T | undefined } = process.env,
+): string {
+  const raw = readEnvString(envSource, 'HTTP_BODY_LIMIT');
+  if (raw && /^[1-9][0-9]{0,5}(?:b|kb|mb)$/i.test(raw)) {
+    return raw;
+  }
+  return DEFAULT_HTTP_BODY_LIMIT;
+}
 
 /**
- * Configures Node.js HTTP server timeouts above typical 60s load-balancer idle ceilings (`R37-032`).
- * Guarantees `headersTimeout > keepAliveTimeout`.
+ * Configures Node.js HTTP server timeouts (`R37-032`, `R38-SEC-003`):
+ * - `keepAliveTimeout` > 60s load-balancer idle ceilings (`65s`).
+ * - `headersTimeout` > `keepAliveTimeout` (`66s`).
+ * - `requestTimeout` bounds slowloris/stalled ingress body reads (`30s` default, `5s..120s`).
  */
-export function configureHttpServerTimeouts(app: INestApplication): void {
+export function configureHttpServerTimeouts(
+  app: INestApplication,
+  envSource:
+    | Record<string, unknown>
+    | { get<T = unknown>(propertyPath: string): T | undefined } = process.env,
+): void {
   const server = app.getHttpServer() as
-    { keepAliveTimeout?: number; headersTimeout?: number } | undefined;
+    | {
+        keepAliveTimeout?: number;
+        headersTimeout?: number;
+        requestTimeout?: number;
+      }
+    | undefined;
   if (server && typeof server === 'object') {
     server.keepAliveTimeout = HTTP_KEEP_ALIVE_TIMEOUT_MS;
     server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS;
+    server.requestTimeout = resolveHttpRequestTimeoutMs(envSource);
   }
 }
 
@@ -318,21 +423,53 @@ export function configureHttp(
   };
   httpServer.set?.('trust proxy', trustedProxies);
   httpServer.disable?.('x-powered-by');
-  configureHttpServerTimeouts(app);
-  app.setGlobalPrefix('api/v1', { exclude: ['health'] });
+  configureHttpServerTimeouts(app, envSource);
+  const bodyLimit = resolveHttpBodyLimit(envSource);
+  app.use(express.json({ limit: bodyLimit }));
+  app.use(express.urlencoded({ limit: bodyLimit, extended: true }));
+  app.setGlobalPrefix('api/v1', { exclude: ['health', 'ready', 'metrics'] });
   app.enableCors({
     origin: resolveCorsOrigin(corsAllowedOrigins, envSource),
     allowedHeaders: [...CORS_ALLOWED_HEADERS],
     exposedHeaders: [...CORS_EXPOSED_HEADERS],
   });
-  app.use((_req: Request, res: Response, next: () => void) => {
-    res.setHeader('X-Request-Id', randomUUID());
+  let metricsService: MetricsService | null = null;
+  try {
+    metricsService = app.get(MetricsService, { strict: false });
+  } catch {
+    metricsService = null;
+  }
+  app.use((req: Request, res: Response, next: () => void) => {
+    const requestId = resolveCorrelationRequestId(
+      req.headers?.['x-request-id'],
+    );
+    const traceparent = resolveTraceparent(req.headers?.traceparent);
+    if (req.headers) {
+      req.headers['x-request-id'] = requestId;
+    }
+    res.setHeader('X-Request-Id', requestId);
+    if (traceparent) {
+      res.setHeader('traceparent', traceparent);
+    }
     for (const [headerName, headerValue] of Object.entries(
       BACKEND_SECURITY_HEADERS,
     )) {
       res.setHeader(headerName, headerValue);
     }
-    next();
+    if (metricsService) {
+      const startedAt = Date.now();
+      res.on('finish', () => {
+        const resolved = resolveSafeRouteTemplate(req);
+        metricsService?.recordHttpRequest(
+          req.method ?? 'UNKNOWN',
+          resolved.route,
+          res.statusCode,
+          Date.now() - startedAt,
+          { matchedTemplate: resolved.matchedTemplate },
+        );
+      });
+    }
+    runWithRequestContext({ requestId, traceparent }, () => next());
   });
   app.useGlobalFilters(new ApiExceptionFilter());
   app.useGlobalInterceptors(new EnvelopeInterceptor());

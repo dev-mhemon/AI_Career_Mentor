@@ -9,11 +9,13 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource, type QueryRunner } from 'typeorm';
+import { sanitizeErrorNameForLog } from '../../common/redact.js';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import {
   readDatabaseRuntimeConfiguration,
   readMaintenanceSchedulerConfiguration,
 } from '../../config.js';
+import { MetricsService } from '../../observability/metrics.service.js';
 import {
   PrivacyRetentionService,
   type PurgeExecutionResult,
@@ -115,6 +117,9 @@ export class MaintenanceSchedulerService
     @Optional()
     @Inject(ConfigService)
     configService?: ConfigService,
+    @Optional()
+    @Inject(MetricsService)
+    private readonly metrics?: MetricsService,
   ) {
     this.configService = configService;
     const cfg = readMaintenanceSchedulerConfiguration(configService ?? {});
@@ -202,6 +207,8 @@ export class MaintenanceSchedulerService
         idleTimeoutMillis: dbRuntime.idleTimeoutMillis,
         connectionTimeoutMillis: dbRuntime.connectionTimeoutMillis,
         statement_timeout: dbRuntime.statementTimeoutMs,
+        idle_in_transaction_session_timeout:
+          dbRuntime.idleInTransactionSessionTimeoutMs,
       },
       entities: [],
       migrations: [],
@@ -361,10 +368,15 @@ export class MaintenanceSchedulerService
           controller.abort();
         }
         try {
-          return await this.privacyRetention.purgeExpiredData({
+          const result = await this.privacyRetention.purgeExpiredData({
             batchSize: this.retentionBatchSize,
             signal: controller.signal,
           });
+          this.metrics?.recordRetentionPurge(
+            result.aborted ? 'aborted' : 'completed',
+            result.purgeLagMs,
+          );
+          return result;
         } finally {
           if (this.activeRetentionAbortController === controller) {
             this.activeRetentionAbortController = null;
@@ -490,8 +502,7 @@ export class MaintenanceSchedulerService
         };
       } catch (error) {
         const durationMs = Date.now() - startedAt;
-        const errorName =
-          error instanceof Error && error.name ? error.name : 'Error';
+        const errorName = sanitizeErrorNameForLog(error, 'Error');
         this.logger.error(
           JSON.stringify({
             event: 'maintenance_job',

@@ -51,10 +51,41 @@ function addApprovedOrigin(
   }
 }
 
+function resolveValidatedCspReportUri(
+  env: Record<string, string | undefined>,
+  isProd: boolean,
+): string | undefined {
+  const raw = (
+    env.CSP_REPORT_URI ??
+    env.NEXT_PUBLIC_CSP_REPORT_URI ??
+    ""
+  ).trim();
+  if (!raw || /[\s;"'<>\\]/.test(raw)) {
+    return undefined;
+  }
+  if (raw.startsWith("/") && !raw.startsWith("//")) {
+    return raw;
+  }
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol === "https:" ||
+      (!isProd && parsed.protocol === "http:")
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /**
- * Constructs Content-Security-Policy with per-request nonce in production (`R37-030`):
+ * Constructs Content-Security-Policy with per-request nonce in production (`R37-030`, `R38-SEC-004`):
  * - Production `script-src`: `'self'` + `'nonce-<nonce>'` (NO `'unsafe-inline'`, NO `'unsafe-eval'`).
  * - Production `connect-src`: `'self'` + explicit configured `https:` origins only (NO bare `https:` or wildcards).
+ * - Optional `CSP_REPORT_URI` / `NEXT_PUBLIC_CSP_REPORT_URI` appends `report-uri` + `report-to csp-endpoint`
+ *   when explicitly configured (never invents an unconfigured reporting endpoint).
  * - Development preserves HMR compatibility (`'unsafe-inline' 'unsafe-eval'` + loopback endpoints).
  */
 export function buildContentSecurityPolicy(
@@ -97,7 +128,7 @@ export function buildContentSecurityPolicy(
       ? `script-src 'self' 'nonce-${safeNonce}' 'unsafe-inline' 'unsafe-eval'`
       : "script-src 'self' 'unsafe-inline' 'unsafe-eval'";
 
-  return [
+  const directives = [
     "default-src 'self'",
     scriptSrc,
     "style-src 'self' 'unsafe-inline'",
@@ -108,16 +139,26 @@ export function buildContentSecurityPolicy(
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-  ].join("; ");
+  ];
+
+  const reportUri = resolveValidatedCspReportUri(env, isProd);
+  if (reportUri) {
+    directives.push(`report-uri ${reportUri}`);
+    directives.push("report-to csp-endpoint");
+  }
+
+  return directives.join("; ");
 }
 
 export function buildFrontendSecurityHeaders(
   env: Record<string, string | undefined> = process.env,
   options?: CspBuildOptions,
 ): SecurityHeaderEntry[] {
+  const isProd = env.NODE_ENV === "production";
   const contentSecurityPolicy = buildContentSecurityPolicy(env, options);
+  const reportUri = resolveValidatedCspReportUri(env, isProd);
 
-  return [
+  const headers: SecurityHeaderEntry[] = [
     {
       key: "Strict-Transport-Security",
       value: "max-age=31536000; includeSubDomains",
@@ -143,4 +184,13 @@ export function buildFrontendSecurityHeaders(
       value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
     },
   ];
+
+  if (reportUri) {
+    headers.push({
+      key: "Reporting-Endpoints",
+      value: `csp-endpoint="${reportUri}"`,
+    });
+  }
+
+  return headers;
 }

@@ -2,6 +2,7 @@ import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import { fail } from '../../common/http.js';
+import { sanitizeErrorForLog } from '../../common/redact.js';
 import { AuthAbuseControl } from '../abuse-control/abuse-control.service.js';
 
 export type OtpPurpose = 'verify_email' | 'verify_phone' | 'reset_password';
@@ -172,13 +173,9 @@ export class OtpSecretStore {
           } catch (err) {
             if (err instanceof HttpException) throw err;
             if (process.env.NODE_ENV !== 'production') {
-              const errObj = err as {
-                name?: unknown;
-                code?: unknown;
-                message?: unknown;
-              };
+              const sanitized = sanitizeErrorForLog(err);
               this.logger.error(
-                `OTP callback error (purpose=${purpose}, name=${String(errObj?.name ?? 'Error')}, code=${String(errObj?.code ?? 'unknown')}): ${String(errObj?.message ?? 'unexpected error')}`,
+                `OTP callback error (purpose=${purpose}, name=${sanitized.name}, code=${sanitized.code ?? 'unknown'}): ${sanitized.message}`,
               );
             }
             fail(

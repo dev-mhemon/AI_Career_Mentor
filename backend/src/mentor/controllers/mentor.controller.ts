@@ -8,10 +8,9 @@ import {
   Query,
   Req,
   Res,
-  UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { Policy } from '../../auth/policy.js';
 import { fail } from '../../common/http.js';
 import {
@@ -288,7 +287,6 @@ export class MentorController {
    */
   @Post('messages')
   @HttpCode(201)
-  @UseGuards(ThrottlerGuard)
   @Throttle({ default: { ttl: 60_000, limit: 10 } })
   @Policy({ feature: 'ai_mentor' })
   async sendMessage(

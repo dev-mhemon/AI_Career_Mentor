@@ -8,7 +8,12 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import { fail } from '../../common/http.js';
-import { readAiGatewayConfiguration } from '../../config.js';
+import { sanitizeErrorForLog } from '../../common/redact.js';
+import {
+  isProductionEnvironment,
+  readAiGatewayConfiguration,
+} from '../../config.js';
+import { MetricsService } from '../../observability/metrics.service.js';
 import {
   AI_TASKS,
   type AiExecutionMode,
@@ -17,7 +22,10 @@ import {
   type AiTask,
 } from '../ai.types.js';
 import { CircuitBreakerService } from './circuit-breaker.service.js';
-import { ContextBuilderService } from './context-builder.service.js';
+import {
+  ContextBuilderService,
+  estimateConservativeBillingInputUnits,
+} from './context-builder.service.js';
 import { ModelRouterService } from './model-router.service.js';
 import { OutputValidatorService } from './output-validator.service.js';
 import { PromptManagerService } from './prompt-manager.service.js';
@@ -29,8 +37,15 @@ import {
   type ProviderFailureClassification,
   type ProviderInvocationResult,
 } from './provider.adapter.js';
-import { QuotaGuardService } from './quota-guard.service.js';
+import {
+  QuotaGuardService,
+  TASK_TO_FEATURE_KEY,
+  calculateVerifiedAttemptCostUsd,
+  isModelPricingKnown,
+  type BudgetSettlementRequest,
+} from './quota-guard.service.js';
 import { SyntheticLiveBoundaryService } from './synthetic-live-boundary.service.js';
+import { buildCanonicalProviderRequest } from './vercel-ai.adapter.js';
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -40,7 +55,13 @@ const MAX_TIMEOUT_MS = 120_000;
 const SYNC_MULTI_CANDIDATE_MAX_BUDGET_MS = 25_000;
 const MULTI_CANDIDATE_PRIMARY_TIMEOUT_CAP_MS = 10_000;
 
-function computeCandidateTimeoutMs(
+/**
+ * Computes coherent per-candidate timeout within the overall gateway request deadline (`R38-AI-004`).
+ * Never starves Candidate #1 by dividing a 10s sync budget equally across N>=3 models (e.g. 3.3s):
+ * allocates 70% of remaining budget on sync calls (`<=25s`, capped at 10s) and 60% on heavy async calls
+ * (`>25s`), while giving the final remaining candidate the full remaining deadline.
+ */
+export function computeCandidateTimeoutMs(
   totalBudgetMs: number,
   remainingMs: number,
   remainingCandidates: number,
@@ -49,16 +70,11 @@ function computeCandidateTimeoutMs(
     return Math.max(1, remainingMs);
   }
   if (totalBudgetMs <= SYNC_MULTI_CANDIDATE_MAX_BUDGET_MS) {
-    if (totalBudgetMs >= 20_000) {
-      const reservedForNext = Math.floor(
-        remainingMs / Math.min(remainingCandidates, 2),
-      );
-      return Math.max(
-        1,
-        Math.min(MULTI_CANDIDATE_PRIMARY_TIMEOUT_CAP_MS, reservedForNext),
-      );
-    }
-    return Math.max(1, Math.floor(remainingMs / remainingCandidates));
+    const primaryShare = Math.floor(remainingMs * 0.7);
+    return Math.max(
+      1,
+      Math.min(MULTI_CANDIDATE_PRIMARY_TIMEOUT_CAP_MS, primaryShare),
+    );
   }
   // Asynchronous heavy tasks (>25s budget): allocate 60% of remaining budget to the
   // current candidate while preserving 40% for fallback candidates (never truncating to 10s).
@@ -68,6 +84,8 @@ function computeCandidateTimeoutMs(
 export interface AiGatewayExecuteOptions {
   /** Set false when caller commits `public.ai_generations` atomically inside its own commit gate. */
   persistTelemetry?: boolean;
+  /** Worker attempt number (`public.ai_requests.attempt_count`) encoded into canonical provider-attempt identity (`R39-REV-011`). */
+  workerAttemptCount?: number;
   signal?: AbortSignal;
 }
 
@@ -81,6 +99,7 @@ export interface AiGatewayExecuteOptions {
 export class AiGatewayService {
   private readonly logger = new Logger(AiGatewayService.name);
   private readonly configuredExecutionMode: AiExecutionMode;
+  private readonly isProduction: boolean;
 
   constructor(
     @Inject(QuotaGuardService) private readonly quotaGuard: QuotaGuardService,
@@ -100,10 +119,21 @@ export class AiGatewayService {
     @Inject(SyntheticLiveBoundaryService)
     private readonly syntheticLiveBoundary?: SyntheticLiveBoundaryService,
     @Optional() @Inject(ConfigService) configService?: ConfigService,
+    @Optional()
+    @Inject(MetricsService)
+    private readonly metrics?: MetricsService,
   ) {
-    this.configuredExecutionMode = readAiGatewayConfiguration(
-      configService ?? process.env,
-    ).executionMode;
+    const configSource = configService ?? process.env;
+    this.isProduction = isProductionEnvironment(configSource);
+    this.configuredExecutionMode =
+      readAiGatewayConfiguration(configSource).executionMode;
+  }
+
+  private getPricingEvaluationOptions() {
+    if (typeof this.quotaGuard?.getPricingEvaluationOptions === 'function') {
+      return this.quotaGuard.getPricingEvaluationOptions();
+    }
+    return { isProduction: this.isProduction };
   }
 
   private resolveExecutionMode(
@@ -254,12 +284,20 @@ export class AiGatewayService {
       );
     }
 
+    const resolvedFeatureKey = request.feature_key ?? TASK_TO_FEATURE_KEY[task];
+    const requestStartedAtMs = Date.now();
+    const executionModeMetric: 'sync' | 'async' = persistTelemetry
+      ? 'sync'
+      : 'async';
+    let metricsRecorded = false;
+    let fallbackUsedForMetrics = false;
     const { reservationId, telemetryRequestId } =
       await this.quotaGuard.reserveUserQuota(
         userId,
         task,
         request.language,
         dbRequestId,
+        resolvedFeatureKey,
       );
     let reservationSettled = false;
     let activeProbe: { modelId: string; canaryToken: string } | null = null;
@@ -324,9 +362,126 @@ export class AiGatewayService {
       let lastValidationInvocation: ProviderInvocationResult | null = null;
       let lastValidationModel = route.candidates[0];
       let lastValidationFallbackUsed = false;
+      let lastValidationCandidateIndex = 0;
       let chosenModel = route.candidates[0];
+      let chosenCandidateIndex = 0;
+      let chosenAttemptKey = '';
+      let chosenBudgetSettlement: BudgetSettlementRequest | null = null;
+      let lastValidationAttemptKey = '';
+      let lastValidationBudgetSettlement: BudgetSettlementRequest | null = null;
       let chosenCanaryToken: string | null = null;
       let chosenGeneration: number | undefined;
+      const attemptScopeId = telemetryRequestId ?? requestId;
+      const workerAttemptPrefix =
+        typeof options.workerAttemptCount === 'number' &&
+        Number.isInteger(options.workerAttemptCount) &&
+        options.workerAttemptCount > 0
+          ? `${attemptScopeId}:w${options.workerAttemptCount}`
+          : attemptScopeId;
+      const buildCanonicalAttemptKey = (
+        candidateIdx: number,
+        modelId: string,
+      ): string => `${workerAttemptPrefix}:c${candidateIdx}:${modelId}`;
+      const canonicalProviderRequest = buildCanonicalProviderRequest({
+        task,
+        language: request.language,
+        systemPrompt: prompt.systemPrompt,
+        userEnvelope: builtContext.userEnvelope,
+        outputSchemaId: prompt.outputSchemaId,
+        maxOutputUnits: request.budget.max_output_units,
+      });
+      const billingInputUnitsUpperBound = estimateConservativeBillingInputUnits(
+        {
+          systemInstruction: canonicalProviderRequest.systemInstruction,
+          userEnvelope: canonicalProviderRequest.userEnvelope,
+          outputSchemaId: canonicalProviderRequest.outputSchemaId,
+        },
+      );
+      const logicalJobId =
+        telemetryRequestId ?? (UUID_PATTERN.test(requestId) ? requestId : null);
+      const recordBillableFailedAttempt = async (
+        candidateModel: (typeof route.candidates)[number],
+        candidateIdx: number,
+        inputUnits: number,
+        outputUnits: number,
+        latencyMs: number,
+        stage: 'validation_failed' | 'provider_error',
+        isFallback: boolean,
+        abortOnPersistenceFailure = true,
+        settlement?: BudgetSettlementRequest | null,
+      ): Promise<void> => {
+        const hasUsage = inputUnits > 0 || outputUnits > 0;
+        if (
+          typeof this.quotaGuard.recordGenerationTelemetry !== 'function' ||
+          !hasUsage
+        ) {
+          if (
+            settlement &&
+            typeof this.quotaGuard.settleAttemptBudget === 'function'
+          ) {
+            await this.quotaGuard.settleAttemptBudget(settlement);
+          }
+          return;
+        }
+        const canonicalKey = buildCanonicalAttemptKey(
+          candidateIdx,
+          candidateModel.id,
+        );
+        const telemetryPayload = {
+          requestId: telemetryRequestId,
+          task,
+          featureKey: resolvedFeatureKey,
+          providerKey: candidateModel.provider_key,
+          modelId: candidateModel.id,
+          promptVersionId: prompt.promptVersionId,
+          outputSchemaId: prompt.outputSchemaId,
+          validationStatus: 'failed' as const,
+          fallbackUsed: isFallback,
+          language: request.language,
+          inputUnits,
+          outputUnits,
+          latencyMs,
+          output: null,
+          attemptKey: canonicalKey,
+          pricingKnown: isModelPricingKnown(
+            candidateModel,
+            this.getPricingEvaluationOptions(),
+          ),
+        };
+        try {
+          if (
+            typeof this.quotaGuard.recordFailedBillableAttempt === 'function'
+          ) {
+            await this.quotaGuard.recordFailedBillableAttempt(
+              telemetryPayload,
+              settlement ?? null,
+            );
+          } else {
+            await this.quotaGuard.recordGenerationTelemetry(telemetryPayload);
+            if (
+              settlement &&
+              typeof this.quotaGuard.settleAttemptBudget === 'function'
+            ) {
+              await this.quotaGuard.settleAttemptBudget(settlement);
+            }
+          }
+        } catch (telemetryErr) {
+          const safeErr = sanitizeErrorForLog(telemetryErr);
+          this.metrics?.recordAiBillingPersistenceFailure(stage);
+          this.logger.warn(
+            `Failed to persist billable attempt accounting (task=${task}, model=${candidateModel.model_identifier}, stage=${stage}): ${safeErr.name}: ${safeErr.message}`,
+          );
+          if (abortOnPersistenceFailure) {
+            fail(
+              503,
+              'AI_SERVICE_ERROR',
+              'AI service encountered an error. Please try again later.',
+              undefined,
+              true,
+            );
+          }
+        }
+      };
       const skippedHigherRankCount =
         route.skippedHigherRankCount ?? route.quarantinedCount;
       let fallbackUsed = skippedHigherRankCount > 0;
@@ -373,6 +528,7 @@ export class AiGatewayService {
           ? { modelId: candidate.id, canaryToken: admission.canaryToken }
           : null;
         chosenModel = candidate;
+        chosenCandidateIndex = i;
         chosenCanaryToken = admission.canaryToken;
         chosenGeneration = admission.generation;
         if (i > 0) {
@@ -408,6 +564,64 @@ export class AiGatewayService {
           postTouchRemainingMs,
           remainingCandidates,
         );
+        const canonicalAttemptKey = buildCanonicalAttemptKey(i, candidate.id);
+        let budgetReserved = false;
+        if (typeof this.quotaGuard.reserveAttemptBudget === 'function') {
+          try {
+            const reservationResult =
+              await this.quotaGuard.reserveAttemptBudget({
+                attemptKey: canonicalAttemptKey,
+                logicalJobId,
+                requestId: telemetryRequestId,
+                userId,
+                task,
+                model: candidate,
+                maxInputUnits: billingInputUnitsUpperBound,
+                maxOutputUnits: canonicalProviderRequest.maxOutputTokens,
+                timeoutMs: candidateTimeoutMs,
+              });
+            if (
+              reservationResult?.outcome &&
+              reservationResult.outcome !== 'created'
+            ) {
+              this.circuitBreaker.releaseCanary(
+                candidate.id,
+                admission.canaryToken,
+              );
+              activeProbe = null;
+              this.metrics?.recordAiProviderAttempt({
+                task,
+                provider: candidate.provider_key,
+                outcome: 'duplicate_blocked',
+              });
+              fail(
+                409,
+                'CONFLICT',
+                'Duplicate provider attempt blocked to preserve billing idempotency.',
+                undefined,
+                false,
+              );
+            }
+            budgetReserved = true;
+          } catch (budgetError) {
+            this.circuitBreaker.releaseCanary(
+              candidate.id,
+              admission.canaryToken,
+            );
+            activeProbe = null;
+            if (
+              !(budgetError instanceof HttpException) ||
+              budgetError.getStatus() !== 409
+            ) {
+              this.metrics?.recordAiProviderAttempt({
+                task,
+                provider: candidate.provider_key,
+                outcome: 'budget_exhausted',
+              });
+            }
+            throw budgetError;
+          }
+        }
         providerAttempts += 1;
 
         try {
@@ -417,13 +631,77 @@ export class AiGatewayService {
             task,
             language: request.language,
             systemPrompt: prompt.systemPrompt,
-            userEnvelope: builtContext.userEnvelope,
-            outputSchemaId: prompt.outputSchemaId,
-            maxOutputUnits: request.budget.max_output_units,
+            canonicalSystemInstruction:
+              canonicalProviderRequest.systemInstruction,
+            userEnvelope: canonicalProviderRequest.userEnvelope,
+            outputSchemaId: canonicalProviderRequest.outputSchemaId,
+            maxOutputUnits: canonicalProviderRequest.maxOutputTokens,
             timeoutMs: candidateTimeoutMs,
             mode: effectiveMode,
             signal: options.signal,
           });
+          const pricingEvalOpts = this.getPricingEvaluationOptions();
+          const candidatePricingKnown = isModelPricingKnown(
+            candidate,
+            pricingEvalOpts,
+          );
+          const isPaidCandidate = candidate.provider_key !== 'synthetic';
+          const hasNonEmptyOutput =
+            invocation.output !== null &&
+            invocation.output !== undefined &&
+            (typeof invocation.output !== 'string' ||
+              invocation.output.trim().length > 0);
+          const validTokenShapes =
+            typeof invocation.inputUnits === 'number' &&
+            Number.isSafeInteger(invocation.inputUnits) &&
+            invocation.inputUnits >= 0 &&
+            typeof invocation.outputUnits === 'number' &&
+            Number.isSafeInteger(invocation.outputUnits) &&
+            invocation.outputUnits >= 0;
+          const usageExplicitlyVerified =
+            invocation.usageVerified === true &&
+            invocation.usageSource !== 'estimated' &&
+            invocation.usageSource !== 'missing';
+          const zeroInputRejected =
+            isPaidCandidate && validTokenShapes && invocation.inputUnits === 0;
+          const zeroOutputWithContentRejected =
+            isPaidCandidate &&
+            validTokenShapes &&
+            hasNonEmptyOutput &&
+            invocation.outputUnits === 0;
+          const usageVerified =
+            usageExplicitlyVerified &&
+            validTokenShapes &&
+            !zeroInputRejected &&
+            !zeroOutputWithContentRejected;
+          const costCalc = usageVerified
+            ? calculateVerifiedAttemptCostUsd(
+                candidate,
+                {
+                  inputUnits: invocation.inputUnits,
+                  outputUnits: invocation.outputUnits,
+                  reasoningUnits: invocation.reasoningUnits,
+                  cachedInputUnits: invocation.cachedInputUnits,
+                },
+                pricingEvalOpts,
+              )
+            : { known: candidatePricingKnown, costUsd: 0 };
+          const candidateActualUsd =
+            usageVerified && costCalc.known ? costCalc.costUsd : 0;
+          const unverifiedUsageReason = !usageVerified
+            ? (invocation.usageVerificationReason ??
+              (invocation.usageSource === 'estimated'
+                ? 'estimated_usage_not_verified'
+                : zeroInputRejected
+                  ? 'zero_input_usage'
+                  : zeroOutputWithContentRejected
+                    ? 'zero_output_with_content'
+                    : invocation.usageVerified !== true
+                      ? 'usage_verification_missing'
+                      : 'usage_metadata_missing'))
+            : !candidatePricingKnown
+              ? 'unknown_model_pricing'
+              : null;
           try {
             validatedOutput = this.outputValidator.validate<T>(
               task,
@@ -432,6 +710,36 @@ export class AiGatewayService {
               request.language,
             );
             lastInvocation = invocation;
+            chosenAttemptKey = canonicalAttemptKey;
+            chosenBudgetSettlement = budgetReserved
+              ? usageVerified && candidatePricingKnown
+                ? {
+                    attemptKey: canonicalAttemptKey,
+                    status: 'succeeded',
+                    actualUsd: candidateActualUsd,
+                    inputUnits: invocation.inputUnits,
+                    outputUnits: invocation.outputUnits,
+                    pricingKnown: true,
+                    task,
+                    providerKey: candidate.provider_key,
+                  }
+                : {
+                    attemptKey: canonicalAttemptKey,
+                    status: 'billing_unknown',
+                    actualUsd: 0,
+                    inputUnits: usageVerified ? invocation.inputUnits : 0,
+                    outputUnits: usageVerified ? invocation.outputUnits : 0,
+                    pricingKnown: candidatePricingKnown,
+                    reconciliationReason: unverifiedUsageReason,
+                    task,
+                    providerKey: candidate.provider_key,
+                  }
+              : null;
+            this.metrics?.recordAiProviderAttempt({
+              task,
+              provider: candidate.provider_key,
+              outcome: 'succeeded',
+            });
             break;
           } catch (validationError) {
             // R37-005: Never mark an invalid candidate as successful; release canary and fail over
@@ -444,8 +752,63 @@ export class AiGatewayService {
             lastValidationInvocation = invocation;
             lastValidationModel = candidate;
             lastValidationFallbackUsed = i > 0 || skippedHigherRankCount > 0;
+            lastValidationCandidateIndex = i;
+            lastValidationAttemptKey = canonicalAttemptKey;
+            const validationSettlement: BudgetSettlementRequest | null =
+              budgetReserved
+                ? usageVerified && candidatePricingKnown
+                  ? {
+                      attemptKey: canonicalAttemptKey,
+                      status: 'failed',
+                      actualUsd: candidateActualUsd,
+                      inputUnits: invocation.inputUnits,
+                      outputUnits: invocation.outputUnits,
+                      pricingKnown: true,
+                      task,
+                      providerKey: candidate.provider_key,
+                    }
+                  : {
+                      attemptKey: canonicalAttemptKey,
+                      status: 'billing_unknown',
+                      actualUsd: 0,
+                      inputUnits: usageVerified ? invocation.inputUnits : 0,
+                      outputUnits: usageVerified ? invocation.outputUnits : 0,
+                      pricingKnown: candidatePricingKnown,
+                      reconciliationReason: unverifiedUsageReason,
+                      task,
+                      providerKey: candidate.provider_key,
+                    }
+                : null;
+            lastValidationBudgetSettlement = validationSettlement;
+            this.metrics?.recordAiProviderAttempt({
+              task,
+              provider: candidate.provider_key,
+              outcome: 'validation_failed',
+            });
+            if (validationSettlement?.status === 'billing_unknown') {
+              // P4-001C: Ambiguous/unverified billing after provider execution MUST NOT trigger
+              // automatic paid fallback to another candidate on the same logical job.
+              this.logger.warn(
+                `Stopping candidate failover after ambiguous billing on validation failure (task=${task}, model=${candidate.model_identifier}, reason=${unverifiedUsageReason ?? 'billing_unknown'})`,
+              );
+              break;
+            }
             if (i + 1 < route.candidates.length) {
+              // R38-AI-003 & R39-REV-001: Atomically persist billable spend & settle reservation
+              // before moving to the next model; fail closed if accounting persistence fails.
+              await recordBillableFailedAttempt(
+                candidate,
+                i,
+                invocation.inputUnits,
+                invocation.outputUnits,
+                invocation.latencyMs,
+                'validation_failed',
+                lastValidationFallbackUsed,
+                true,
+                validationSettlement,
+              );
               fallbackUsed = true;
+              fallbackUsedForMetrics = true;
             }
             this.logger.warn(
               `AI output validation failed on candidate (task=${task}, model=${candidate.model_identifier}, rank=${candidate.fallback_rank}); attempting fallback if eligible`,
@@ -453,6 +816,146 @@ export class AiGatewayService {
             continue;
           }
         } catch (error) {
+          if (error instanceof HttpException) {
+            throw error;
+          }
+          const attemptOutcome:
+            | 'timeout'
+            | 'policy_rejected'
+            | 'budget_exhausted'
+            | 'provider_error' =
+            options.signal?.aborted ||
+            (error instanceof ProviderInvocationError &&
+              error.kind === 'timeout')
+              ? 'timeout'
+              : error instanceof ProviderInvocationError &&
+                  error.kind === 'policy_rejected'
+                ? 'policy_rejected'
+                : error instanceof ProviderInvocationError &&
+                    error.kind === 'budget_exceeded'
+                  ? 'budget_exhausted'
+                  : 'provider_error';
+          this.metrics?.recordAiProviderAttempt({
+            task,
+            provider: candidate.provider_key,
+            outcome: attemptOutcome,
+          });
+          // P4-001A / P5-001 / P6-F3: Treat provider error usage as confirmed billable ONLY when
+          // usageVerified === true explicitly, both counts are safe non-negative integers, and a real
+          // paid request reported strictly positive inputUnits. Missing/undefined verification MUST fail closed.
+          const isPaidCandidate = candidate.provider_key !== 'synthetic';
+          const hasExplicitlyUnverifiedErrorUsage =
+            error instanceof ProviderInvocationError &&
+            (error.usageVerified === false ||
+              (Boolean(error.usageUnits) && error.usageVerified !== true));
+          const hasVerifiedErrorUsage =
+            error instanceof ProviderInvocationError &&
+            error.usageVerified === true &&
+            Boolean(error.usageUnits) &&
+            Number.isSafeInteger(error.usageUnits!.inputUnits) &&
+            error.usageUnits!.inputUnits >= 0 &&
+            Number.isSafeInteger(error.usageUnits!.outputUnits) &&
+            error.usageUnits!.outputUnits >= 0 &&
+            (isPaidCandidate
+              ? error.usageUnits!.inputUnits > 0
+              : error.usageUnits!.inputUnits > 0 ||
+                error.usageUnits!.outputUnits > 0);
+          const errorPricingEvalOpts = this.getPricingEvaluationOptions();
+          const candidatePricingKnown = isModelPricingKnown(
+            candidate,
+            errorPricingEvalOpts,
+          );
+          const failedCostCalc =
+            hasVerifiedErrorUsage && error.usageUnits
+              ? calculateVerifiedAttemptCostUsd(
+                  candidate,
+                  {
+                    inputUnits: error.usageUnits.inputUnits,
+                    outputUnits: error.usageUnits.outputUnits,
+                  },
+                  errorPricingEvalOpts,
+                )
+              : { known: candidatePricingKnown, costUsd: 0 };
+          const failedActualUsd =
+            hasVerifiedErrorUsage && failedCostCalc.known
+              ? failedCostCalc.costUsd
+              : 0;
+          const errorClassification =
+            error instanceof ProviderInvocationError
+              ? error.classification
+              : 'provider_5xx';
+          // P5-005: Classify non-billability strictly via explicit `billingOutcome` (`pre_dispatch_non_billable`
+          // or `confirmed_non_billable`). Generic HTTP 503 (`provider_unavailable`), timeouts, post-dispatch
+          // network drops, and unverified 5xx MUST be treated as `ambiguous_outcome`.
+          const isConfirmedNonBillableFailure =
+            !hasExplicitlyUnverifiedErrorUsage &&
+            !hasVerifiedErrorUsage &&
+            error instanceof ProviderInvocationError &&
+            (error.billingOutcome === 'pre_dispatch_non_billable' ||
+              error.billingOutcome === 'confirmed_non_billable');
+          const uncertainBilling =
+            hasExplicitlyUnverifiedErrorUsage ||
+            (!hasVerifiedErrorUsage && !isConfirmedNonBillableFailure);
+          const uncertainReason = hasExplicitlyUnverifiedErrorUsage
+            ? (error.usageVerificationReason ??
+              (error.usageVerified !== false
+                ? 'usage_verification_missing'
+                : 'partial_usage'))
+            : errorClassification === 'provider_unavailable'
+              ? 'provider_503_outcome_unknown'
+              : attemptOutcome === 'timeout'
+                ? 'provider_timeout_outcome_unknown'
+                : 'provider_error_outcome_unknown';
+          const failureSettlement: BudgetSettlementRequest | null =
+            budgetReserved
+              ? {
+                  attemptKey: canonicalAttemptKey,
+                  status:
+                    uncertainBilling || !candidatePricingKnown
+                      ? 'billing_unknown'
+                      : 'failed',
+                  actualUsd:
+                    uncertainBilling || !candidatePricingKnown
+                      ? 0
+                      : failedActualUsd,
+                  inputUnits: hasVerifiedErrorUsage
+                    ? error.usageUnits!.inputUnits
+                    : 0,
+                  outputUnits: hasVerifiedErrorUsage
+                    ? error.usageUnits!.outputUnits
+                    : 0,
+                  pricingKnown: candidatePricingKnown,
+                  reconciliationReason: uncertainBilling
+                    ? uncertainReason
+                    : !candidatePricingKnown
+                      ? 'unknown_model_pricing'
+                      : null,
+                  task,
+                  providerKey: candidate.provider_key,
+                }
+              : null;
+          if (hasVerifiedErrorUsage && error.usageUnits) {
+            await recordBillableFailedAttempt(
+              candidate,
+              i,
+              error.usageUnits.inputUnits,
+              error.usageUnits.outputUnits,
+              error.latencyMs ?? 1,
+              'provider_error',
+              i > 0 || skippedHigherRankCount > 0,
+              true,
+              failureSettlement,
+            );
+          } else if (
+            failureSettlement &&
+            typeof this.quotaGuard.settleAttemptBudget === 'function'
+          ) {
+            await this.quotaGuard.settleAttemptBudget(failureSettlement);
+          }
+          const blockAmbiguousPaidFallback =
+            uncertainBilling &&
+            budgetReserved &&
+            candidate.provider_key !== 'synthetic';
           if (options.signal?.aborted) {
             this.circuitBreaker.releaseCanary(
               candidate.id,
@@ -486,6 +989,12 @@ export class AiGatewayService {
               this.logger.warn(
                 `AI candidate transient failure task=${task} failedModel=${candidate.model_identifier} classification=${classification} status=${error.statusCode ?? 'unknown'} cooldownActivated=${cooldown.activated} cooldownMs=${cooldown.cooldownMs} consecutiveFailures=${cooldown.consecutiveFailures}`,
               );
+              if (blockAmbiguousPaidFallback) {
+                this.logger.warn(
+                  `Blocking automatic paid fallback after ambiguous provider outcome (task=${task}, model=${candidate.model_identifier}, reason=${uncertainReason})`,
+                );
+                break;
+              }
               continue;
             }
 
@@ -595,6 +1104,12 @@ export class AiGatewayService {
               cooldownActivated: false,
               cooldownMs: 0,
             });
+            if (blockAmbiguousPaidFallback) {
+              this.logger.warn(
+                `Blocking automatic paid fallback after ambiguous provider error (task=${task}, model=${candidate.model_identifier}, reason=${uncertainReason})`,
+              );
+              break;
+            }
             continue;
           }
           lastFailureKind = 'provider_error';
@@ -610,6 +1125,12 @@ export class AiGatewayService {
             cooldownActivated: false,
             cooldownMs: 0,
           });
+          if (blockAmbiguousPaidFallback) {
+            this.logger.warn(
+              `Blocking automatic paid fallback after ambiguous unexpected error (task=${task}, model=${candidate.model_identifier}, reason=${uncertainReason})`,
+            );
+            break;
+          }
         }
       }
 
@@ -623,11 +1144,18 @@ export class AiGatewayService {
                   (lastValidationError.getResponse() as { code: string }).code,
                 )
               : 'AI_VALIDATION_FAILED';
+          const finalValidationAttemptKey =
+            lastValidationAttemptKey ||
+            buildCanonicalAttemptKey(
+              lastValidationCandidateIndex,
+              lastValidationModel.id,
+            );
           await this.quotaGuard.finalizeGenerationFailure(
             persistTelemetry
               ? {
                   requestId: telemetryRequestId,
                   task,
+                  featureKey: resolvedFeatureKey,
                   providerKey: lastValidationModel.provider_key,
                   modelId: lastValidationModel.id,
                   promptVersionId: prompt.promptVersionId,
@@ -639,11 +1167,32 @@ export class AiGatewayService {
                   outputUnits: lastValidationInvocation.outputUnits,
                   latencyMs: lastValidationInvocation.latencyMs,
                   output: null,
+                  attemptKey: finalValidationAttemptKey,
+                  pricingKnown: isModelPricingKnown(
+                    lastValidationModel,
+                    this.getPricingEvaluationOptions(),
+                  ),
                 }
               : null,
             reservationId,
             validationCode,
+            persistTelemetry ? lastValidationBudgetSettlement : null,
           );
+          if (!persistTelemetry) {
+            // Async worker callers rollback/discard artifacts on validation failure; still atomically record
+            // the billable failed-validation attempt & settle reservation (`R38-AI-003`, `R39-REV-001`).
+            await recordBillableFailedAttempt(
+              lastValidationModel,
+              lastValidationCandidateIndex,
+              lastValidationInvocation.inputUnits,
+              lastValidationInvocation.outputUnits,
+              lastValidationInvocation.latencyMs,
+              'validation_failed',
+              lastValidationFallbackUsed,
+              false,
+              lastValidationBudgetSettlement,
+            );
+          }
           reservationSettled = true;
           if (lastValidationError instanceof HttpException) {
             throw lastValidationError;
@@ -724,35 +1273,102 @@ export class AiGatewayService {
         );
       }
 
-      const estimatedCost = Number(
-        (
-          (lastInvocation.inputUnits * chosenModel.input_price_per_m_units +
-            lastInvocation.outputUnits * chosenModel.output_price_per_m_units) /
-          1_000_000
-        ).toFixed(8),
+      const chosenPricingEvalOpts = this.getPricingEvaluationOptions();
+      const pricingKnown = isModelPricingKnown(
+        chosenModel,
+        chosenPricingEvalOpts,
       );
+      const chosenIsPaid = chosenModel.provider_key !== 'synthetic';
+      const chosenUsageVerified =
+        lastInvocation.usageVerified === true &&
+        lastInvocation.usageSource !== 'estimated' &&
+        lastInvocation.usageSource !== 'missing' &&
+        typeof lastInvocation.inputUnits === 'number' &&
+        Number.isSafeInteger(lastInvocation.inputUnits) &&
+        (chosenIsPaid
+          ? lastInvocation.inputUnits > 0
+          : lastInvocation.inputUnits >= 0) &&
+        typeof lastInvocation.outputUnits === 'number' &&
+        Number.isSafeInteger(lastInvocation.outputUnits) &&
+        lastInvocation.outputUnits >= 0 &&
+        !(
+          chosenIsPaid &&
+          lastInvocation.outputUnits === 0 &&
+          validatedOutput !== null &&
+          validatedOutput !== undefined &&
+          (typeof validatedOutput !== 'string' ||
+            validatedOutput.trim().length > 0)
+        );
+      const verifiedInputUnits = chosenUsageVerified
+        ? lastInvocation.inputUnits
+        : 0;
+      const verifiedOutputUnits = chosenUsageVerified
+        ? lastInvocation.outputUnits
+        : 0;
+      const chosenCostCalc =
+        pricingKnown && chosenUsageVerified
+          ? calculateVerifiedAttemptCostUsd(
+              chosenModel,
+              {
+                inputUnits: verifiedInputUnits,
+                outputUnits: verifiedOutputUnits,
+                reasoningUnits: lastInvocation.reasoningUnits,
+                cachedInputUnits: lastInvocation.cachedInputUnits,
+              },
+              chosenPricingEvalOpts,
+            )
+          : { known: false, costUsd: 0 };
+      const estimatedCost =
+        pricingKnown && chosenUsageVerified && chosenCostCalc.known
+          ? chosenCostCalc.costUsd
+          : 0;
 
-      const generationId = await this.quotaGuard.finalizeGenerationSuccess(
-        persistTelemetry
-          ? {
-              requestId: telemetryRequestId,
-              task,
-              providerKey: chosenModel.provider_key,
-              modelId: chosenModel.id,
-              promptVersionId: prompt.promptVersionId,
-              outputSchemaId: prompt.outputSchemaId,
-              validationStatus: 'passed',
-              fallbackUsed,
-              language: request.language,
-              inputUnits: lastInvocation.inputUnits,
-              outputUnits: lastInvocation.outputUnits,
-              latencyMs: lastInvocation.latencyMs,
-              output: validatedOutput,
-            }
-          : null,
-        reservationId,
-      );
+      const finalChosenAttemptKey =
+        chosenAttemptKey ||
+        buildCanonicalAttemptKey(chosenCandidateIndex, chosenModel.id);
+
+      const generationTelemetry = persistTelemetry
+        ? {
+            requestId: telemetryRequestId,
+            task,
+            featureKey: resolvedFeatureKey,
+            providerKey: chosenModel.provider_key,
+            modelId: chosenModel.id,
+            promptVersionId: prompt.promptVersionId,
+            outputSchemaId: prompt.outputSchemaId,
+            validationStatus: 'passed' as const,
+            fallbackUsed,
+            language: request.language,
+            inputUnits: verifiedInputUnits,
+            outputUnits: verifiedOutputUnits,
+            latencyMs: lastInvocation.latencyMs,
+            output: validatedOutput,
+            attemptKey: finalChosenAttemptKey,
+            pricingKnown: pricingKnown && chosenUsageVerified,
+          }
+        : null;
+      const generationId = chosenBudgetSettlement
+        ? await this.quotaGuard.finalizeGenerationSuccess(
+            generationTelemetry,
+            reservationId,
+            chosenBudgetSettlement,
+          )
+        : await this.quotaGuard.finalizeGenerationSuccess(
+            generationTelemetry,
+            reservationId,
+          );
       reservationSettled = true;
+      fallbackUsedForMetrics = fallbackUsed;
+      this.metrics?.recordAiCall({
+        task,
+        status: 'succeeded',
+        fallbackUsed,
+        latencyMs: Date.now() - requestStartedAtMs,
+        mode: executionModeMetric,
+        inputUnits: lastInvocation.inputUnits,
+        outputUnits: lastInvocation.outputUnits,
+      });
+      metricsRecorded = true;
 
       return {
         request_id: requestId,
@@ -764,15 +1380,26 @@ export class AiGatewayService {
         fallback_used: fallbackUsed,
         prompt_version_id: prompt.promptVersionId,
         usage_units: {
-          input: lastInvocation.inputUnits,
-          output: lastInvocation.outputUnits,
+          input: verifiedInputUnits,
+          output: verifiedOutputUnits,
         },
         cost: estimatedCost,
+        pricing_known: pricingKnown && chosenUsageVerified,
+        attempt_key: finalChosenAttemptKey,
         latency_ms: lastInvocation.latencyMs,
         validation_status: 'passed',
         sources: lastInvocation.sources ?? [],
       };
     } catch (error) {
+      if (!metricsRecorded) {
+        this.metrics?.recordAiCall({
+          task,
+          status: 'failed',
+          fallbackUsed: fallbackUsedForMetrics,
+          latencyMs: Date.now() - requestStartedAtMs,
+          mode: executionModeMetric,
+        });
+      }
       if (!reservationSettled) {
         const errorCode =
           error instanceof HttpException &&
