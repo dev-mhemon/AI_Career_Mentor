@@ -91,11 +91,8 @@ describe('JobsController (EP-J01 GET /api/v1/jobs/:id)', () => {
     controller = new JobsController(jobServiceMock);
   });
 
-  it('enforces @UseGuards(SupabaseAuthGuard, AccessGuard) in exact order and @Policy({}) (AZ-USER, Gate: none)', () => {
-    expect(Reflect.getMetadata('__guards__', JobsController)).toEqual([
-      SupabaseAuthGuard,
-      AccessGuard,
-    ]);
+  it('relies on global APP_GUARD (zero duplicate @UseGuards) and enforces @Policy({}) (AZ-USER, Gate: none, R38-SEC-008)', () => {
+    expect(Reflect.getMetadata('__guards__', JobsController)).toBeUndefined();
     expect(
       Reflect.getMetadata('__guards__', JobsController.prototype.getJobStatus),
     ).toBeUndefined();
@@ -301,16 +298,7 @@ describe('JobsController (EP-J01 GET /api/v1/jobs/:id)', () => {
             .database,
         ).toBe(authDatabase);
         expect(allSupabaseGuards).toContain(authSupabaseGuard);
-        expect(allAccessGuards).toContain(authAccessGuard);
-        expect(
-          (
-            appModuleRef
-              .select(JobsModule)
-              .get(AccessGuard, { strict: true }) as unknown as {
-              database: DatabaseService;
-            }
-          ).database,
-        ).toBe(authDatabase);
+        expect(allAccessGuards).toEqual([authAccessGuard]);
       } finally {
         await appModuleRef.close();
       }

@@ -156,6 +156,7 @@ describe('PrivacyRetentionService (R08, R09, PRD §52 Privacy Retention & Purge)
       const fixedNow = new Date('2026-11-10T12:00:00.000Z');
 
       mockQuery
+        .mockResolvedValueOnce([]) // system_configurations lookup (fallback defaults)
         .mockResolvedValueOnce([{ oldest: '2026-08-01T12:00:00.000Z' }]) // pre-purge oldest inspection
         .mockResolvedValueOnce([{ count: 15 }]) // quiz_answers redacted
         .mockResolvedValueOnce([{ count: 42 }]) // messages deleted
@@ -224,6 +225,7 @@ describe('PrivacyRetentionService (R08, R09, PRD §52 Privacy Retention & Purge)
       );
 
       mockQuery
+        .mockResolvedValueOnce([]) // system_configurations lookup
         .mockResolvedValueOnce([
           { oldest: severelyDelayedTimestamp.toISOString() },
         ])
@@ -246,6 +248,7 @@ describe('PrivacyRetentionService (R08, R09, PRD §52 Privacy Retention & Purge)
       const fixedNow = new Date('2026-11-10T12:00:00.000Z');
 
       mockQuery
+        .mockResolvedValueOnce([]) // system_configurations lookup
         .mockResolvedValueOnce([{ oldest: null }]) // pre-purge lag inspection
         // quiz_answers: 2 batches (5 then 3 = 8 total)
         .mockResolvedValueOnce([{ count: 5 }])

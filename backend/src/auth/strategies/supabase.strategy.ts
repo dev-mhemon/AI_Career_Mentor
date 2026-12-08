@@ -51,7 +51,9 @@ export class SupabaseStrategy extends PassportStrategy(Strategy, 'supabase') {
           if (parts.length !== 3) {
             return done(new Error('Invalid JWT format'));
           }
-          const header = JSON.parse(Buffer.from(parts[0], 'base64').toString());
+          const header = JSON.parse(
+            Buffer.from(parts[0], 'base64url').toString('utf8'),
+          );
           const kid = header.kid;
           if (typeof kid !== 'string' || header.alg !== 'ES256')
             return done(new Error('Invalid JWT header'));

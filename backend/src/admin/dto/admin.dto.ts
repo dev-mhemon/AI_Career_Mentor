@@ -310,8 +310,6 @@ export interface PageMetaDTO {
 
 export interface AdminUserSummaryDTO {
   id: string;
-  email: string | null;
-  phone: string | null;
   contact_masked: string;
   status: UserStatus;
   created_at: string;

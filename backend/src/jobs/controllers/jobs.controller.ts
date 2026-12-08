@@ -1,13 +1,4 @@
-import {
-  Controller,
-  Get,
-  HttpCode,
-  Param,
-  Req,
-  UseGuards,
-} from '@nestjs/common';
-import { AccessGuard } from '../../auth/guards/access.guard.js';
-import { SupabaseAuthGuard } from '../../auth/guards/supabase-auth.guard.js';
+import { Controller, Get, HttpCode, Param, Req } from '@nestjs/common';
 import { Policy } from '../../auth/policy.js';
 import { fail } from '../../common/http.js';
 import type { JobStatusDto } from '../dto/job-status.dto.js';
@@ -28,12 +19,12 @@ export interface AuthenticatedJobRequest {
 /**
  * Controller exposing `C05` §14.13 Jobs API (`EP-J01` `GET /api/v1/jobs/:id`).
  *
- * Explicitly binds `@UseGuards(SupabaseAuthGuard, AccessGuard)` (`SupabaseAuthGuard` first,
- * `AccessGuard` second) with `@Policy({})` (`AZ-USER`, `Gate: none` so authenticated owners
- * can poll existing jobs even when AI generation feature flags are disabled).
+ * Protected by global `APP_GUARD`s (`AppThrottlerGuard`, `SupabaseAuthGuard`, `AccessGuard`)
+ * without duplicate controller-level `@UseGuards` (`R38-SEC-008`), with `@Policy({})`
+ * (`AZ-USER`, `Gate: none` so authenticated owners can poll existing jobs even when AI
+ * generation feature flags are disabled).
  */
 @Controller('jobs')
-@UseGuards(SupabaseAuthGuard, AccessGuard)
 @Policy({})
 export class JobsController {
   constructor(private readonly jobService: JobService) {}

@@ -36,6 +36,9 @@ extensions=[
  {'kind':'forward','path':'supabase/migrations/029_r37_wave4_private_function_hardening.sql','bytes':2450,'sha256':'12138bc75ab873a0986f2b634bfbda8853ae874a67b68612ce910fae9a2bbc8a'},
  {'kind':'down','path':'supabase/rollbacks/029_r37_wave4_private_function_hardening_down.sql','bytes':1597,'sha256':'fea9ec45a3c366f56f5f21d6f6df79d1bb4c11c98e879e36bd8f6f774f2b8b9c'},
  {'kind':'tests','path':'supabase/tests/database/009_r37_wave4_security.test.sql','bytes':9783,'sha256':'a116f48d38a5b40d4006d9d01a0db66de25b2b93cd8cbc8319045468902a016c'},
+ {'kind':'forward','path':'supabase/migrations/030_r39_zero_cost_remediation.sql','bytes':22593,'sha256':'7da7505f4b4692944279e2cbc282030cca30d0723d321e3ac2fac660d377602f'},
+ {'kind':'down','path':'supabase/rollbacks/030_r39_zero_cost_remediation_down.sql','bytes':12636,'sha256':'ac1d230c65c9c31cf29e7a3e24269cbf55e7a634a552aa4c421c0f352a2b8695'},
+ {'kind':'tests','path':'supabase/tests/database/010_r39_zero_cost_remediation.test.sql','bytes':19603,'sha256':'af0bb591db46cbdaee3bb39171b09cd06c843ee286c044dbb5c1d1a16996e801'},
 ]
 for f in extensions: check(root/f['path'],f)
 def paths(folder):
@@ -45,4 +48,4 @@ for kind,folder in [('forward','supabase/migrations'),('down','supabase/rollback
  actual=paths(folder)
  if actual!=expected:
   raise SystemExit(f'SQL directory inventory mismatch for {kind}: unexpected={sorted(actual-expected)}, missing={sorted(expected-actual)}')
-print('PASS: scoped SQL extensions 022-029 forward / rollback and additive pgTAP 009 registered; no unregistered SQL inventory')
+print('PASS: scoped SQL extensions 022-030 forward / rollback and additive pgTAP 009-010 registered; no unregistered SQL inventory')

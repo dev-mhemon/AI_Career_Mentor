@@ -36,9 +36,13 @@ const VALID_PROD_ENV: Record<string, unknown> = {
   DB_USER: 'postgres',
   DB_PASSWORD: 'synthetic-prod-password',
   DB_NAME: 'postgres',
-  AUTH_REDIS_URL: 'rediss://redis.prod.example.com:6380/0',
+  AUTH_REDIS_URL: 'rediss://:prod-redis-pass@redis.prod.example.com:6380/0',
   AUTH_HMAC_SECRET: 'prod-synthetic-auth-hmac-secret-32-bytes-min',
-  IDEMPOTENCY_REDIS_URL: 'rediss://redis.prod.example.com:6380/1',
+  AUTH_OTP_HMAC_SECRET: 'prod-synthetic-otp-hmac-secret-32-bytes-min',
+  DELETION_RECEIPT_SECRET: 'prod-synthetic-deletion-secret-32-bytes-min',
+  METRICS_TOKEN: 'prod-synthetic-metrics-token-16b',
+  IDEMPOTENCY_REDIS_URL:
+    'rediss://:prod-redis-pass@redis.prod.example.com:6380/1',
   PROVIDER_CLEANUP_ENCRYPTION_KEY:
     '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
 };
@@ -378,6 +382,7 @@ describe('R37 Wave 3 — Auth, Config, Worker Concurrency, Retention, Perf & Ind
       const midAbort = new AbortController();
       serviceRoleTransaction.mockClear();
       mockQuery.mockImplementation(async (sql: string) => {
+        if (sql.includes('system_configurations')) return [];
         if (sql.includes('SELECT LEAST')) return [{ oldest: null }];
         midAbort.abort();
         return [{ count: 10 }];

@@ -228,11 +228,11 @@ COMMIT;
 --     `auth.sessions` + `auth.refresh_tokens` revokes ALL NestJS backend API
 --     access immediately (enforced server-side by `AccessGuard` ->
 --     `private.has_approved_session`) and blocks Supabase token refresh.
---   - Direct Supabase PostgREST/Storage RLS (`017_rls.sql`) evaluates stateless
---     JWT claims via `auth.uid()` / `private.is_admin()` without checking
---     `auth.sessions`, so a previously minted short-lived Supabase JWT remains
---     accepted by direct PostgREST/Storage until its `exp` unless the Supabase
---     JWT secret is rotated or session-checked RLS is applied.
+--   - PostgREST RLS (`017_rls.sql` + `022`–`024` + `030`) checks
+--     `private.has_approved_session(auth.uid())` on learner owner-scoped tables
+--     (blocking revoked sessions immediately), whereas `private.is_admin()` and
+--     stateless Supabase Storage JWT checks evaluate `auth.uid()` / `public.admin_users`
+--     until JWT `exp` unless the Supabase JWT secret is rotated.
 --
 -- A) Rotate Admin Password Only (revokes backend sessions & refresh tokens):
 --

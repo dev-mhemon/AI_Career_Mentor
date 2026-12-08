@@ -54,7 +54,7 @@ describe('AdminUserService (EP-AD01..EP-AD03)', () => {
   });
 
   describe('EP-AD01 listUsers', () => {
-    it('excludes platform admin accounts, uses exact UUID match when q is a UUID, escapes LIKE wildcards otherwise, exposes full email/phone alongside contact_masked, and emits base64url microsecond cursor', async () => {
+    it('excludes platform admin accounts, uses exact UUID match when q is a UUID, escapes LIKE wildcards otherwise, returns contact_masked ONLY without raw email/phone PII (C05 §14.14 / R38-PRIV-001), and emits base64url microsecond cursor', async () => {
       const executed: Array<{ sql: string; params?: unknown[] }> = [];
       const { database } = createMockDb(async (sql, params) => {
         executed.push({ sql, params });
@@ -94,8 +94,8 @@ describe('AdminUserService (EP-AD01..EP-AD03)', () => {
       });
 
       expect(page.items).toHaveLength(1);
-      expect(page.items[0].email).toBe('learner@example.com');
-      expect(page.items[0].phone).toBe('+8801712345678');
+      expect('email' in page.items[0]).toBe(false);
+      expect('phone' in page.items[0]).toBe(false);
       expect(page.items[0].contact_masked).toBe(
         'l***@example.com / +8801****5678',
       );
@@ -207,8 +207,8 @@ describe('AdminUserService (EP-AD01..EP-AD03)', () => {
       );
       const detail = await service.getUserDetail(ADMIN_ID, TARGET_ID);
 
-      expect(detail.email).toBe('student@example.com');
-      expect(detail.phone).toBeNull();
+      expect('email' in detail).toBe(false);
+      expect('phone' in detail).toBe(false);
       expect(detail.contact_masked).toBe('s***@example.com');
       expect(detail.feature_access).toHaveLength(7);
       // Global OFF beats user_override=true

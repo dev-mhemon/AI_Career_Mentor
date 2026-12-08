@@ -11,6 +11,7 @@ import { AppThrottlerGuard } from './common/app-throttler.guard.js';
 import { RedisThrottlerStorage } from './common/redis-throttler.storage.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
+import { ObservabilityModule } from './observability/observability.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { AccountModule } from './account/account.module.js';
 import { AdminModule } from './admin/admin.module.js';
@@ -61,6 +62,7 @@ import { TechnologyUpdateModule } from './technology-update/technology-update.mo
         };
       },
     }),
+    ObservabilityModule,
     AuthModule,
     AccountModule,
     AiModule,

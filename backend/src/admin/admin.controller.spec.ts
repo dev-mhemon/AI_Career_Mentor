@@ -50,8 +50,6 @@ interface AuthGateState {
 
 const SAMPLE_SUMMARY: AdminUserSummaryDTO = {
   id: TARGET_USER_ID,
-  email: 'learner@example.com',
-  phone: null,
   contact_masked: 'l***@example.com',
   status: 'active',
   created_at: '2026-11-01T10:00:00.000Z',

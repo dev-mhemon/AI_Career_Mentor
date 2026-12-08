@@ -7185,6 +7185,64 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthResponseDTO'
+  /ready:
+    servers:
+      - url: /
+    get:
+      operationId: getOperationalReadiness
+      tags:
+        - Health
+      summary: Deep operational readiness probe (R38-OBS-002)
+      description: >-
+        Unversioned operational readiness endpoint validating PostgreSQL, durable job queue consumer,
+        fail-closed Redis connectivity, and non-secret operational flags (daily_budget_configured,
+        maintenance_enabled, tech_update_scheduler_enabled). Returns 200 when ready or 503 when not_ready.
+      x-source: R38-OBS-002; SAD §12
+      x-implementation-status: implemented
+      x-authorization-profile: AZ-PUB
+      x-feature-gate: none
+      security: []
+      responses:
+        '200':
+          description: Ready response (unwrapped ReadinessResponseDTO).
+          content:
+            application/json:
+              schema:
+                type: object
+        '503':
+          description: Not ready response (unwrapped ReadinessResponseDTO).
+          content:
+            application/json:
+              schema:
+                type: object
+  /metrics:
+    servers:
+      - url: /
+    get:
+      operationId: getPrometheusMetrics
+      tags:
+        - Health
+      summary: Prometheus text-format telemetry exposition (R38-OBS-001)
+      description: >-
+        Unversioned Prometheus metrics endpoint (text/plain; version=0.0.4). Protected by
+        METRICS_AUTH_TOKEN Bearer authentication when configured, or restricted strictly to loopback.
+        Emits zero PII or credentials.
+      x-source: R38-OBS-001; SAD §12; C08 §19.1
+      x-implementation-status: implemented
+      x-authorization-profile: AZ-PUB
+      x-feature-gate: none
+      security: []
+      responses:
+        '200':
+          description: Prometheus exposition format metrics.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          description: Missing or invalid METRICS_AUTH_TOKEN bearer credential.
+        '403':
+          description: Non-loopback access denied when METRICS_AUTH_TOKEN is unset.
 components:
   securitySchemes:
     SupabaseBearer:

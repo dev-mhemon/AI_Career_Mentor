@@ -2,7 +2,6 @@ import 'reflect-metadata';
 import { HttpException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
-import { ThrottlerGuard } from '@nestjs/throttler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -574,23 +573,23 @@ describe('R37 Wave 3 — AI Safety, Quotas, Fallback, Language & Timeout (R37-01
       ).toBe(20);
     });
 
-    it('attaches ThrottlerGuard to synchronous AI routes while leaving existing read routes unthrottled', () => {
+    it('attaches strict @Throttle overrides to synchronous AI routes without duplicate method @UseGuards(ThrottlerGuard) (POST-REM-001)', () => {
       const createGuards = Reflect.getMetadata(
         GUARDS_METADATA,
         CareerGoalController.prototype.createGoal,
-      ) as unknown[];
+      );
       const clarifyGuards = Reflect.getMetadata(
         GUARDS_METADATA,
         CareerGoalController.prototype.answerClarification,
-      ) as unknown[];
+      );
       const updateGuards = Reflect.getMetadata(
         GUARDS_METADATA,
         CareerGoalController.prototype.updateGoal,
-      ) as unknown[];
+      );
       const mentorSendGuards = Reflect.getMetadata(
         GUARDS_METADATA,
         MentorController.prototype.sendMessage,
-      ) as unknown[];
+      );
       const listGoalsGuards = Reflect.getMetadata(
         GUARDS_METADATA,
         CareerGoalController.prototype.listGoals,
@@ -600,12 +599,49 @@ describe('R37 Wave 3 — AI Safety, Quotas, Fallback, Language & Timeout (R37-01
         MentorController.prototype.getHistory,
       );
 
-      expect(createGuards).toContain(ThrottlerGuard);
-      expect(clarifyGuards).toContain(ThrottlerGuard);
-      expect(updateGuards).toContain(ThrottlerGuard);
-      expect(mentorSendGuards).toContain(ThrottlerGuard);
+      expect(createGuards).toBeUndefined();
+      expect(clarifyGuards).toBeUndefined();
+      expect(updateGuards).toBeUndefined();
+      expect(mentorSendGuards).toBeUndefined();
       expect(listGoalsGuards).toBeUndefined();
       expect(historyGuards).toBeUndefined();
+
+      expect(
+        Reflect.getMetadata(
+          'THROTTLER:LIMITdefault',
+          CareerGoalController.prototype.createGoal,
+        ),
+      ).toBe(10);
+      expect(
+        Reflect.getMetadata(
+          'THROTTLER:LIMITdefault',
+          CareerGoalController.prototype.answerClarification,
+        ),
+      ).toBe(10);
+      expect(
+        Reflect.getMetadata(
+          'THROTTLER:LIMITdefault',
+          CareerGoalController.prototype.updateGoal,
+        ),
+      ).toBe(10);
+      expect(
+        Reflect.getMetadata(
+          'THROTTLER:LIMITdefault',
+          MentorController.prototype.sendMessage,
+        ),
+      ).toBe(10);
+      expect(
+        Reflect.getMetadata(
+          'THROTTLER:LIMITdefault',
+          CareerGoalController.prototype.listGoals,
+        ),
+      ).toBeUndefined();
+      expect(
+        Reflect.getMetadata(
+          'THROTTLER:LIMITdefault',
+          MentorController.prototype.getHistory,
+        ),
+      ).toBeUndefined();
     });
   });
 
@@ -865,6 +901,7 @@ describe('R37 Wave 3 — AI Safety, Quotas, Fallback, Language & Timeout (R37-01
           output: makeValidTaskPayload('mentor_chat'),
           inputUnits: 50,
           outputUnits: 20,
+          usageVerified: true,
           latencyMs: 12,
         };
       });
@@ -915,6 +952,7 @@ describe('R37 Wave 3 — AI Safety, Quotas, Fallback, Language & Timeout (R37-01
           output: makeValidTaskPayload('mentor_chat'),
           inputUnits: 60,
           outputUnits: 25,
+          usageVerified: true,
           latencyMs: 15,
         };
       });

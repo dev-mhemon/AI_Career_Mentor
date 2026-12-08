@@ -1,13 +1,4 @@
-import {
-  Body,
-  Controller,
-  Get,
-  HttpCode,
-  Post,
-  Req,
-  UseGuards,
-} from '@nestjs/common';
-import { ThrottlerGuard } from '@nestjs/throttler';
+import { Body, Controller, Get, HttpCode, Post, Req } from '@nestjs/common';
 import { AuthService } from '../services/auth.service.js';
 import { Policy } from '../policy.js';
 import { OAuthSession } from '../../profile/profile.dto.js';
@@ -20,7 +11,6 @@ export class AuthController {
   ) {}
   @Post('register')
   @Policy({ public: true })
-  @UseGuards(ThrottlerGuard)
   register(@Req() req: any, @Body() body: unknown) {
     return this.registration.register(body, req);
   }
@@ -98,11 +88,19 @@ export class AuthController {
   @HttpCode(200)
   @Policy({ bootstrap: true })
   async oauth(@Req() req: any, @Body() input: OAuthSession) {
-    const me = await this.auth.bootstrap(
-      req.user,
-      req.headers.authorization,
-      input.provider,
-    );
+    const revocationToken = input.provider_revocation_token?.trim();
+    const me = revocationToken
+      ? await this.auth.bootstrap(
+          req.user,
+          req.headers.authorization,
+          input.provider,
+          revocationToken,
+        )
+      : await this.auth.bootstrap(
+          req.user,
+          req.headers.authorization,
+          input.provider,
+        );
     return {
       user: me.user,
       profile_complete: me.profile_complete,

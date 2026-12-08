@@ -28,11 +28,14 @@ const GENERATION_ID = '66666666-6666-4666-8666-666666666666';
 
 const PRIMARY_APPROVED: AiModelRecord = {
   id: PRIMARY_MODEL_ID,
-  provider_key: 'google-gemini',
-  model_identifier: 'gemini-2.5-pro-primary',
+  provider_key: 'google',
+  model_identifier: 'gemini-3.8-flash',
   display_name: 'Primary Model',
-  input_price_per_m_units: 0.5,
-  output_price_per_m_units: 1.5,
+  input_price_per_m_units: 0.75,
+  output_price_per_m_units: 3.75,
+  pricing_status: 'verified',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: true,
   fallback_rank: 1,
@@ -42,10 +45,13 @@ const PRIMARY_APPROVED: AiModelRecord = {
 const SECONDARY_APPROVED: AiModelRecord = {
   id: SECONDARY_MODEL_ID,
   provider_key: 'openai',
-  model_identifier: 'gpt-4o-mini-fallback',
+  model_identifier: 'gpt-4o-mini',
   display_name: 'Secondary Fallback',
   input_price_per_m_units: 0.15,
   output_price_per_m_units: 0.6,
+  pricing_status: 'verified',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://openai.com/api/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: true,
   fallback_rank: 2,
@@ -54,11 +60,14 @@ const SECONDARY_APPROVED: AiModelRecord = {
 
 const FREE_UNAPPROVED: AiModelRecord = {
   id: UNAPPROVED_MODEL_ID,
-  provider_key: 'free-tier-experimental',
-  model_identifier: 'experimental-free-model',
+  provider_key: 'google',
+  model_identifier: 'gemini-3.1-flash-lite',
   display_name: 'Free Experimental',
   input_price_per_m_units: 0,
   output_price_per_m_units: 0,
+  pricing_status: 'verified_free',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: false,
   fallback_rank: 1,
@@ -117,6 +126,12 @@ describe('ModelRouterService & CircuitBreakerService (Approval Gate, Fallback & 
         ];
       }
       if (sql.includes('INSERT INTO public.ai_generations')) {
+        return [{ id: GENERATION_ID }];
+      }
+      if (
+        sql.includes('INSERT INTO private.ai_budget_reservations') ||
+        sql.includes('UPDATE private.ai_budget_reservations')
+      ) {
         return [{ id: GENERATION_ID }];
       }
       return [];
@@ -228,42 +243,44 @@ describe('ModelRouterService & CircuitBreakerService (Approval Gate, Fallback & 
     vi.useFakeTimers();
     modelsFromDb = [SECONDARY_APPROVED, PRIMARY_APPROVED];
 
-    // Primary fails with 5xx, secondary succeeds -> triggers fallback_used = true
+    // Primary fails with ambiguous 5xx -> P4-001C blocks unsafe same-request paid fallback while counting toward 5-failure circuit breaker
     syntheticAdapter.setModelRule(PRIMARY_MODEL_ID, 'provider_error');
 
     for (let i = 0; i < 4; i += 1) {
-      const res = await gateway.execute({
+      await expect(
+        gateway.execute({
+          task: 'mentor_chat',
+          user_id: USER_ID,
+          context: {},
+          output_schema: 'mentor_chat.v1',
+          language: 'en',
+          idempotency_key: `idem-fail-${i}`,
+          budget: {
+            max_input_units: 1000,
+            max_output_units: 500,
+            timeout_ms: 5000,
+          },
+        }),
+      ).rejects.toBeInstanceOf(HttpException);
+      expect(circuitBreaker.getState(PRIMARY_MODEL_ID)).toBe('CLOSED');
+    }
+
+    // 5th consecutive failure opens primary circuit breaker
+    await expect(
+      gateway.execute({
         task: 'mentor_chat',
         user_id: USER_ID,
         context: {},
         output_schema: 'mentor_chat.v1',
         language: 'en',
-        idempotency_key: `idem-fail-${i}`,
+        idempotency_key: 'idem-fail-5',
         budget: {
           max_input_units: 1000,
           max_output_units: 500,
           timeout_ms: 5000,
         },
-      });
-      expect(res.model_id).toBe(SECONDARY_MODEL_ID);
-      expect(res.fallback_used).toBe(true);
-      expect(circuitBreaker.getState(PRIMARY_MODEL_ID)).toBe('CLOSED');
-    }
-
-    // 5th consecutive failure opens primary circuit breaker
-    await gateway.execute({
-      task: 'mentor_chat',
-      user_id: USER_ID,
-      context: {},
-      output_schema: 'mentor_chat.v1',
-      language: 'en',
-      idempotency_key: 'idem-fail-5',
-      budget: {
-        max_input_units: 1000,
-        max_output_units: 500,
-        timeout_ms: 5000,
-      },
-    });
+      }),
+    ).rejects.toBeInstanceOf(HttpException);
     expect(circuitBreaker.getState(PRIMARY_MODEL_ID)).toBe('OPEN');
 
     // During 60s quarantine, primary is skipped without invoking it
@@ -537,6 +554,7 @@ describe('ModelRouterService & CircuitBreakerService (Approval Gate, Fallback & 
         },
         inputUnits: 10,
         outputUnits: 10,
+        usageVerified: true,
         latencyMs: 5,
       };
     });
@@ -597,8 +615,8 @@ describe('ModelRouterService & CircuitBreakerService (Approval Gate, Fallback & 
 
     expect(caught).toBeInstanceOf(HttpException);
     const serialized = JSON.stringify((caught as HttpException).getResponse());
-    expect(serialized).not.toContain('google-gemini');
-    expect(serialized).not.toContain('gemini-2.5-pro-primary');
+    expect(serialized).not.toContain('google');
+    expect(serialized).not.toContain('gemini-3.8-flash');
     expect(serialized).not.toContain(PRIMARY_MODEL_ID);
   });
 });

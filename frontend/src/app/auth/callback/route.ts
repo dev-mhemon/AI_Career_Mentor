@@ -13,6 +13,49 @@ import {
   serializeOAuthLoginHint,
 } from "@/lib/auth/remember-login";
 import { sanitizeLoginNextPath } from "@/lib/auth/next-path";
+import {
+  hardenCookieOptions,
+  shouldEnforceSecureCookies,
+} from "@/lib/supabase/cookie-options";
+
+const LOOPBACK_HTTP_ORIGIN_PATTERN =
+  /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
+
+/**
+ * Resolves a trusted callback redirect origin (`R38-SEC-006`, `R39-REV-009`):
+ * - In production, REQUIRES `NEXT_PUBLIC_SITE_URL` to be a valid `https:` origin
+ *   (or an explicit local loopback `http:` test stack when `NEXT_PUBLIC_SUPABASE_URL`
+ *   is also loopback `http:`). Never falls back to an untrusted request `origin` / Host header.
+ * - Outside production, preserves `requestOrigin` when no configured origin is set.
+ */
+function resolveTrustedCallbackOrigin(requestOrigin: string): string | null {
+  const rawSiteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "").trim();
+  let parsedSite: URL | null = null;
+  if (rawSiteUrl) {
+    try {
+      const parsed = new URL(rawSiteUrl);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        parsedSite = parsed;
+      }
+    } catch {
+      parsedSite = null;
+    }
+  }
+  if (process.env.NODE_ENV === "production") {
+    if (!parsedSite) {
+      return null;
+    }
+    if (parsedSite.protocol === "https:") {
+      return parsedSite.origin;
+    }
+    const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").trim();
+    const isDedicatedLoopbackStack =
+      LOOPBACK_HTTP_ORIGIN_PATTERN.test(parsedSite.origin) &&
+      LOOPBACK_HTTP_ORIGIN_PATTERN.test(supabaseUrl);
+    return isDedicatedLoopbackStack ? parsedSite.origin : null;
+  }
+  return requestOrigin;
+}
 
 /**
  * Safely signs out the local Supabase session, suppressing any errors.
@@ -53,7 +96,19 @@ async function safeSignOut(
  * and redirects to /login?error=oauth_failed (or sync_failed). Flow=link failures preserve existing session.
  */
 export async function GET(request: Request) {
-  const { searchParams, origin } = new URL(request.url);
+  const { searchParams, origin: requestOrigin } = new URL(request.url);
+  const origin = resolveTrustedCallbackOrigin(requestOrigin);
+  if (!origin) {
+    return NextResponse.json(
+      {
+        error: {
+          code: "CONFIGURATION_ERROR",
+          message: "OAuth callback site origin is not securely configured",
+        },
+      },
+      { status: 500 },
+    );
+  }
   const code = searchParams.get("code");
   const queryProvider = searchParams.get("provider");
   const flow = searchParams.get("flow");
@@ -127,10 +182,34 @@ export async function GET(request: Request) {
         return NextResponse.redirect(`${origin}/login?error=oauth_failed`);
       }
 
+      const sessionRecord = session as {
+        provider_token?: string | null;
+        provider_refresh_token?: string | null;
+      };
+      const providerRevocationToken =
+        (typeof sessionRecord.provider_refresh_token === "string" &&
+          sessionRecord.provider_refresh_token.trim()) ||
+        (typeof sessionRecord.provider_token === "string" &&
+          sessionRecord.provider_token.trim()) ||
+        undefined;
+
       if (flow === "link") {
         try {
-          await approveOAuthSession(session.access_token, provider);
-          await linkSocialIdentity(session.access_token, provider);
+          if (providerRevocationToken) {
+            await approveOAuthSession(
+              session.access_token,
+              provider,
+              providerRevocationToken,
+            );
+            await linkSocialIdentity(
+              session.access_token,
+              provider,
+              providerRevocationToken,
+            );
+          } else {
+            await approveOAuthSession(session.access_token, provider);
+            await linkSocialIdentity(session.access_token, provider);
+          }
           return NextResponse.redirect(
             `${origin}/settings?linked=${provider}`,
           );
@@ -141,10 +220,13 @@ export async function GET(request: Request) {
         }
       }
 
-      const approved = await approveOAuthSession(
-        session.access_token,
-        provider,
-      );
+      const approved = providerRevocationToken
+        ? await approveOAuthSession(
+            session.access_token,
+            provider,
+            providerRevocationToken,
+          )
+        : await approveOAuthSession(session.access_token, provider);
       const safeNextPath = sanitizeLoginNextPath(searchParams.get("next"));
       const destination =
         approved.user.role === "ADMIN" && approved.user.status === "active"
@@ -168,13 +250,19 @@ export async function GET(request: Request) {
         ? serializeOAuthLoginHint(oauthHint)
         : null;
       if (serializedOAuthHint) {
-        response.cookies.set(OAUTH_HINT_COOKIE, serializedOAuthHint, {
-          httpOnly: false,
-          sameSite: "lax",
-          secure: process.env.NODE_ENV === "production",
-          path: "/",
-          maxAge: OAUTH_HINT_MAX_AGE,
-        });
+        response.cookies.set(
+          OAUTH_HINT_COOKIE,
+          serializedOAuthHint,
+          hardenCookieOptions(
+            {
+              httpOnly: false,
+              sameSite: "lax",
+              path: "/",
+              maxAge: OAUTH_HINT_MAX_AGE,
+            },
+            { enforceSecure: shouldEnforceSecureCookies(process.env) },
+          ),
+        );
       }
       return response;
     }

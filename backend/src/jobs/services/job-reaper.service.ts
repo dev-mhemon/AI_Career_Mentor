@@ -5,6 +5,7 @@ import type {
   OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { QuotaGuardService } from '../../ai/services/quota-guard.service.js';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import { readJobWorkerConfiguration } from '../../config.js';
 import type { JobQueryExecutor } from './job-producer.service.js';
@@ -135,6 +136,9 @@ export class JobReaperService
     @Inject(DatabaseService) private readonly database: DatabaseService,
     @Optional() @Inject(ConfigService) configService?: ConfigService,
     @Optional() @Inject(JOB_REAPER_RANDOM) randomFn?: () => number,
+    @Optional()
+    @Inject(QuotaGuardService)
+    private readonly quotaGuard?: QuotaGuardService,
   ) {
     const cfg = readJobWorkerConfiguration(configService ?? process.env);
     this.leaseSeconds = cfg.leaseSeconds;
@@ -178,6 +182,13 @@ export class JobReaperService
   async reapExpiredLeases(batchSize = 20): Promise<ReaperSweepResult> {
     const boundedLimit = Math.max(1, Math.min(100, Math.floor(batchSize)));
     return this.runTx(async (tx) => {
+      // Durably transition any expired in_flight/created AI budget reservations to billing_unknown
+      // so expired leases never disappear from daily/monthly spend (`R39-REV-011`).
+      if (this.quotaGuard) {
+        await this.quotaGuard
+          .reconcileExpiredReservations(tx)
+          .catch(() => undefined);
+      }
       const expired = await tx.query<ExpiredLeaseRow[]>(
         `SELECT id,
                 locked_by,

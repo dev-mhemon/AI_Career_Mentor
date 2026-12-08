@@ -5,6 +5,7 @@ import { JwksClient } from 'jwks-rsa';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import type { AmrEntry } from '../../auth/interfaces/supabase-jwt-payload.interface.js';
 import { fail } from '../../common/http.js';
+import { sanitizeErrorNameForLog } from '../../common/redact.js';
 
 export interface ReauthCredentials {
   password?: string;
@@ -60,8 +61,7 @@ export class ReauthVerificationService {
   ) {}
 
   private sanitizeErrorForLog(error: unknown): string {
-    const errorName =
-      error instanceof Error && error.name ? error.name : 'UnknownError';
+    const errorName = sanitizeErrorNameForLog(error, 'UnknownError');
     const rawCode =
       typeof error === 'object' && error !== null
         ? ((error as { code?: unknown; driverError?: { code?: unknown } })

@@ -61,7 +61,10 @@ export function hardenCookieOptions<T extends HardenableCookieOptions>(
   policy: { enforceSecure: boolean },
 ): T {
   const base = (options ? { ...options } : {}) as T;
-  const normalizedSameSite = base.sameSite ?? "lax";
+  const normalizedSameSite =
+    base.sameSite === undefined || base.sameSite === false
+      ? "lax"
+      : base.sameSite;
   const normalizedPath = base.path || "/";
 
   const hardened: HardenableCookieOptions = {

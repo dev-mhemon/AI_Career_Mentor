@@ -156,16 +156,10 @@ export function formatAdminUtcTimestamp(
 }
 
 /**
- * Formats a verified admin's contact display using full email/phone when present,
- * falling back to `contact_masked` only if both are null/empty.
+ * Formats an admin user's masked contact display (`C05 §14.14`, `R38-PRIV-001` — never raw email/phone PII).
  */
 export function formatAdminUserContact(user: {
-  email: string | null;
-  phone: string | null;
   contact_masked: string;
 }): string {
-  const email = user.email?.trim() || null;
-  const phone = user.phone?.trim() || null;
-  if (email && phone) return `${email} / ${phone}`;
-  return email ?? phone ?? user.contact_masked;
+  return user.contact_masked;
 }

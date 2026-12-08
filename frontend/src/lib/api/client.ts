@@ -496,10 +496,21 @@ export function loginUser(identifier: string, password: string): Promise<AuthSes
 export async function approveOAuthSession(
   accessToken: string,
   provider: 'google' | 'facebook',
+  providerRevocationToken?: string,
 ): Promise<OAuthSessionResponse> {
+  const payload: {
+    provider: 'google' | 'facebook';
+    provider_revocation_token?: string;
+  } = { provider };
+  if (
+    typeof providerRevocationToken === 'string' &&
+    providerRevocationToken.trim().length > 0
+  ) {
+    payload.provider_revocation_token = providerRevocationToken.trim();
+  }
   return apiFetch<OAuthSessionResponse>('/auth/oauth/session', accessToken, {
     method: 'POST',
-    body: JSON.stringify({ provider }),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -589,10 +600,21 @@ export interface LinkIdentityResponse {
 export function linkSocialIdentity(
   accessToken: string,
   provider: 'google' | 'facebook',
+  providerRevocationToken?: string,
 ): Promise<LinkIdentityResponse> {
+  const payload: {
+    provider: 'google' | 'facebook';
+    provider_revocation_token?: string;
+  } = { provider };
+  if (
+    typeof providerRevocationToken === 'string' &&
+    providerRevocationToken.trim().length > 0
+  ) {
+    payload.provider_revocation_token = providerRevocationToken.trim();
+  }
   return apiFetch<LinkIdentityResponse>('/auth/identities/link', accessToken, {
     method: 'POST',
-    body: JSON.stringify({ provider }),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -3791,8 +3813,6 @@ export type AdminCursorMetaDTO = {
 
 export type AdminUserSummaryDTO = {
   id: string;
-  email: string | null;
-  phone: string | null;
   contact_masked: string;
   status: AdminUserStatus;
   created_at: string;
@@ -3994,8 +4014,8 @@ function isValidAdminUserSummaryDTO(
   return (
     typeof value.id === 'string' &&
     value.id.trim().length > 0 &&
-    (value.email === null || typeof value.email === 'string') &&
-    (value.phone === null || typeof value.phone === 'string') &&
+    !('email' in value) &&
+    !('phone' in value) &&
     typeof value.contact_masked === 'string' &&
     typeof value.status === 'string' &&
     VALID_ADMIN_USER_STATUSES.has(value.status) &&

@@ -5,6 +5,8 @@ import { EntityManager } from 'typeorm';
 import { DatabaseService } from './database.service.js';
 import { fail } from '../../common/http.js';
 import { profileComplete } from '../../common/profile-completeness.js';
+import { encryptProviderPayload } from '../../common/provider-token-crypto.js';
+import { formatSanitizedErrorForLog } from '../../common/redact.js';
 import { features } from '../policy.js';
 import { AuthAbuseControl } from '../abuse-control/abuse-control.service.js';
 import { trustedClientIp } from '../client-ip.js';
@@ -458,9 +460,7 @@ export class AuthService {
       } catch (revokeError) {
         this.logger.error(
           `Failed to revoke newly minted GoTrue session ${identity.sessionId}`,
-          revokeError instanceof Error
-            ? revokeError.stack
-            : String(revokeError),
+          formatSanitizedErrorForLog(revokeError),
         );
       }
       fail(
@@ -546,7 +546,20 @@ export class AuthService {
     identity: JwtIdentity,
     authorization: string,
     provider?: string,
+    providerRevocationToken?: string,
   ) {
+    if (
+      identity.sessionId &&
+      typeof this.approvals?.isSessionRevoked === 'function'
+    ) {
+      const revoked = await this.approvals.isSessionRevoked(
+        identity.sub,
+        identity.sessionId,
+      );
+      if (revoked) {
+        fail(401, 'INVALID_TOKEN', 'Session has been revoked');
+      }
+    }
     // A live Auth lookup is required before provisioning. Never trust user metadata or JWT contacts.
     const user = await this.authUser(authorization);
     if (user.id !== identity.sub)
@@ -1542,6 +1555,27 @@ export class AuthService {
               [user.id, i.provider, subject, contactVal, verifiedAt],
             );
           }
+          const normalizedRevocationToken = providerRevocationToken?.trim();
+          if (
+            normalizedRevocationToken &&
+            activeProvider &&
+            ['google', 'facebook'].includes(activeProvider)
+          ) {
+            const tokenCiphertext = encryptProviderPayload(
+              `${user.id}:oauth:${activeProvider}`,
+              normalizedRevocationToken,
+              this.config,
+            );
+            await db.query(
+              `INSERT INTO private.oauth_revocation_tokens
+                 (user_id, provider, token_ciphertext, updated_at)
+               VALUES ($1::uuid, $2::public.auth_provider, $3, clock_timestamp())
+               ON CONFLICT (user_id, provider) DO UPDATE SET
+                 token_ciphertext = EXCLUDED.token_ciphertext,
+                 updated_at = EXCLUDED.updated_at`,
+              [user.id, activeProvider, tokenCiphertext],
+            );
+          }
           await db.query(
             'INSERT INTO public.user_profiles(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING',
             [user.id],
@@ -1636,9 +1670,7 @@ export class AuthService {
           .catch((cleanupErr: unknown) => {
             this.logger.error(
               `Failed to clean up colliding OAuth Auth user ${user.id}`,
-              cleanupErr instanceof Error
-                ? cleanupErr.stack
-                : String(cleanupErr),
+              formatSanitizedErrorForLog(cleanupErr),
             );
           });
       }
@@ -1900,7 +1932,7 @@ export class AuthService {
       if (!committed && goTrueConfirmed) {
         this.logger.error(
           `Post-confirmation DB commit failed for user ${userId}`,
-          error instanceof Error ? error.stack : String(error),
+          formatSanitizedErrorForLog(error),
         );
       }
       if (isPgUniqueViolation(error)) {
@@ -1911,7 +1943,7 @@ export class AuthService {
       }
       this.logger.error(
         `OTP consumption failed after email verification commit for user ${userId}`,
-        error instanceof Error ? error.stack : String(error),
+        formatSanitizedErrorForLog(error),
       );
     }
 
@@ -2063,6 +2095,23 @@ export class AuthService {
                 user.email_confirmed_at || null,
               ],
             );
+
+            if (input.provider_revocation_token) {
+              const tokenCiphertext = encryptProviderPayload(
+                `${identity.sub}:oauth:${provider}`,
+                input.provider_revocation_token,
+                this.config,
+              );
+              await db.query(
+                `INSERT INTO private.oauth_revocation_tokens
+                   (user_id, provider, token_ciphertext, updated_at)
+                 VALUES ($1::uuid, $2::public.auth_provider, $3, now())
+                 ON CONFLICT (user_id, provider) DO UPDATE SET
+                   token_ciphertext = EXCLUDED.token_ciphertext,
+                   updated_at = EXCLUDED.updated_at`,
+                [identity.sub, provider, tokenCiphertext],
+              );
+            }
 
             const [row] = await db.query(
               `SELECT ARRAY(
@@ -2523,9 +2572,7 @@ export class AuthService {
           } catch (cleanupErr) {
             this.logger.error(
               `Failed to clean up synthetic phone email for user ${userId}`,
-              cleanupErr instanceof Error
-                ? cleanupErr.stack
-                : String(cleanupErr),
+              formatSanitizedErrorForLog(cleanupErr),
             );
           }
         }
@@ -2536,7 +2583,7 @@ export class AuthService {
       }
       this.logger.error(
         `OTP consumption failed after phone verification commit for user ${userId}`,
-        error instanceof Error ? error.stack : String(error),
+        formatSanitizedErrorForLog(error),
       );
     }
 
@@ -3335,7 +3382,7 @@ export class AuthService {
       void challengePromise.catch((error: unknown) => {
         this.logger.error(
           `Failed to dispatch password reset challenge for user ${user.id}`,
-          error instanceof Error ? error.stack : String(error),
+          formatSanitizedErrorForLog(error),
         );
       });
     }
@@ -3695,9 +3742,7 @@ export class AuthService {
               localSessionRevocationSucceeded = false;
               this.logger.error(
                 `Post-password-reset local session revocation failed for user ${user.id}; will retry after GoTrue session cleanup`,
-                revokeErr instanceof Error
-                  ? revokeErr.stack
-                  : String(revokeErr),
+                formatSanitizedErrorForLog(revokeErr),
               );
             }
 
@@ -3716,7 +3761,7 @@ export class AuthService {
                 accountSyncSucceeded = false;
                 this.logger.error(
                   `Post-password-reset account/channel sync failed for user ${user.id}; will retry after GoTrue session cleanup`,
-                  syncErr instanceof Error ? syncErr.stack : String(syncErr),
+                  formatSanitizedErrorForLog(syncErr),
                 );
               }
             }
@@ -3729,7 +3774,7 @@ export class AuthService {
         }
         this.logger.error(
           `OTP consumption failed after password reset commit for user ${user.id}`,
-          error instanceof Error ? error.stack : String(error),
+          formatSanitizedErrorForLog(error),
         );
       }
 
@@ -3756,7 +3801,7 @@ export class AuthService {
           localSessionRevocationSucceeded = false;
           this.logger.error(
             `Post-password-reset local session revocation retry failed for user ${user.id}`,
-            retryErr instanceof Error ? retryErr.stack : String(retryErr),
+            formatSanitizedErrorForLog(retryErr),
           );
         }
       }
@@ -3775,7 +3820,7 @@ export class AuthService {
           accountSyncSucceeded = false;
           this.logger.error(
             `Post-password-reset account/channel sync retry failed for user ${user.id}`,
-            retryErr instanceof Error ? retryErr.stack : String(retryErr),
+            formatSanitizedErrorForLog(retryErr),
           );
         }
       }
@@ -4005,7 +4050,7 @@ export class AuthService {
       } catch (err) {
         this.logger.error(
           `Reconciliation local session revocation failed for user ${userId}`,
-          err instanceof Error ? err.stack : String(err),
+          formatSanitizedErrorForLog(err),
         );
       }
     }
@@ -4066,7 +4111,7 @@ export class AuthService {
       } catch (err) {
         this.logger.error(
           `Reconciliation account/channel sync failed for user ${userId}`,
-          err instanceof Error ? err.stack : String(err),
+          formatSanitizedErrorForLog(err),
         );
       }
     }
@@ -4078,7 +4123,7 @@ export class AuthService {
       } catch (err) {
         this.logger.error(
           `Reconciliation GoTrue session revocation failed for user ${userId}`,
-          err instanceof Error ? err.stack : String(err),
+          formatSanitizedErrorForLog(err),
         );
       }
     }
@@ -5287,7 +5332,7 @@ export class AuthService {
 
     this.logger.error(
       `Failed to revoke GoTrue sessions for user ${userId}`,
-      lastError instanceof Error ? lastError.stack : String(lastError),
+      formatSanitizedErrorForLog(lastError),
     );
 
     const errorCode = (lastError as { code?: unknown })?.code;

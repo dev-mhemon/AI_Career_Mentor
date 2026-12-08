@@ -1,8 +1,10 @@
 import 'reflect-metadata';
 import { GUARDS_METADATA } from '@nestjs/common/constants.js';
+import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
 import request from 'supertest';
+import { AppThrottlerGuard } from '../../common/app-throttler.guard.js';
 import { configureHttp } from '../../common/http.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from '../services/auth.service.js';
@@ -286,12 +288,12 @@ describe('C05 OAuth session response', () => {
     ).toEqual({ public: true });
   });
 
-  it('guards POST /auth/register with ThrottlerGuard before reaching registration lookups', async () => {
+  it('relies on global AppThrottlerGuard (zero duplicate method @UseGuards) to rate-limit POST /auth/register once per request (POST-REM-001)', async () => {
     const guards = Reflect.getMetadata(
       GUARDS_METADATA,
       AuthController.prototype.register,
-    ) as unknown[];
-    expect(guards).toContain(ThrottlerGuard);
+    ) as unknown[] | undefined;
+    expect(guards).toBeUndefined();
 
     const register = vi.fn().mockResolvedValue({
       verification_channel: 'email',
@@ -303,6 +305,7 @@ describe('C05 OAuth session response', () => {
       imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 2 }])],
       controllers: [AuthController],
       providers: [
+        { provide: APP_GUARD, useClass: AppThrottlerGuard },
         { provide: AuthService, useValue: {} },
         { provide: EmailRegistrationService, useValue: { register } },
       ],

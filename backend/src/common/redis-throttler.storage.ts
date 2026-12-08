@@ -8,6 +8,7 @@ import {
   resolveFirstNonBlankValue,
 } from '../config.js';
 import { fail } from './http.js';
+import { sanitizeErrorNameForLog } from './redact.js';
 
 export interface ThrottlerRedisClient {
   readonly isReady: boolean;
@@ -339,7 +340,7 @@ export class RedisThrottlerStorage
           }
           if (settled) {
             if (timedOut) {
-              const lateName = err instanceof Error ? err.name : 'UnknownError';
+              const lateName = sanitizeErrorNameForLog(err, 'UnknownError');
               this.logger.warn(
                 `Throttler Redis ${operationLabel} rejected after timeout; safely observed (errorName=${lateName})`,
               );
@@ -370,7 +371,7 @@ export class RedisThrottlerStorage
         useReplicas: false,
       });
       cluster.on('error', (err) => {
-        const name = err instanceof Error ? err.name : 'RedisClusterError';
+        const name = sanitizeErrorNameForLog(err, 'RedisClusterError');
         this.logger.warn(`Throttler Redis cluster error (errorName=${name})`);
       });
       return cluster as unknown as ThrottlerRedisClient;
@@ -385,7 +386,7 @@ export class RedisThrottlerStorage
       disableOfflineQueue: true,
     });
     client.on('error', (err) => {
-      const name = err instanceof Error ? err.name : 'RedisError';
+      const name = sanitizeErrorNameForLog(err, 'RedisError');
       this.logger.warn(`Throttler Redis client error (errorName=${name})`);
     });
     return client as unknown as ThrottlerRedisClient;
@@ -410,20 +411,26 @@ export class RedisThrottlerStorage
     }
     if (!this.connecting) {
       const typedClient = this.createRedisBackendClient();
+      let connectTimedOut = false;
       const connectOp =
         typeof typedClient.connect === 'function'
           ? typedClient.connect()
           : Promise.resolve();
       const attempt: Promise<ThrottlerRedisClient> = this.raceWithTimeout(
         Promise.resolve(connectOp).then(() => {
-          if (this.destroyed) {
+          if (this.destroyed || connectTimedOut) {
             this.retireClient(typedClient);
-            throw new Error('THROTTLER_REDIS_DESTROYED');
+            throw new Error(
+              connectTimedOut
+                ? 'THROTTLER_REDIS_CONNECT_TIMEOUT'
+                : 'THROTTLER_REDIS_DESTROYED',
+            );
           }
           this.client = typedClient;
           return typedClient;
         }),
         () => {
+          connectTimedOut = true;
           this.retireClient(typedClient);
         },
         'connect',
@@ -582,7 +589,7 @@ export class RedisThrottlerStorage
       ) {
         this.retireClient(activeClient);
       }
-      const name = error instanceof Error ? error.name : 'UnknownError';
+      const name = sanitizeErrorNameForLog(error, 'UnknownError');
       this.logger.warn(
         `Shared throttler Redis evaluation failed; failing closed (errorName=${name})`,
       );
@@ -594,6 +601,38 @@ export class RedisThrottlerStorage
         true,
         this.retryAfterSeconds,
       );
+    }
+  }
+
+  /**
+   * Executes a bounded read-only Redis connectivity check for `GET /ready` (`R38-OBS-002`).
+   * Returns `'skipped_dev'` when Redis is intentionally unconfigured in non-production,
+   * `'ok'` when Redis responds within the configured timeout, and `'error'` otherwise.
+   */
+  async ping(): Promise<'ok' | 'error' | 'skipped_dev'> {
+    if (this.destroyed) {
+      return 'error';
+    }
+    if (!this.hasRedisBackend()) {
+      return this.isProduction ? 'error' : 'skipped_dev';
+    }
+    try {
+      const client = await this.getConnectedClient();
+      await this.raceWithTimeout(
+        Promise.resolve(
+          client.eval('return "PONG"', {
+            keys: ['{acm:ready}:ping'],
+            arguments: [],
+          }),
+        ),
+        () => {
+          this.retireClient(client);
+        },
+        'eval',
+      );
+      return 'ok';
+    } catch {
+      return 'error';
     }
   }
 

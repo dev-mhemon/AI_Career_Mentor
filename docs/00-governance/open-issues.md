@@ -49,3 +49,12 @@ M01-02 policy/error inputs have been implemented and reviewed within the merged 
 4. Record explicit acceptance of applicable R32 gates and eventual release. Agent checks do not supply owner sign-off.
 
 These decisions block only their dependent implementation or acceptance; the merged M01-03 validation and client-IP work is not live provider acceptance. New conflicts must identify source sections, actual behavior, impact and the missing decision using the shared workflow.
+
+## R38 / R39 Pre-Staging Remediation Status Addendum (2026-12-07)
+
+- **Resolved in R37/R39:** `ES-03` (nonce CSP + cookie hardening + `POST-REM-003` static browser env & `sameSite: false` coercion), `ES-05` (`retryAfterSeconds` omission), `POST-REM-001` (removed duplicate method `@UseGuards(ThrottlerGuard)` so `AppThrottlerGuard` runs once), `POST-REM-002` (connect-timeout race guard in `RedisThrottlerStorage`), `R38-DB-001` (`030` TEMP privilege revocation & `has_approved_session` hardening), `R38-DB-002` (`C06 §20` autovacuum & `idle_in_transaction_session_timeout = '60s'`), `R38-SEC-001..008`, `R38-AI-002..005`, `R38-PRIV-001..003`, `R38-OBS-001..003`, and all 15 operational runbooks ([docs/09-operations/runbooks/README.md](../09-operations/runbooks/README.md)).
+- **Remaining External / Owner Blockers (`R40` Funded Staging & Governance):**
+  1. **Owner-Approved AI Daily USD Ceiling (`R38-AI-001`):** `ai_budget.daily_usd_ceiling` remains intentionally fail-closed until the owner approves a dollar limit and seeds it via [supabase/seeds/ai_budget_ceiling.example.sql](../../supabase/seeds/ai_budget_ceiling.example.sql).
+  2. **GitHub Remote Branch Protection (`R38-GOV-001`):** `.github/dependabot.yml` and `.github/workflows/codeql.yml` are added in-repo; GitHub `main` branch protection/ruleset configuration requires repository administrator action.
+  3. **Vercel Live Hosting / Auto-Deploy (`R38-INFRA-001`):** Dashboard pause/removal of preview/auto-deploy (`ai-career-mentor-theta.vercel.app`) requires owner dashboard action.
+  4. **Funded Staging `R32` Qualification (`R38-GATE-001`, `ES-02`, `R38-PERF-001` hosted k6):** Live billing-enabled Gemini 24-cell sweep, hosted Supabase Auth GoTrue `ES-02` verification, live Resend/TextBee delivery, hosted `R23` PITR drill, 100-VU staging `k6` load test (`scripts/db/perf/k6-load-test.js`), live Alertmanager delivery, manual NVDA/VoiceOver AT testing, and named operational ownership sign-off (`deployment.md §2`).

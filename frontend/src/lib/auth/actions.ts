@@ -9,6 +9,10 @@ import {
   REMEMBER_ME_MAX_AGE,
 } from '@/lib/supabase/remember';
 import {
+  hardenCookieOptions,
+  shouldEnforceSecureCookies,
+} from '@/lib/supabase/cookie-options';
+import {
   normalizeBdPhone,
   validateBdPhone,
   validateEmail,
@@ -216,11 +220,15 @@ function clearCookieByName(
 ): void {
   try {
     cookieStore.set?.(name, '', {
-      httpOnly: false,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: 0,
+      ...hardenCookieOptions(
+        {
+          httpOnly: false,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 0,
+        },
+        { enforceSecure: shouldEnforceSecureCookies(process.env) },
+      ),
     });
     cookieStore.delete(name);
   } catch {
@@ -248,11 +256,15 @@ function clearPostResetLoginHintCookie(cookieStore: {
 }): void {
   try {
     cookieStore.set?.(POST_RESET_LOGIN_HINT_COOKIE, '', {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/login',
-      maxAge: 0,
+      ...hardenCookieOptions(
+        {
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/login',
+          maxAge: 0,
+        },
+        { enforceSecure: shouldEnforceSecureCookies(process.env) },
+      ),
     });
     cookieStore.delete(POST_RESET_LOGIN_HINT_COOKIE);
   } catch {
@@ -268,34 +280,47 @@ function persistRememberPreferenceCookies(
   rememberMe: boolean,
   loginHint?: { channel: LoginChannel; identifier: string },
 ): void {
+  const enforceSecure = shouldEnforceSecureCookies(process.env);
   cookieStore.delete(LEGACY_REMEMBER_COOKIE);
   if (rememberMe) {
     cookieStore.set(REMEMBER_ME_COOKIE, '1', {
-      httpOnly: false,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: REMEMBER_ME_MAX_AGE,
+      ...hardenCookieOptions(
+        {
+          httpOnly: false,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: REMEMBER_ME_MAX_AGE,
+        },
+        { enforceSecure },
+      ),
     });
     if (loginHint) {
       cookieStore.set(
         LOGIN_HINT_COOKIE,
         serializeRememberedLoginHint(loginHint.channel, loginHint.identifier),
         {
-          httpOnly: false,
-          sameSite: 'lax',
-          secure: process.env.NODE_ENV === 'production',
-          path: '/',
-          maxAge: REMEMBER_ME_MAX_AGE,
+          ...hardenCookieOptions(
+            {
+              httpOnly: false,
+              sameSite: 'lax',
+              path: '/',
+              maxAge: REMEMBER_ME_MAX_AGE,
+            },
+            { enforceSecure },
+          ),
         },
       );
     }
   } else {
     cookieStore.set(REMEMBER_ME_COOKIE, '0', {
-      httpOnly: false,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
+      ...hardenCookieOptions(
+        {
+          httpOnly: false,
+          sameSite: 'lax',
+          path: '/',
+        },
+        { enforceSecure },
+      ),
     });
     cookieStore.delete(LOGIN_HINT_COOKIE);
   }
@@ -539,13 +564,15 @@ async function setVerificationContext(context: VerificationContext) {
   store.set(
     VERIFICATION_CONTEXT_COOKIE,
     Buffer.from(JSON.stringify(context)).toString('base64url'),
-    {
-      httpOnly: true,
-      sameSite: 'strict',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/verify',
-      maxAge: 600,
-    },
+    hardenCookieOptions(
+      {
+        httpOnly: true,
+        sameSite: 'strict',
+        path: '/verify',
+        maxAge: 600,
+      },
+      { enforceSecure: shouldEnforceSecureCookies(process.env) },
+    ),
   );
 }
 
@@ -554,12 +581,19 @@ async function setVerificationContext(context: VerificationContext) {
  */
 async function clearVerificationContext() {
   const store = await cookies();
-  store.set(VERIFICATION_CONTEXT_COOKIE, '', {
-    path: '/verify',
-    maxAge: 0,
-    httpOnly: true,
-    sameSite: 'strict',
-  });
+  store.set(
+    VERIFICATION_CONTEXT_COOKIE,
+    '',
+    hardenCookieOptions(
+      {
+        path: '/verify',
+        maxAge: 0,
+        httpOnly: true,
+        sameSite: 'strict',
+      },
+      { enforceSecure: shouldEnforceSecureCookies(process.env) },
+    ),
+  );
 }
 
 /**
@@ -1259,9 +1293,12 @@ function normalizeOrigin(raw: string | null | undefined): string | null {
  * when browsing on `3001` or `3201`.
  */
 export async function resolveTrustedOAuthOrigin(): Promise<string> {
+  const isProd = process.env.NODE_ENV === 'production';
   const configuredOrigin = normalizeOrigin(process.env.NEXT_PUBLIC_SITE_URL);
   const fallbackOrigin = configuredOrigin || 'http://localhost:3001';
-  const allowedOrigins = new Set<string>(ALLOWED_LOCAL_OAUTH_ORIGINS);
+  const allowedOrigins = new Set<string>(
+    isProd ? [] : ALLOWED_LOCAL_OAUTH_ORIGINS,
+  );
   if (configuredOrigin) {
     allowedOrigins.add(configuredOrigin);
   }
@@ -1554,8 +1591,20 @@ export async function linkIdentityAction(
 
     const alreadyLinked = session.user?.identities?.some((i) => i.provider === provider);
     if (alreadyLinked) {
+      const sessionTokens = session as {
+        provider_token?: string | null;
+        provider_refresh_token?: string | null;
+      };
+      const providerRevocationToken =
+        (typeof sessionTokens.provider_refresh_token === 'string' &&
+          sessionTokens.provider_refresh_token.trim()) ||
+        (typeof sessionTokens.provider_token === 'string' &&
+          sessionTokens.provider_token.trim()) ||
+        undefined;
       const result = await withSingleSessionRefresh(supabase, session, (accessToken) =>
-        linkSocialIdentity(accessToken, provider),
+        providerRevocationToken
+          ? linkSocialIdentity(accessToken, provider, providerRevocationToken)
+          : linkSocialIdentity(accessToken, provider),
       );
       if (!result) {
         return {

@@ -100,4 +100,39 @@ describe("R34 / R37-030 Frontend Next.js Security Headers & Nonce CSP", () => {
     expect(prodScript).not.toContain("'unsafe-inline'");
     expect(prodScript).not.toContain("'unsafe-eval'");
   });
+
+  it("emits CSP report-uri, report-to, and Reporting-Endpoints only when CSP_REPORT_URI is explicitly configured (R38-SEC-004)", () => {
+    const withoutReport = buildFrontendSecurityHeaders({
+      NODE_ENV: "production",
+      NEXT_PUBLIC_API_URL: "https://api.example.com/api/v1",
+    });
+    expect(
+      withoutReport.find((h) => h.key === "Reporting-Endpoints"),
+    ).toBeUndefined();
+    expect(
+      withoutReport.find((h) => h.key === "Content-Security-Policy")?.value,
+    ).not.toContain("report-uri");
+
+    const withReport = buildFrontendSecurityHeaders({
+      NODE_ENV: "production",
+      NEXT_PUBLIC_API_URL: "https://api.example.com/api/v1",
+      CSP_REPORT_URI: "https://csp.example.com/report",
+    });
+    const csp =
+      withReport.find((h) => h.key === "Content-Security-Policy")?.value ?? "";
+    expect(csp).toContain("report-uri https://csp.example.com/report");
+    expect(csp).toContain("report-to csp-endpoint");
+    expect(
+      withReport.find((h) => h.key === "Reporting-Endpoints")?.value,
+    ).toBe('csp-endpoint="https://csp.example.com/report"');
+
+    // Rejects insecure http: reporting URI in production
+    const insecureProd = buildFrontendSecurityHeaders({
+      NODE_ENV: "production",
+      CSP_REPORT_URI: "http://insecure.example.com/report",
+    });
+    expect(
+      insecureProd.find((h) => h.key === "Reporting-Endpoints"),
+    ).toBeUndefined();
+  });
 });

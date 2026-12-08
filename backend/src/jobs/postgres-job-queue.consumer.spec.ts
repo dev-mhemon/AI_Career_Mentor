@@ -1486,6 +1486,8 @@ describe('PostgresJobQueueConsumer (R12/R13 SKIP LOCKED, Fence, Heartbeat & Comm
       'rollback',
       'update_failed',
       'commit',
+      'insert_ai_generations',
+      'commit',
     ]);
 
     // 2. Reused artifact path (skipAiGeneration: true) with deadline expiry also marks WORKER_LEASE_EXPIRED
@@ -1548,6 +1550,8 @@ describe('PostgresJobQueueConsumer (R12/R13 SKIP LOCKED, Fence, Heartbeat & Comm
       'insert_ai_generations',
       'lease_recheck',
       'rollback',
+      'insert_ai_generations',
+      'commit',
     ]);
   });
 
@@ -1699,6 +1703,8 @@ describe('PostgresJobQueueConsumer (R12/R13 SKIP LOCKED, Fence, Heartbeat & Comm
       'deadline_recheck',
       'rollback',
       'update_failed',
+      'commit',
+      'insert_ai_generations',
       'commit',
     ]);
   });

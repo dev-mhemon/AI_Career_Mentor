@@ -1,6 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DatabaseService } from '../../auth/services/database.service.js';
+import { sanitizeErrorForLog } from '../../common/redact.js';
+
+export const RETENTION_RAW_RESPONSE_CONFIG_KEY = 'retention.raw_response_days';
+export const RETENTION_MENTOR_MESSAGE_CONFIG_KEY =
+  'retention.mentor_message_days';
+export const RETENTION_AI_OPERATIONAL_CONFIG_KEY =
+  'retention.ai_operational_log_days';
 
 /**
  * Result returned by `PrivacyRetentionService.purgeExpiredData`.
@@ -255,6 +262,100 @@ export class PrivacyRetentionService {
     return Math.min(Math.max(parsed, 1), MAX_ALLOWED_BATCHES_PER_CYCLE);
   }
 
+  /**
+   * Resolves effective retention days from authoritative `public.system_configurations`
+   * (`retention.raw_response_days`, `retention.mentor_message_days`, `retention.ai_operational_log_days`)
+   * with strict C06/R26 clamping (`1..90`, `1..90`, `1..30`) and safe fallback (`R38-PRIV-003`).
+   */
+  async resolveEffectiveRetentionDays(): Promise<{
+    rawDays: number;
+    messageDays: number;
+    aiDays: number;
+    source: 'system_configurations' | 'fallback';
+  }> {
+    const fallbackRaw = this.getRawResponseRetentionDays();
+    const fallbackMessage = this.getMentorMessageRetentionDays();
+    const fallbackAi = this.getAiOperationalRetentionDays();
+
+    try {
+      const rows = await this.runServiceRole((db) =>
+        db.query<Array<{ config_key: string; config_value: unknown }>>(
+          `SELECT config_key, config_value
+             FROM public.system_configurations
+            WHERE config_key = ANY($1::text[])`,
+          [
+            [
+              RETENTION_RAW_RESPONSE_CONFIG_KEY,
+              RETENTION_MENTOR_MESSAGE_CONFIG_KEY,
+              RETENTION_AI_OPERATIONAL_CONFIG_KEY,
+            ],
+          ],
+        ),
+      );
+      if (!Array.isArray(rows) || rows.length === 0) {
+        return {
+          rawDays: fallbackRaw,
+          messageDays: fallbackMessage,
+          aiDays: fallbackAi,
+          source: 'fallback',
+        };
+      }
+      const map = new Map<string, unknown>(
+        rows.map((r) => [r.config_key, r.config_value]),
+      );
+      const clampDbInt = (
+        key: string,
+        min: number,
+        max: number,
+        fallback: number,
+      ): number => {
+        const val = map.get(key);
+        const numeric =
+          typeof val === 'number'
+            ? val
+            : typeof val === 'string' && /^\d+$/.test(val.trim())
+              ? Number(val.trim())
+              : NaN;
+        if (!Number.isInteger(numeric)) {
+          return fallback;
+        }
+        return Math.min(max, Math.max(min, numeric));
+      };
+      return {
+        rawDays: clampDbInt(
+          RETENTION_RAW_RESPONSE_CONFIG_KEY,
+          MIN_RAW_RESPONSE_DAYS,
+          MAX_RAW_RESPONSE_DAYS,
+          fallbackRaw,
+        ),
+        messageDays: clampDbInt(
+          RETENTION_MENTOR_MESSAGE_CONFIG_KEY,
+          MIN_MENTOR_MESSAGE_DAYS,
+          MAX_MENTOR_MESSAGE_DAYS,
+          fallbackMessage,
+        ),
+        aiDays: clampDbInt(
+          RETENTION_AI_OPERATIONAL_CONFIG_KEY,
+          MIN_AI_OPERATIONAL_DAYS,
+          MAX_AI_OPERATIONAL_DAYS,
+          fallbackAi,
+        ),
+        source: 'system_configurations',
+      };
+    } catch (err) {
+      const sanitized = sanitizeErrorForLog(err);
+      this.logger.warn(
+        `Failed to read retention windows from system_configurations; using safe bounded fallback: ${sanitized.name}: ${sanitized.message}`,
+      );
+      return {
+        rawDays: fallbackRaw,
+        messageDays: fallbackMessage,
+        aiDays: fallbackAi,
+        source: 'fallback',
+      };
+    }
+  }
+
   async purgeExpiredData(
     options: {
       now?: Date;
@@ -270,15 +371,6 @@ export class PrivacyRetentionService {
       options.maxBatchesPerCycle,
     );
     const signal = options.signal;
-    const rawDays = this.getRawResponseRetentionDays();
-    const messageDays = this.getMentorMessageRetentionDays();
-    const aiDays = this.getAiOperationalRetentionDays();
-
-    const rawCutoff = new Date(now.getTime() - rawDays * 24 * 60 * 60 * 1000);
-    const messageCutoff = new Date(
-      now.getTime() - messageDays * 24 * 60 * 60 * 1000,
-    );
-    const aiCutoff = new Date(now.getTime() - aiDays * 24 * 60 * 60 * 1000);
 
     let oldestTimestamp: string | null = null;
     let purgeLagMs = 0;
@@ -304,29 +396,66 @@ export class PrivacyRetentionService {
       };
     }
 
-    // 1. Measure oldest retained timestamp and pre-purge lag (service_role tx)
+    const { rawDays, messageDays, aiDays } =
+      await this.resolveEffectiveRetentionDays();
+
+    const rawCutoff = new Date(now.getTime() - rawDays * 24 * 60 * 60 * 1000);
+    const messageCutoff = new Date(
+      now.getTime() - messageDays * 24 * 60 * 60 * 1000,
+    );
+    const aiCutoff = new Date(now.getTime() - aiDays * 24 * 60 * 60 * 1000);
+
+    // 1. Measure oldest retained timestamps across raw quiz answers, messages, and AI operational requests (`R08`/`R09`, `R38-PRIV-003`)
     try {
       const oldestRows = await this.runServiceRole((db) =>
-        db.query<Array<{ oldest: Date | string | null }>>(
+        db.query<
+          Array<{
+            oldest?: Date | string | null;
+            oldest_raw?: Date | string | null;
+            oldest_msg?: Date | string | null;
+            oldest_ai?: Date | string | null;
+          }>
+        >(
           `SELECT LEAST(
                     (SELECT min(created_at) FROM public.quiz_answers WHERE answer_text IS NOT NULL),
                     (SELECT min(created_at) FROM public.messages)
-                  ) AS oldest`,
+                  ) AS oldest,
+                  (SELECT min(created_at) FROM public.quiz_answers WHERE answer_text IS NOT NULL) AS oldest_raw,
+                  (SELECT min(created_at) FROM public.messages) AS oldest_msg,
+                  (SELECT min(created_at) FROM public.ai_requests) AS oldest_ai`,
         ),
       );
-      if (Array.isArray(oldestRows) && oldestRows[0]?.oldest) {
-        const oldestDate = new Date(oldestRows[0].oldest);
-        oldestTimestamp = oldestDate.toISOString();
-        const expectedRetentionMs =
-          Math.max(rawDays, messageDays) * 24 * 60 * 60 * 1000;
-        const recordAgeMs = now.getTime() - oldestDate.getTime();
-        if (recordAgeMs > expectedRetentionMs) {
-          purgeLagMs = recordAgeMs - expectedRetentionMs;
+      const row = Array.isArray(oldestRows) ? oldestRows[0] : undefined;
+      if (row) {
+        const computeLag = (
+          ts: Date | string | null | undefined,
+          windowDays: number,
+        ): number => {
+          if (!ts) return 0;
+          const date = new Date(ts);
+          if (Number.isNaN(date.getTime())) return 0;
+          const age = now.getTime() - date.getTime();
+          const expected = windowDays * 24 * 60 * 60 * 1000;
+          return age > expected ? age - expected : 0;
+        };
+        if (row.oldest) {
+          const oldestDate = new Date(row.oldest);
+          oldestTimestamp = oldestDate.toISOString();
         }
+        const rawTextLag =
+          row.oldest_raw || row.oldest_msg
+            ? Math.max(
+                computeLag(row.oldest_raw, rawDays),
+                computeLag(row.oldest_msg, messageDays),
+              )
+            : computeLag(row.oldest, Math.max(rawDays, messageDays));
+        const aiLag = computeLag(row.oldest_ai, aiDays);
+        purgeLagMs = Math.max(rawTextLag, aiLag);
       }
     } catch (err) {
+      const sanitized = sanitizeErrorForLog(err);
       this.logger.warn(
-        `Failed to inspect oldest retained timestamp: ${String(err)}`,
+        `Failed to inspect oldest retained timestamp: ${sanitized.name}: ${sanitized.message}`,
       );
     }
 
@@ -362,7 +491,10 @@ export class PrivacyRetentionService {
           }
         }
       } catch (err) {
-        this.logger.error(`Error ${stepLabel}: ${String(err)}`);
+        const sanitized = sanitizeErrorForLog(err);
+        this.logger.error(
+          `Error ${stepLabel}: ${sanitized.name}: ${sanitized.message}`,
+        );
         throw err;
       }
       return total;
@@ -459,7 +591,7 @@ export class PrivacyRetentionService {
       );
     }
 
-    // 5. Physical Purge Step 4: Delete TTL-expired AI context memory in bounded batches
+    // 5. Physical Purge Step 4: Delete TTL-expired (or >30d ceiling) AI context memory in bounded batches
     if (!signal?.aborted) {
       aiContextRecordsDeleted = await runBoundedPurgeLoop(
         'purging expired AI context records',
@@ -467,8 +599,9 @@ export class PrivacyRetentionService {
            SELECT id
              FROM public.ai_context_records
             WHERE valid_until < $1
+               OR created_at <= $2
             ORDER BY valid_until ASC
-            LIMIT $2
+            LIMIT $3
          ),
          deleted AS (
            DELETE FROM public.ai_context_records
@@ -476,7 +609,7 @@ export class PrivacyRetentionService {
            RETURNING 1
          )
          SELECT count(*) AS count FROM deleted`,
-        [now, batchSize],
+        [now, aiCutoff, batchSize],
       );
     }
 

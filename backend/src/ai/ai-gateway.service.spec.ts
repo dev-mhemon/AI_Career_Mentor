@@ -45,11 +45,14 @@ function expectContractError(
 
 const APPROVED_MODEL: AiModelRecord = {
   id: MODEL_ID,
-  provider_key: 'google-gemini',
-  model_identifier: 'gemini-2.5-flash',
-  display_name: 'Gemini 2.5 Flash',
-  input_price_per_m_units: 0.15,
-  output_price_per_m_units: 0.6,
+  provider_key: 'google',
+  model_identifier: 'gemini-3.5-flash-lite',
+  display_name: 'Gemini 3.5 Flash-Lite',
+  input_price_per_m_units: 0.3,
+  output_price_per_m_units: 2.5,
+  pricing_status: 'verified',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: true,
   fallback_rank: 1,
@@ -121,6 +124,12 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
       }
       if (sql.includes('INSERT INTO public.ai_generations')) {
         return [{ id: GENERATION_ID }];
+      }
+      if (
+        sql.includes('INSERT INTO private.ai_budget_reservations') ||
+        sql.includes('UPDATE private.ai_budget_reservations')
+      ) {
+        return [{ id: '55555555-5555-4555-8555-555555555555' }];
       }
       if (
         sql.includes('UPDATE public.ai_requests') &&
@@ -210,7 +219,7 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
       expect(res.status).toBe('ok');
       expect(res.validation_status).toBe('passed');
       expect(res.generation_id).toBe(GENERATION_ID);
-      expect(res.provider_id).toBe('google-gemini');
+      expect(res.provider_id).toBe('google');
       expect(res.model_id).toBe(MODEL_ID);
       expect(res.output).not.toBeNull();
     }
@@ -291,6 +300,7 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
     syntheticAdapter.setModelRule(MODEL_ID, async () => ({
       inputUnits: 100,
       outputUnits: 100,
+      usageVerified: true,
       latencyMs: 10,
       output: {
         targetLevel: 'junior',
@@ -370,6 +380,7 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
     syntheticAdapter.setModelRule(MODEL_ID, async () => ({
       inputUnits: 50,
       outputUnits: 30,
+      usageVerified: true,
       latencyMs: 10,
       output: {
         content: 'Complete this and you are Job Ready with a guaranteed job!',
@@ -900,7 +911,7 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
         {
           requestId: null,
           task: 'mentor_chat',
-          providerKey: 'google-gemini',
+          providerKey: 'google',
           modelId: MODEL_ID,
           promptVersionId: PROMPT_ID,
           outputSchemaId: 'mentor_chat.v1',
@@ -1098,6 +1109,12 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
         return [{ id: GENERATION_ID }];
       }
       if (
+        sql.includes('INSERT INTO private.ai_budget_reservations') ||
+        sql.includes('UPDATE private.ai_budget_reservations')
+      ) {
+        return [{ id: '55555555-5555-4555-8555-555555555555' }];
+      }
+      if (
         sql.includes('UPDATE public.ai_requests') &&
         sql.includes("SET status = 'succeeded'")
       ) {
@@ -1128,7 +1145,7 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
         {
           requestId: reservationId,
           task: 'mentor_chat',
-          providerKey: 'google-gemini',
+          providerKey: 'google',
           modelId: MODEL_ID,
           promptVersionId: PROMPT_ID,
           outputSchemaId: 'mentor_chat.v1',
@@ -1228,7 +1245,10 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
       ...APPROVED_MODEL,
       id: FALLBACK_MODEL_ID,
       provider_key: 'openai',
-      model_identifier: 'gpt-4o-mini-fallback',
+      model_identifier: 'gpt-4o-mini',
+      input_price_per_m_units: 0.15,
+      output_price_per_m_units: 0.6,
+      pricing_source: 'https://openai.com/api/pricing',
       display_name: 'Fallback Model',
       fallback_rank: 2,
     };
@@ -1261,7 +1281,7 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
       return baseImpl(sql, params);
     });
 
-    syntheticAdapter.setModelRule(MODEL_ID, 'provider_error');
+    syntheticAdapter.setModelRule(MODEL_ID, 'rate_limit');
     const acquireSpy = vi.spyOn(circuitBreaker, 'acquireAttempt');
     const releaseSpy = vi.spyOn(circuitBreaker, 'releaseCanary');
     const failureSpy = vi.spyOn(circuitBreaker, 'recordFailure');
@@ -1440,7 +1460,10 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
       ...APPROVED_MODEL,
       id: FALLBACK_MODEL_ID,
       provider_key: 'openai',
-      model_identifier: 'gpt-4o-mini-fallback',
+      model_identifier: 'gpt-4o-mini',
+      input_price_per_m_units: 0.15,
+      output_price_per_m_units: 0.6,
+      pricing_source: 'https://openai.com/api/pricing',
       display_name: 'Fallback Model',
       fallback_rank: 2,
     };
@@ -1474,7 +1497,7 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
     });
 
     const fallbackInvoked = vi.fn();
-    syntheticAdapter.setModelRule(MODEL_ID, 'provider_error');
+    syntheticAdapter.setModelRule(MODEL_ID, 'rate_limit');
     syntheticAdapter.setModelRule(FALLBACK_MODEL_ID, () => {
       fallbackInvoked();
       throw new ProviderInvocationError('timeout', 'Should not run', 504);

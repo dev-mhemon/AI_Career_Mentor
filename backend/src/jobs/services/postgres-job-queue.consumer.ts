@@ -7,6 +7,7 @@ import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseService } from '../../auth/services/database.service.js';
 import { readJobWorkerConfiguration } from '../../config.js';
+import { MetricsService } from '../../observability/metrics.service.js';
 import type { JobKind } from '../dto/job-status.dto.js';
 import type { JobQueryExecutor } from './job-producer.service.js';
 import { computeRetryBackoffSeconds } from './job-reaper.service.js';
@@ -63,6 +64,10 @@ export interface JobExecutionResult {
    * so the commit gate skips inserting a synthetic `public.ai_generations` row.
    */
   skipAiGeneration?: boolean;
+  /** Optional explicit pricing-known flag from AI Gateway (`R39-REV-001`). */
+  pricingKnown?: boolean;
+  /** Canonical provider-attempt identity shared with `private.ai_budget_reservations` (`R39-REV-001`, `R39-REV-011`). */
+  attemptKey?: string;
   /** Optional optimistic topic revision stamp carried from `execute` to `persistArtifact`. */
   topicRevision?: string;
 }
@@ -295,6 +300,8 @@ export class PostgresJobQueueConsumer
   private pollingInFlight = false;
   private activePollPromise: Promise<unknown> | null = null;
   private readonly activeJobPromises = new Set<Promise<void>>();
+  private readonly activeJobAbortControllers = new Set<AbortController>();
+  private readonly defaultShutdownDrainMs: number;
   private configuredConcurrency: number;
   private stoppedExplicitly = false;
   private destroyed = false;
@@ -304,6 +311,9 @@ export class PostgresJobQueueConsumer
     @Optional() @Inject(ConfigService) configService?: ConfigService,
     @Optional() @Inject(JOB_QUEUE_RANDOM) randomFn?: () => number,
     @Optional() @Inject(JOB_WORKER_ID) workerId?: string,
+    @Optional()
+    @Inject(MetricsService)
+    private readonly metrics?: MetricsService,
   ) {
     const cfg = readJobWorkerConfiguration(configService ?? process.env);
     this.leaseSeconds = cfg.leaseSeconds;
@@ -313,6 +323,14 @@ export class PostgresJobQueueConsumer
     this.pollIntervalMs = cfg.pollIntervalMs;
     this.concurrency = cfg.concurrency;
     this.configuredConcurrency = cfg.concurrency;
+    const rawDrain = Number(
+      configService?.get?.<string | number>('JOB_SHUTDOWN_DRAIN_MS') ??
+        process.env.JOB_SHUTDOWN_DRAIN_MS,
+    );
+    this.defaultShutdownDrainMs =
+      Number.isInteger(rawDrain) && rawDrain >= 1_000 && rawDrain <= 60_000
+        ? rawDrain
+        : 10_000;
     this.randomFn = randomFn ?? Math.random;
     this.workerId =
       typeof workerId === 'string' && workerId.trim()
@@ -475,6 +493,7 @@ export class PostgresJobQueueConsumer
       attemptCount: Number(job.attempt_count),
     };
     const abortController = new AbortController();
+    this.activeJobAbortControllers.add(abortController);
     let fenceLost = false;
     let heartbeatInFlight = false;
 
@@ -533,20 +552,120 @@ export class PostgresJobQueueConsumer
       );
     } finally {
       stopHeartbeat();
+      this.activeJobAbortControllers.delete(abortController);
     }
 
     if (fenceLost || abortController.signal.aborted) {
+      await this.recordUncommittedBillableAttempt(job, fence, execResult);
       return { outcome: 'fence_lost', jobId: job.id };
     }
 
     try {
-      return await this.commitSucceededJob(job, fence, handler, execResult);
+      const outcome = await this.commitSucceededJob(
+        job,
+        fence,
+        handler,
+        execResult,
+      );
+      this.metrics?.recordJobOutcome(job.job_kind, outcome.outcome);
+      if (outcome.outcome !== 'succeeded') {
+        await this.recordUncommittedBillableAttempt(job, fence, execResult);
+      }
+      return outcome;
     } catch (commitError) {
+      await this.recordUncommittedBillableAttempt(job, fence, execResult);
       const classified = classifyExecutionError(commitError);
+      this.metrics?.recordJobOutcome(job.job_kind, 'commit_error');
       this.logger.warn(
         `Commit gate aborted for job ${job.id} (${classified.errorCode})`,
       );
       return this.recordExecutionFailure(fence, classified, job, handler);
+    }
+  }
+
+  /**
+   * Persists an idempotent `public.ai_generations` accounting row outside any rolled-back
+   * commit transaction when a worker already executed a billable LLM call but lost its fence,
+   * expired, or failed during artifact persistence (`R38-AI-003`).
+   */
+  private async recordUncommittedBillableAttempt(
+    job: ClaimedJobRow,
+    fence: JobAttemptFence,
+    execResult: JobExecutionResult,
+  ): Promise<void> {
+    if (
+      execResult.skipAiGeneration === true ||
+      (execResult.inputUnits <= 0 && execResult.outputUnits <= 0)
+    ) {
+      return;
+    }
+    const outputHash = execResult.outputHash ?? sha256Hex(execResult.output);
+    const attemptKey =
+      typeof execResult.attemptKey === 'string' &&
+      execResult.attemptKey.trim().length > 0
+        ? execResult.attemptKey.trim().slice(0, 255)
+        : `${fence.requestId}:w${fence.attemptCount}:c0:${execResult.modelId}`;
+    try {
+      await this.runTx(async (tx) => {
+        await tx.query(
+          `INSERT INTO public.ai_generations (
+             request_id,
+             task,
+             provider_key,
+             model_id,
+             prompt_version_id,
+             output_schema_id,
+             validation_status,
+             fallback_used,
+             language,
+             input_units,
+             output_units,
+             latency_ms,
+             output_hash,
+             attempt_key,
+             pricing_known
+           )
+           VALUES (
+             $1,
+             $2::public.ai_task,
+             $3,
+             $4,
+             $5,
+             $6,
+             'failed'::public.ai_validation_status,
+             $7,
+             $8::public.ui_language,
+             $9,
+             $10,
+             $11,
+             $12,
+             $13,
+             $14
+           )
+           ON CONFLICT (attempt_key) WHERE attempt_key IS NOT NULL DO NOTHING`,
+          [
+            fence.requestId,
+            job.task,
+            execResult.providerKey,
+            execResult.modelId,
+            execResult.promptVersionId,
+            execResult.outputSchemaId,
+            execResult.fallbackUsed,
+            execResult.language,
+            Math.max(0, Math.trunc(execResult.inputUnits)),
+            Math.max(0, Math.trunc(execResult.outputUnits)),
+            Math.max(0, Math.trunc(execResult.latencyMs)),
+            outputHash,
+            attemptKey,
+            execResult.pricingKnown !== false,
+          ],
+        );
+      });
+    } catch {
+      this.metrics?.recordAiBillingPersistenceFailure('worker_uncommitted');
+      this.logger.warn(
+        `Unable to persist uncommitted billable worker attempt accounting for job ${job.id}`,
+      );
     }
   }
 
@@ -770,6 +889,11 @@ export class PostgresJobQueueConsumer
           execResult.outputHash ?? sha256Hex(execResult.output);
         let aiGenerationId: string | null = null;
         if (execResult.skipAiGeneration !== true) {
+          const workerAttemptKey =
+            typeof execResult.attemptKey === 'string' &&
+            execResult.attemptKey.trim().length > 0
+              ? execResult.attemptKey.trim().slice(0, 255)
+              : `${fence.requestId}:w${fence.attemptCount}:c0:${execResult.modelId}`;
           const genRaw = await tx.query<unknown>(
             `INSERT INTO public.ai_generations (
              request_id,
@@ -784,7 +908,9 @@ export class PostgresJobQueueConsumer
              input_units,
              output_units,
              latency_ms,
-             output_hash
+             output_hash,
+             attempt_key,
+             pricing_known
            )
            VALUES (
              $1,
@@ -799,8 +925,11 @@ export class PostgresJobQueueConsumer
              $10,
              $11,
              $12,
-             $13
+             $13,
+             $14,
+             $15
            )
+           ON CONFLICT (attempt_key) WHERE attempt_key IS NOT NULL DO NOTHING
            RETURNING id`,
             [
               fence.requestId,
@@ -816,6 +945,8 @@ export class PostgresJobQueueConsumer
               Math.max(0, Math.trunc(execResult.outputUnits)),
               Math.max(0, Math.trunc(execResult.latencyMs)),
               outputHash,
+              workerAttemptKey,
+              execResult.pricingKnown !== false,
             ],
           );
           const genRows = extractReturningRows<{ id: string }>(genRaw);
@@ -1258,6 +1389,7 @@ export class PostgresJobQueueConsumer
         return;
       }
       const pollRun = this.claimAndDispatchAvailableSlots(effectiveConcurrency)
+        .then(() => this.refreshQueueDepthMetric())
         .catch(() => {
           this.logger.warn('Queue poll failed (JOB_QUEUE_POLL_ERROR)');
         })
@@ -1271,6 +1403,33 @@ export class PostgresJobQueueConsumer
     }, this.pollIntervalMs);
     this.pollTimer.unref?.();
     this.pollingActive = true;
+  }
+
+  /** Queries pending async job queue depth and updates `acm_ai_queue_depth_pending` (`C08 §19.1`, `R39-REV-004`). */
+  async refreshQueueDepthMetric(): Promise<number | null> {
+    if (!this.metrics) {
+      return null;
+    }
+    try {
+      const rows = await this.runTx((tx) =>
+        tx.query<Array<{ pending_count: number | string }>>(
+          `SELECT count(*)::int AS pending_count
+             FROM public.ai_requests
+            WHERE is_async = true
+              AND status = 'queued'`,
+        ),
+      );
+      const count = Number(
+        Array.isArray(rows) ? (rows[0]?.pending_count ?? 0) : 0,
+      );
+      if (Number.isFinite(count) && count >= 0) {
+        this.metrics.setQueueDepthPending(count);
+        return count;
+      }
+      return null;
+    } catch {
+      return null;
+    }
   }
 
   /** Stops the background polling loop. */
@@ -1308,9 +1467,10 @@ export class PostgresJobQueueConsumer
 
   /**
    * Gracefully stops polling and awaits any active poll claim and all in-flight
-   * jobs within a bounded deadline so commits finish before the DB pool closes.
+   * jobs within a bounded deadline (`R38-OBS-002`). If in-flight jobs exceed the drain
+   * deadline, aborts their `AbortController` signals so handlers stop promptly before DB close.
    */
-  async shutdown(drainTimeoutMs = 10_000): Promise<void> {
+  async shutdown(drainTimeoutMs = this.defaultShutdownDrainMs): Promise<void> {
     this.destroyed = true;
     this.stop();
     const pending: Array<Promise<unknown>> = [];
@@ -1324,14 +1484,35 @@ export class PostgresJobQueueConsumer
       return;
     }
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     try {
       await Promise.race([
         Promise.allSettled(pending),
         new Promise<void>((resolve) => {
-          timeoutHandle = setTimeout(resolve, Math.max(1, drainTimeoutMs));
+          timeoutHandle = setTimeout(
+            () => {
+              timedOut = true;
+              for (const controller of this.activeJobAbortControllers) {
+                if (!controller.signal.aborted) {
+                  controller.abort(new Error('WORKER_SHUTDOWN_DRAIN_TIMEOUT'));
+                }
+              }
+              resolve();
+            },
+            Math.max(1, drainTimeoutMs),
+          );
           timeoutHandle.unref?.();
         }),
       ]);
+      if (timedOut) {
+        this.logger.warn(
+          JSON.stringify({
+            event: 'worker_shutdown_drain_timeout',
+            drainTimeoutMs,
+            abortedControllers: this.activeJobAbortControllers.size,
+          }),
+        );
+      }
     } finally {
       if (timeoutHandle) {
         clearTimeout(timeoutHandle);

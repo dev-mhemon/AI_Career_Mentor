@@ -42,8 +42,6 @@ const USERS_PAGE_1: PaginatedAdminUsersDTO = {
   items: [
     {
       id: USER_1_ID,
-      email: 'learner@example.com',
-      phone: '+8801712345678',
       contact_masked: 'l***@example.com / +8801****5678',
       status: 'active',
       created_at: '2026-11-01T10:00:00.000Z',
@@ -53,8 +51,6 @@ const USERS_PAGE_1: PaginatedAdminUsersDTO = {
     },
     {
       id: USER_2_ID,
-      email: null,
-      phone: '+8801799995678',
       contact_masked: '+8801****5678',
       status: 'suspended',
       created_at: '2026-10-15T08:00:00.000Z',
@@ -68,8 +64,6 @@ const USERS_PAGE_1: PaginatedAdminUsersDTO = {
 
 const USER_1_DETAIL: AdminUserDetailDTO = {
   id: USER_1_ID,
-  email: 'learner@example.com',
-  phone: '+8801712345678',
   contact_masked: 'l***@example.com / +8801****5678',
   status: 'active',
   created_at: '2026-11-01T10:00:00.000Z',
@@ -143,12 +137,12 @@ describe('AdminUsersView (Screen 24 /admin/users — EP-AD01..EP-AD03)', () => {
     });
     await waitFor(() => {
       expect(
-        within(tableRegion).getByText('learner@example.com'),
+        within(tableRegion).getByText('l***@example.com / +8801****5678'),
       ).toBeInTheDocument();
     });
     expect(
-      within(tableRegion).getByText('+8801712345678'),
-    ).toBeInTheDocument();
+      within(tableRegion).queryByText('learner@example.com'),
+    ).not.toBeInTheDocument();
     expect(
       within(tableRegion).getByRole('columnheader', { name: 'Contact' }),
     ).toBeInTheDocument();
@@ -247,12 +241,12 @@ describe('AdminUsersView (Screen 24 /admin/users — EP-AD01..EP-AD03)', () => {
     });
     await waitFor(() => {
       expect(
-        within(tableRegion).getByText('learner@example.com'),
+        within(tableRegion).getByText('l***@example.com / +8801****5678'),
       ).toBeInTheDocument();
     });
     expect(
-      within(tableRegion).getByText('+8801712345678'),
-    ).toBeInTheDocument();
+      within(tableRegion).queryByText('learner@example.com'),
+    ).not.toBeInTheDocument();
     expect(
       within(tableRegion).getByRole('columnheader', { name: 'Contact' }),
     ).toBeInTheDocument();
@@ -262,7 +256,7 @@ describe('AdminUsersView (Screen 24 /admin/users — EP-AD01..EP-AD03)', () => {
     });
     expect(inspectButtons[0]).toHaveAttribute(
       'aria-label',
-      'Inspect learner@example.com / +8801712345678',
+      'Inspect l***@example.com / +8801****5678',
     );
     expect(inspectButtons[0]).toHaveAttribute('title', 'Inspect user');
     expect(inspectButtons[0].querySelector('svg')).toHaveAttribute(
@@ -278,8 +272,12 @@ describe('AdminUsersView (Screen 24 /admin/users — EP-AD01..EP-AD03)', () => {
     await waitFor(() => {
       expect(within(drawer).getByText('19')).toBeInTheDocument();
     });
-    expect(within(drawer).getByText('learner@example.com')).toBeInTheDocument();
-    expect(within(drawer).getByText('+8801712345678')).toBeInTheDocument();
+    expect(
+      within(drawer).getAllByText('l***@example.com / +8801****5678').length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      within(drawer).queryByText('learner@example.com'),
+    ).not.toBeInTheDocument();
 
     expect(
       within(drawer).getByText(/Counts only — private content excluded/i),
@@ -308,12 +306,12 @@ describe('AdminUsersView (Screen 24 /admin/users — EP-AD01..EP-AD03)', () => {
     });
     await waitFor(() => {
       expect(
-        within(tableRegion).getByText('learner@example.com'),
+        within(tableRegion).getByText('l***@example.com / +8801****5678'),
       ).toBeInTheDocument();
     });
     expect(
-      within(tableRegion).getByText('+8801712345678'),
-    ).toBeInTheDocument();
+      within(tableRegion).queryByText('learner@example.com'),
+    ).not.toBeInTheDocument();
     expect(
       within(tableRegion).getByRole('columnheader', { name: 'Contact' }),
     ).toBeInTheDocument();
@@ -448,7 +446,7 @@ describe('AdminUsersView (Screen 24 /admin/users — EP-AD01..EP-AD03)', () => {
     });
     await waitFor(() => {
       expect(
-        within(tableRegion).getByText('learner@example.com'),
+        within(tableRegion).getByText('l***@example.com / +8801****5678'),
       ).toBeInTheDocument();
     });
 

@@ -485,6 +485,7 @@ describe('R37 Wave 2 Reliability, Data Integrity & AI Core Remediation', () => {
       const request = {
         method: 'POST',
         path: '/api/v1/roadmaps',
+        route: { path: '/api/v1/roadmaps' },
         originalUrl: '/api/v1/roadmaps?token=secret-query-token',
       };
       const host = {

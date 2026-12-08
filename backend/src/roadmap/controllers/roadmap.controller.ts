@@ -16,6 +16,7 @@ import {
 import type { Response } from 'express';
 import { Policy } from '../../auth/policy.js';
 import { fail } from '../../common/http.js';
+import { sanitizeErrorNameForLog } from '../../common/redact.js';
 import type { EnqueuedJobAcceptedDto } from '../../jobs/services/job-producer.service.js';
 import { IdempotencyService } from '../../jobs/services/idempotency.service.js';
 import {
@@ -270,7 +271,7 @@ export class RoadmapController {
       body && typeof body === 'object'
         ? (body as { code?: unknown })
         : undefined;
-    const errorName = error instanceof Error ? error.name : 'UnknownError';
+    const errorName = sanitizeErrorNameForLog(error, 'UnknownError');
     const code =
       typeof bodyObj?.code === 'string'
         ? bodyObj.code

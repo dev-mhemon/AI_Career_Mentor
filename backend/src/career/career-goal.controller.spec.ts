@@ -15,8 +15,6 @@ import { DataSource } from 'typeorm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AiGatewayService } from '../ai/services/ai-gateway.service.js';
 import { AuthModule } from '../auth/auth.module.js';
-import { AccessGuard } from '../auth/guards/access.guard.js';
-import { SupabaseAuthGuard } from '../auth/guards/supabase-auth.guard.js';
 import type { AccessPolicy } from '../auth/policy.js';
 import { DatabaseService } from '../auth/services/database.service.js';
 import { configureHttp } from '../common/http.js';
@@ -141,11 +139,28 @@ describe('CareerGoalController (EP-C01–EP-C07 /api/v1/career/goals)', () => {
     vi.useRealTimers();
   });
 
-  it('enforces @UseGuards(SupabaseAuthGuard, AccessGuard) in exact order and @Policy feature gates per EP-C01–EP-C07', () => {
-    expect(Reflect.getMetadata('__guards__', CareerGoalController)).toEqual([
-      SupabaseAuthGuard,
-      AccessGuard,
-    ]);
+  it('relies on global APP_GUARD (zero duplicate @UseGuards) and enforces @Policy feature gates per EP-C01–EP-C07 (R38-SEC-008)', () => {
+    expect(
+      Reflect.getMetadata('__guards__', CareerGoalController),
+    ).toBeUndefined();
+    expect(
+      Reflect.getMetadata(
+        '__guards__',
+        CareerGoalController.prototype.createGoal,
+      ),
+    ).toBeUndefined();
+    expect(
+      Reflect.getMetadata(
+        '__guards__',
+        CareerGoalController.prototype.answerClarification,
+      ),
+    ).toBeUndefined();
+    expect(
+      Reflect.getMetadata(
+        '__guards__',
+        CareerGoalController.prototype.updateGoal,
+      ),
+    ).toBeUndefined();
 
     const writeRoutes = [
       CareerGoalController.prototype.createGoal,

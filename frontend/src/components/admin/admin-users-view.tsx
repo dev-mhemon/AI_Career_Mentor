@@ -281,19 +281,11 @@ export function AdminUsersView({ accessToken }: AdminUsersViewProps) {
         header: t('admin.users.table.colContact'),
         align: 'left',
         render: (row) => {
-          const email = row.email?.trim() || null;
-          const phone = row.phone?.trim() || null;
-          const primaryContact = email ?? phone ?? row.contact_masked;
           return (
             <div className="flex flex-col gap-0.5">
               <span className="font-medium text-text-primary">
-                {primaryContact}
+                {row.contact_masked}
               </span>
-              {email && phone && (
-                <span className="text-caption text-text-secondary">
-                  {phone}
-                </span>
-              )}
               <span className="font-mono text-[11px] text-text-tertiary">
                 {row.id.slice(0, 8)}…
               </span>

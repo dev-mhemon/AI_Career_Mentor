@@ -4,6 +4,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { createClient } from 'redis';
 import { fail } from '../../common/http.js';
+import { sanitizeErrorNameForLog } from '../../common/redact.js';
 import type { AbuseConfiguration } from './config.js';
 import {
   sendScript,
@@ -175,17 +176,14 @@ export class AuthAbuseControl implements OnModuleDestroy {
     operation: 'connect' | 'evaluate',
     error: unknown,
   ): void {
-    const rawName =
+    const errorName = sanitizeErrorNameForLog(
       error instanceof Error
-        ? error.name
+        ? error
         : error && typeof error === 'object' && 'name' in error
           ? (error as { name?: unknown }).name
-          : undefined;
-    const errorName =
-      typeof rawName === 'string' &&
-      /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(rawName)
-        ? rawName
-        : 'UnknownError';
+          : undefined,
+      'UnknownError',
+    );
     const code = this.extractSafeRedisErrorCode(error);
     this.logger.warn(
       `Auth Redis ${operation} failed (errorName=${errorName}, code=${code})`,

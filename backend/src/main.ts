@@ -2,12 +2,17 @@ import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
 import { configureHttp, configureHttpServerTimeouts } from './common/http.js';
+import {
+  formatSanitizedErrorForLog,
+  sanitizeErrorNameForLog,
+  sanitizeStackForLog,
+} from './common/redact.js';
 import { ConfigService } from '@nestjs/config';
 import { trustedProxyCidrs } from './auth/client-ip.js';
 
 const bootstrapLogger = new Logger('Bootstrap');
 
-const app = await NestFactory.create(AppModule);
+const app = await NestFactory.create(AppModule, { bodyParser: false });
 const configService = app.get(ConfigService);
 configureHttp(
   app,
@@ -22,21 +27,9 @@ const handleFatalProcessError = (
   event: 'unhandledRejection' | 'uncaughtException',
   error: unknown,
 ): void => {
-  const errorName =
-    error instanceof Error && error.name ? error.name : 'UnknownError';
+  const errorName = sanitizeErrorNameForLog(error, 'UnknownError');
   const safeStack =
-    error instanceof Error && typeof error.stack === 'string'
-      ? error.stack
-          .split('\n')
-          .slice(0, 8)
-          .join('\n')
-          .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
-          .replace(
-            /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
-            '[JWT_REDACTED]',
-          )
-          .slice(0, 1200)
-      : undefined;
+    sanitizeStackForLog(error) ?? formatSanitizedErrorForLog(error);
   bootstrapLogger.error(
     JSON.stringify({
       event: `process_${event}`,
@@ -68,6 +61,6 @@ process.on('uncaughtException', (error) => {
   handleFatalProcessError('uncaughtException', error);
 });
 
-configureHttpServerTimeouts(app);
+configureHttpServerTimeouts(app, configService);
 await app.listen(process.env.PORT ?? 3200);
-configureHttpServerTimeouts(app);
+configureHttpServerTimeouts(app, configService);

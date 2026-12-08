@@ -65,6 +65,9 @@ const RANK1_MODEL: AiModelRecord = {
   display_name: 'Gemini 3.8 Flash',
   input_price_per_m_units: 0.75,
   output_price_per_m_units: 3.75,
+  pricing_status: 'verified',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: true,
   fallback_rank: 1,
@@ -76,8 +79,11 @@ const RANK2_MODEL: AiModelRecord = {
   provider_key: 'google',
   model_identifier: 'gemini-3.5-flash-lite',
   display_name: 'Gemini 3.5 Flash Lite',
-  input_price_per_m_units: 0.25,
-  output_price_per_m_units: 1.5,
+  input_price_per_m_units: 0.3,
+  output_price_per_m_units: 2.5,
+  pricing_status: 'verified',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: true,
   fallback_rank: 2,
@@ -89,8 +95,11 @@ const RANK3_MODEL: AiModelRecord = {
   provider_key: 'google',
   model_identifier: 'gemini-3.1-flash-lite',
   display_name: 'Gemini 3.1 Flash Lite',
-  input_price_per_m_units: 0.1,
-  output_price_per_m_units: 0.4,
+  input_price_per_m_units: 0.25,
+  output_price_per_m_units: 1.5,
+  pricing_status: 'verified',
+  pricing_verified_at: new Date().toISOString(),
+  pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
   approved_tasks: [...AI_TASKS],
   real_user_data_approved: true,
   fallback_rank: 3,
@@ -153,6 +162,12 @@ function makeGatewayHarness(options: {
           is_active: true,
         },
       ];
+    }
+    if (
+      sql.includes('INSERT INTO private.ai_budget_reservations') ||
+      sql.includes('UPDATE private.ai_budget_reservations')
+    ) {
+      return [{ id: GENERATION_ID }];
     }
     return [];
   });

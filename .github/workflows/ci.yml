@@ -105,7 +105,7 @@ jobs:
       - name: Install backend dependencies
         working-directory: ./backend
         run: npm ci
-      - name: Start disposable pinned PostgreSQL 17.11.0.004 and apply migrations 000-029
+      - name: Start disposable pinned PostgreSQL 17.11.0.004 and apply migrations 000-030
         run: |
           mkdir -p artifacts/security-e2e
           docker pull "$PG_IMAGE_PINNED"

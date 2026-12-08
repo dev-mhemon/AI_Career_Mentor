@@ -82,12 +82,18 @@ export interface AIResponseDTO<T = unknown> {
     output: number;
   };
   cost: number;
+  pricing_known?: boolean;
+  attempt_key?: string;
   latency_ms: number;
   validation_status: 'passed' | 'failed';
   sources: SourceRefDTO[];
 }
 
-/** Row shape projected from `public.ai_models` (`010_ai_operations.sql`). */
+/** Explicit pricing verification state on `public.ai_models` (`R39-REV-P4-002`). */
+export type AiModelPricingStatus =
+  'verified' | 'verified_free' | 'unknown' | 'incomplete' | 'stale';
+
+/** Row shape projected from `public.ai_models` (`010_ai_operations.sql`, `030_r39_zero_cost_remediation.sql`). */
 export interface AiModelRecord {
   id: string;
   provider_key: string;
@@ -95,6 +101,16 @@ export interface AiModelRecord {
   display_name: string;
   input_price_per_m_units: number;
   output_price_per_m_units: number;
+  /** Explicit pricing completeness status so zero DB defaults are never confused with verified free pricing. */
+  pricing_status?: AiModelPricingStatus | null;
+  /** Timestamp when model pricing was independently verified (`P5-004`). */
+  pricing_verified_at?: string | Date | null;
+  /** Documented pricing provenance source (`P5-004`). */
+  pricing_source?: string | null;
+  /** Optional explicit reasoning-token rate per 1M units; defaults conservatively to `output_price_per_m_units` when absent. */
+  reasoning_price_per_m_units?: number | null;
+  /** Optional explicit cached-input rate per 1M units; defaults conservatively to `input_price_per_m_units` when absent. */
+  cached_input_price_per_m_units?: number | null;
   approved_tasks: string[];
   real_user_data_approved: boolean;
   fallback_rank: number | null;

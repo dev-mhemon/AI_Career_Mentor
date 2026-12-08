@@ -1,6 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { fail } from '../../common/http.js';
+import {
+  isSensitiveKeyName,
+  normalizeBanglaDigits,
+  redactPiiAndSecrets,
+} from '../../common/redact.js';
 import type { AIRequestDTO, UiLanguage } from '../ai.types.js';
+
+export { normalizeBanglaDigits };
 
 /**
  * Builds a recency-anchored current-turn language reminder appended to `mentor_chat` envelopes
@@ -34,13 +41,22 @@ export const SENSITIVE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   'mobile',
   'fullname',
   'realname',
+  'firstname',
+  'lastname',
+  'address',
   'homeaddress',
   'streetaddress',
+  'birthdate',
   'dateofbirth',
   'dob',
   'nid',
   'nationalid',
+  'passport',
+  'tin',
+  'cardnumber',
   'password',
+  'passwd',
+  'pwd',
   'passcode',
   'otp',
   'secret',
@@ -51,9 +67,38 @@ export const SENSITIVE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   'idtoken',
   'sessiontoken',
   'bearertoken',
+  'providertoken',
+  'providerrefreshtoken',
+  'provideraccesstoken',
+  'providerrevocationtoken',
+  'oauthaccesstoken',
+  'oauthrefreshtoken',
+  'oauthtoken',
+  'googleaccesstoken',
+  'googlerefreshtoken',
+  'facebookaccesstoken',
+  'facebooktoken',
+  'tokenciphertext',
+  'cookie',
+  'jwt',
+  'token',
   'privatekey',
   'authorization',
   'authheader',
+  'databaseurl',
+  'databaseuri',
+  'dburl',
+  'dburi',
+  'dsn',
+  'connectionstring',
+  'connectionuri',
+  'redisurl',
+  'postgresurl',
+  'postgresqlurl',
+  'mysqlurl',
+  'mongodburl',
+  'mongourl',
+  'mongouri',
   'issynthetic',
   'synthetic',
   'syntheticuser',
@@ -67,33 +112,53 @@ function normalizeContextKey(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-const EMAIL_PATTERN = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-const BD_PHONE_PATTERN = /(?:\+?880|0)1[3-9]\d{8}\b/g;
-const INTL_PHONE_PATTERN =
-  /(?<!\d)\+\d{1,3}[\s.-]?\(?\d{2,4}\)?[\s.-]?\d{3,4}[\s.-]?\d{3,5}(?!\d)/g;
-const NID_PATTERN = /\b(?:\d{10}|\d{13}|\d{17})\b/g;
-const BEARER_OR_JWT_PATTERN =
-  /\bBearer\s+[A-Za-z0-9._~+/=-]+|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/gi;
-const API_KEY_PATTERN =
-  /\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|sb_secret_[A-Za-z0-9_-]{8,})\b/g;
-const URL_USERINFO_PATTERN = /(https?:\/\/)[^/\s@]+@/gi;
-const URL_SECRET_QUERY_PATTERN =
-  /([?&](?:token|access_token|refresh_token|api_key|apikey|secret|client_secret|password|key|auth|signature|sig)=)[^&\s#]+/gi;
 const UNTRUSTED_TAG_PATTERN = /<\/?\s*untrusted_data\b[^>]*>/gi;
 
+/** Default provider request protocol framing overhead (role headers, tool/JSON framing) in tokens. */
+export const CONSERVATIVE_BILLING_FRAMING_UNITS = 256;
+
 /**
- * Redacts PII (emails, phones, NIDs) and credentials/URL secrets from free text before AI egress.
+ * Deterministic, zero-cost conservative upper bound on input token units for financial
+ * budget reservations (`R39-REV-001`).
+ *
+ * Counts exact UTF-8 byte lengths of the COMPLETE canonical provider request (`systemInstruction`
+ * including `TASK_JSON_CONTRACTS[task]`, language directive, output schema instruction, AND
+ * `userEnvelope` including context, untrusted inputs, and JSON escaping) plus a 2% serialization
+ * margin and fixed protocol framing overhead (`1 UTF-8 byte -> 1 token` mathematical upper bound).
+ *
+ * Because modern byte-level BPE/SentencePiece tokenizers emit at most 1 token per UTF-8 byte
+ * across ASCII/English (1 byte/char), Bangla (3 bytes/char), mixed scripts, Unicode, 4-byte emoji,
+ * JSON escaping, and multiline prompts, this never underestimates input cost like `bytes / 4` can.
+ */
+export function estimateConservativeBillingInputUnits(params: {
+  systemInstruction?: string;
+  systemPrompt?: string;
+  userEnvelope: string;
+  outputSchemaId?: string;
+  framingOverheadUnits?: number;
+}): number {
+  const fullSystemText = params.systemInstruction ?? params.systemPrompt ?? '';
+  const systemBytes = Buffer.byteLength(fullSystemText, 'utf8');
+  const envelopeBytes = Buffer.byteLength(params.userEnvelope || '', 'utf8');
+  const schemaBytes = Buffer.byteLength(params.outputSchemaId || '', 'utf8');
+  const payloadBytes = systemBytes + envelopeBytes + schemaBytes;
+  const serializationMargin = Math.ceil(payloadBytes * 0.02);
+  const framing =
+    typeof params.framingOverheadUnits === 'number' &&
+    Number.isFinite(params.framingOverheadUnits) &&
+    params.framingOverheadUnits >= 0
+      ? Math.trunc(params.framingOverheadUnits)
+      : CONSERVATIVE_BILLING_FRAMING_UNITS;
+  return Math.max(1, payloadBytes + serializationMargin + framing);
+}
+
+/**
+ * Redacts PII (emails, English & Bangla-digit phones, NIDs, payment cards) and
+ * credentials/URL/DB URI secrets from free text before AI egress while preserving
+ * technical 10/13-digit Unix timestamps in code/timestamp context (`R38-AI-005`, `R39-REV-002`, `R39-REV-005`).
  */
 export function redactPiiText(raw: string): string {
-  return raw
-    .replace(URL_USERINFO_PATTERN, '$1[REDACTED_CREDENTIALS]@')
-    .replace(URL_SECRET_QUERY_PATTERN, '$1[REDACTED_SECRET]')
-    .replace(BEARER_OR_JWT_PATTERN, '[REDACTED_SECRET]')
-    .replace(API_KEY_PATTERN, '[REDACTED_SECRET]')
-    .replace(EMAIL_PATTERN, '[REDACTED_EMAIL]')
-    .replace(BD_PHONE_PATTERN, '[REDACTED_PHONE]')
-    .replace(INTL_PHONE_PATTERN, '[REDACTED_PHONE]')
-    .replace(NID_PATTERN, '[REDACTED_NID]');
+  return redactPiiAndSecrets(raw);
 }
 
 /**
@@ -119,7 +184,10 @@ export function sanitizeContextValue(value: unknown, depth = 0): unknown {
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_OBJECT_KEYS.has(normalizeContextKey(k))) {
+      if (
+        SENSITIVE_OBJECT_KEYS.has(normalizeContextKey(k)) ||
+        isSensitiveKeyName(k)
+      ) {
         continue;
       }
       out[k] = sanitizeContextValue(v, depth + 1);

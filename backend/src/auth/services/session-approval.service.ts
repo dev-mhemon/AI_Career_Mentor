@@ -103,4 +103,29 @@ export class SessionApprovalService {
     );
     return Array.isArray(rows) && rows.length > 0;
   }
+
+  /**
+   * Returns true when the given `(userId, sessionId)` exists in `private.approved_auth_sessions`
+   * with a non-null `revoked_at` timestamp (`R38-SEC-005`).
+   */
+  async isSessionRevoked(
+    userId: string,
+    sessionId: string,
+    db?: EntityManager,
+  ): Promise<boolean> {
+    const runner = db ?? this.database;
+    if (!runner) {
+      fail(500, 'INTERNAL_ERROR', 'Database unavailable');
+    }
+    const rows = await runner.query(
+      `SELECT 1
+         FROM private.approved_auth_sessions
+        WHERE user_id = $1::uuid
+          AND session_id = $2::uuid
+          AND revoked_at IS NOT NULL
+        LIMIT 1`,
+      [userId, sessionId],
+    );
+    return Array.isArray(rows) && rows.length > 0;
+  }
 }

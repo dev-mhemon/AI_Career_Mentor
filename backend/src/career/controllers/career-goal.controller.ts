@@ -11,12 +11,9 @@ import {
   Query,
   Req,
   Res,
-  UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
-import { AccessGuard } from '../../auth/guards/access.guard.js';
-import { SupabaseAuthGuard } from '../../auth/guards/supabase-auth.guard.js';
+import { Throttle } from '@nestjs/throttler';
 import { Policy } from '../../auth/policy.js';
 import { fail } from '../../common/http.js';
 import {
@@ -65,14 +62,13 @@ function assertValidGoalIdParam(id: string): string {
 /**
  * Controller exposing `C05` §14.4 Career Goal API (`EP-C01`–`EP-C07` under `/api/v1/career/goals`).
  *
- * Explicitly binds `@UseGuards(SupabaseAuthGuard, AccessGuard)` (`SupabaseAuthGuard` first,
- * `AccessGuard` second):
+ * Protected by global `APP_GUARD`s (`AppThrottlerGuard`, `SupabaseAuthGuard`, `AccessGuard`)
+ * without redundant controller/method `@UseGuards` (`R38-SEC-008`, `POST-REM-001`):
  * - Write/AI/confirm routes (`EP-C01`, `EP-C04`, `EP-C05`, `EP-C06`) declare `@Policy({ feature: 'roadmap_generator' })`.
  * - Read and discontinue routes (`EP-C02`, `EP-C03`, `EP-C07`) declare `@Policy({})` (`Gate: none`) so users
  *   can inspect or discontinue goals even when generation flags are OFF (`PRD` §7).
  */
 @Controller('career/goals')
-@UseGuards(SupabaseAuthGuard, AccessGuard)
 @Policy({})
 export class CareerGoalController {
   constructor(private readonly careerGoalService: CareerGoalService) {}
@@ -83,7 +79,6 @@ export class CareerGoalController {
    */
   @Post()
   @HttpCode(201)
-  @UseGuards(ThrottlerGuard)
   @Throttle({ default: { ttl: 60_000, limit: 10 } })
   @Policy({ feature: 'roadmap_generator' })
   async createGoal(
@@ -166,7 +161,6 @@ export class CareerGoalController {
    */
   @Post(':id/clarifications')
   @HttpCode(200)
-  @UseGuards(ThrottlerGuard)
   @Throttle({ default: { ttl: 60_000, limit: 10 } })
   @Policy({ feature: 'roadmap_generator' })
   async answerClarification(
@@ -210,7 +204,6 @@ export class CareerGoalController {
    */
   @Patch(':id')
   @HttpCode(200)
-  @UseGuards(ThrottlerGuard)
   @Throttle({ default: { ttl: 60_000, limit: 10 } })
   @Policy({ feature: 'roadmap_generator' })
   async updateGoal(
