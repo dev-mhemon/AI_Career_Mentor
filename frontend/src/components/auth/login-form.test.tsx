@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
 import { LoginForm } from "@/components/auth/login-form";
+import { LanguageSwitcher } from "@/components/ui/language-switcher";
+import { I18nProvider } from "@/lib/i18n";
+import { bn } from "@/lib/i18n/messages/bn";
+import { en } from "@/lib/i18n/messages/en";
 import {
   saveVerificationDraft,
   loadVerificationDraft,
@@ -130,6 +134,9 @@ describe("LoginForm", () => {
     const toast = screen.getByRole("status");
     expect(toast).toHaveTextContent("Password updated.");
     expect(toast.closest(".fixed")).toBeInTheDocument();
+    expect(
+      toast.closest('[data-testid="toast-viewport"]'),
+    ).toHaveAttribute("data-toast-position", "top-center");
     expect(mockClearVerificationDraft).toHaveBeenCalled();
   });
 
@@ -1609,5 +1616,97 @@ describe("LoginForm", () => {
     fireEvent.click(submitBtn);
     expect(passwordInput).toHaveAttribute("aria-invalid", "true");
     expect(document.activeElement).toBe(passwordInput);
+  });
+
+  it("re-localizes visible server/network error alert immediately on bn -> en -> bn locale switches without dismissal or resubmission (R40)", async () => {
+    vi.mocked(loginAction).mockResolvedValueOnce({
+      error: bn.auth.actions.unableToReachServerLater,
+      errorKey: "auth.actions.unableToReachServerLater",
+    });
+
+    render(
+      <I18nProvider initialLocale="bn" initialMessages={bn}>
+        <LanguageSwitcher />
+        <LoginForm />
+      </I18nProvider>,
+    );
+
+    const emailInput = screen.getByLabelText(bn.auth.common.emailLabel);
+    const passwordInput = screen.getByLabelText(bn.auth.common.passwordLabel);
+    fireEvent.change(emailInput, { target: { value: "learner@example.com" } });
+    fireEvent.change(passwordInput, { target: { value: "Password123!" } });
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: bn.auth.login.submitButton }),
+      );
+    });
+
+    expect(loginAction).toHaveBeenCalledTimes(1);
+    const alertsInBn = screen.getAllByRole("alert");
+    expect(alertsInBn).toHaveLength(1);
+    expect(alertsInBn[0]).toHaveTextContent(
+      "সার্ভারের সাথে সংযোগ স্থাপন করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
+    );
+
+    // Switch Bengali -> English without dismissing or resubmitting
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "EN" }));
+    });
+
+    expect(loginAction).toHaveBeenCalledTimes(1);
+    const alertsInEn = screen.getAllByRole("alert");
+    expect(alertsInEn).toHaveLength(1);
+    expect(alertsInEn[0]).toHaveTextContent(
+      "Unable to reach the server. Please try again later.",
+    );
+    expect(screen.getByLabelText(en.auth.common.emailLabel)).toHaveValue(
+      "learner@example.com",
+    );
+    expect(
+      screen.getByRole("button", { name: en.auth.login.submitButton }),
+    ).toBeEnabled();
+
+    // Switch English -> Bengali without dismissing or resubmitting
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "বাংলা" }));
+    });
+
+    expect(loginAction).toHaveBeenCalledTimes(1);
+    const alertsBackInBn = screen.getAllByRole("alert");
+    expect(alertsBackInBn).toHaveLength(1);
+    expect(alertsBackInBn[0]).toHaveTextContent(
+      "সার্ভারের সাথে সংযোগ স্থাপন করা যাচ্ছে না। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
+    );
+  });
+
+  it("re-localizes SSR initialErrorKey (oauth_failed / sync_failed) live across bn <-> en locale switches (R40)", async () => {
+    render(
+      <I18nProvider initialLocale="bn" initialMessages={bn}>
+        <LanguageSwitcher />
+        <LoginForm
+          initialError={bn.auth.login.syncFailedError}
+          initialErrorKey="auth.login.syncFailedError"
+        />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      bn.auth.login.syncFailedError,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "EN" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      en.auth.login.syncFailedError,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "বাংলা" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      bn.auth.login.syncFailedError,
+    );
   });
 });

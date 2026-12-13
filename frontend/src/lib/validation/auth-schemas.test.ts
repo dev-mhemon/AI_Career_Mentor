@@ -188,6 +188,7 @@ describe("live display & onChange validation", () => {
     expect(validateLoginPassword("")).toEqual({
       ok: false,
       error: "Enter your password.",
+      errorKey: "validation.passwordRequired",
     });
     expect(validateLoginPassword("1")).toEqual({ ok: true, value: "1" });
     expect(validateLoginPassword("1234567")).toEqual({

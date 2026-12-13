@@ -177,7 +177,10 @@ describe('Auth Actions', () => {
     it('returns error if fields are missing', async () => {
       const formData = new FormData();
       const result = await loginAction({}, formData);
-      expect(result).toEqual({ error: 'Email and password are required.' });
+      expect(result).toEqual({
+        error: 'Email and password are required.',
+        errorKey: 'auth.actions.emailAndPasswordRequired',
+      });
     });
 
     it('uses backend EP-A05 and persists only the approved session', async () => {
@@ -321,6 +324,7 @@ describe('Auth Actions', () => {
       const result = await loginAction({}, formData);
       expect(result).toEqual({
         error: 'Please verify your contact before logging in.',
+        errorKey: 'auth.actions.verifyBeforeLogin',
         redirectTo: '/verify?channel=phone&cooldown=60',
       });
       expect(resendVerification).toHaveBeenCalledWith({
@@ -366,6 +370,7 @@ describe('Auth Actions', () => {
       const result = await loginAction({}, formData);
       expect(result).toEqual({
         error: 'Please verify your contact before logging in.',
+        errorKey: 'auth.actions.verifyBeforeLogin',
         redirectTo: '/verify?channel=email',
       });
       expect(mockCookieStore.delete).toHaveBeenCalledWith('auth_remember');
@@ -403,6 +408,7 @@ describe('Auth Actions', () => {
       const result = await loginAction({}, formData);
       expect(result).toEqual({
         error: 'Please verify your contact before logging in.',
+        errorKey: 'auth.actions.verifyBeforeLogin',
         redirectTo: '/verify?channel=email',
       });
       expect(resendVerification).toHaveBeenCalledWith({
@@ -439,6 +445,7 @@ describe('Auth Actions', () => {
       const result = await loginAction({}, formData);
       expect(result).toEqual({
         error: 'Please verify your contact before logging in.',
+        errorKey: 'auth.actions.verifyBeforeLogin',
         redirectTo: '/verify?channel=email&cooldown=60',
       });
       expect(mockCookieStore.set).toHaveBeenCalledWith(
@@ -471,6 +478,7 @@ describe('Auth Actions', () => {
       const result = await loginAction({}, formData);
       expect(result).toEqual({
         error: 'Email delivery is temporarily rate-limited. Please try again later.',
+        errorKey: 'auth.actions.emailRateLimited',
       });
       expect(mockCookieStore.set).not.toHaveBeenCalled();
     });
@@ -488,6 +496,7 @@ describe('Auth Actions', () => {
       const result = await loginAction({}, formData);
       expect(result).toEqual({
         error: 'Email delivery is temporarily rate-limited. Please try again later.',
+        errorKey: 'auth.actions.emailRateLimited',
       });
       expect(mockCookieStore.set).not.toHaveBeenCalled();
     });
@@ -507,6 +516,7 @@ describe('Auth Actions', () => {
       const result = await loginAction({}, formData);
       expect(result).toEqual({
         error: 'Unable to reach the server. Please try again later.',
+        errorKey: 'auth.actions.unableToReachServerLater',
       });
       expect(mockCookieStore.set).not.toHaveBeenCalled();
     });
@@ -592,6 +602,7 @@ describe('Auth Actions', () => {
       const result = await loginAction({}, formData);
       expect(result).toEqual({
         error: 'Unable to send verification code. Please try again.',
+        errorKey: 'auth.actions.unableToSendCode',
       });
       expect(mockCookieStore.set).not.toHaveBeenCalled();
     });
@@ -613,6 +624,7 @@ describe('Auth Actions', () => {
       expect(loginUser).toHaveBeenCalledWith('test@example.com', '123456');
       expect(notFoundResult).toEqual({
         error: 'No account found with this email address.',
+        errorKey: 'auth.actions.noAccountEmail',
         status: 404,
         code: 'AUTH_USER_NOT_FOUND',
       });
@@ -632,6 +644,7 @@ describe('Auth Actions', () => {
       expect(loginUser).toHaveBeenCalledWith('+8801712345678', '123456');
       expect(phoneNotFoundResult).toEqual({
         error: 'No account found with this phone number.',
+        errorKey: 'auth.actions.noAccountPhone',
         status: 404,
         code: 'AUTH_USER_NOT_FOUND',
       });
@@ -647,6 +660,7 @@ describe('Auth Actions', () => {
       const invalidCredResult = await loginAction({}, shortPwForm);
       expect(invalidCredResult).toEqual({
         error: 'Please verify your credentials. The password entered is incorrect.',
+        errorKey: 'errors.invalidCredentials',
         status: 401,
         code: 'AUTH_INVALID_CREDENTIALS',
       });
@@ -771,7 +785,10 @@ describe('Auth Actions', () => {
       formData.set('confirmPassword', 'password123');
 
       const result = await registerAction({}, formData);
-      expect(result).toEqual({ error: 'Privacy consent is required.' });
+      expect(result).toEqual({
+        error: 'Privacy consent is required.',
+        errorKey: 'auth.actions.privacyConsentRequired',
+      });
     });
 
     it('returns error if passwords do not match', async () => {
@@ -783,7 +800,10 @@ describe('Auth Actions', () => {
       formData.set('privacy_consent', 'on');
 
       const result = await registerAction({}, formData);
-      expect(result).toEqual({ error: 'Passwords do not match.' });
+      expect(result).toEqual({
+        error: 'Passwords do not match.',
+        errorKey: 'validation.passwordMismatch',
+      });
     });
 
     it('returns error if password is too short', async () => {
@@ -797,6 +817,8 @@ describe('Auth Actions', () => {
       const result = await registerAction({}, formData);
       expect(result).toEqual({
         error: 'Password must be at least 8 characters.',
+        errorKey: 'validation.passwordMin',
+        errorParams: { min: 8 },
       });
     });
 
@@ -850,6 +872,7 @@ describe('Auth Actions', () => {
       const result = await registerAction({}, formData);
       expect(result).toEqual({
         error: 'An unexpected error occurred during registration.',
+        errorKey: 'auth.actions.unexpectedRegistrationError',
       });
       expect(mockCookieStore.set).not.toHaveBeenCalled();
     });
@@ -932,6 +955,7 @@ describe('Auth Actions', () => {
         status: 409,
         code: 'CONTACT_ALREADY_REGISTERED',
         fieldErrors: { email: 'This email is already registered.' },
+        fieldErrorKeys: { email: 'errors.emailAlreadyRegistered' },
       });
 
       const phoneForm = new FormData();
@@ -949,6 +973,7 @@ describe('Auth Actions', () => {
         status: 409,
         code: 'CONTACT_ALREADY_REGISTERED',
         fieldErrors: { phone: 'This phone number is already registered.' },
+        fieldErrorKeys: { phone: 'errors.phoneAlreadyRegistered' },
       });
     });
   });
@@ -957,7 +982,10 @@ describe('Auth Actions', () => {
     it('returns error if missing fields', async () => {
       const formData = new FormData();
       const result = await verifyOtpAction({}, formData);
-      expect(result).toEqual({ error: 'Invalid verification request.' });
+      expect(result).toEqual({
+        error: 'Invalid verification request.',
+        errorKey: 'auth.actions.invalidVerificationRequest',
+      });
     });
 
     it('returns error if verification context is missing', async () => {
@@ -967,7 +995,10 @@ describe('Auth Actions', () => {
       formData.set('token', '123456');
 
       const result = await verifyOtpAction({}, formData);
-      expect(result).toEqual({ error: 'Invalid verification request.' });
+      expect(result).toEqual({
+        error: 'Invalid verification request.',
+        errorKey: 'auth.actions.invalidVerificationRequest',
+      });
     });
 
     it('verifies email via backend EP-A02 and returns redirectTo /onboarding on profile_setup', async () => {
@@ -1269,7 +1300,10 @@ describe('Auth Actions', () => {
 
     it('returns error on invalid channel', async () => {
       const result = await resendOtpAction('sms' as unknown as 'phone');
-      expect(result).toEqual({ error: 'Invalid verification channel.' });
+      expect(result).toEqual({
+        error: 'Invalid verification channel.',
+        errorKey: 'auth.actions.invalidVerificationChannel',
+      });
     });
 
     it('successfully resends OTP when phone channel is requested with TextBee SMS support', async () => {
@@ -1313,6 +1347,7 @@ describe('Auth Actions', () => {
       const result = await resendOtpAction('email');
       expect(result).toEqual({
         error: 'Failed to send verification code. Please try again later.',
+        errorKey: 'auth.actions.failedToSendCodeLater',
       });
       expect(mockCookieStore.set).not.toHaveBeenCalled();
     });
@@ -1325,6 +1360,7 @@ describe('Auth Actions', () => {
       const result = await resendOtpAction('email');
       expect(result).toEqual({
         error: 'Failed to send verification code. Please try again later.',
+        errorKey: 'auth.actions.failedToSendCodeLater',
       });
       expect(mockCookieStore.set).not.toHaveBeenCalled();
     });
@@ -1481,6 +1517,7 @@ describe('Auth Actions', () => {
       const result = await signInWithOAuth('google');
       expect(result).toEqual({
         error: 'Failed to initiate OAuth login. Missing redirect URL.',
+        errorKey: 'auth.actions.oauthMissingRedirect',
       });
     });
 
@@ -1954,7 +1991,10 @@ describe('Auth Actions', () => {
       formData.set('identifier', '');
 
       const result = await forgotPasswordAction({}, formData);
-      expect(result).toEqual({ error: 'Email or phone is required.' });
+      expect(result).toEqual({
+        error: 'Email or phone is required.',
+        errorKey: 'auth.actions.emailOrPhoneRequired',
+      });
       expect(forgotPassword).not.toHaveBeenCalled();
     });
 
@@ -2011,6 +2051,7 @@ describe('Auth Actions', () => {
 
       expect(emailResult).toEqual({
         error: 'No account found with this email address.',
+        errorKey: 'auth.actions.noAccountEmail',
         status: 404,
         code: 'AUTH_USER_NOT_FOUND',
       });
@@ -2031,6 +2072,7 @@ describe('Auth Actions', () => {
 
       expect(phoneResult).toEqual({
         error: 'No account found with this phone number.',
+        errorKey: 'auth.actions.noAccountPhone',
         status: 404,
         code: 'AUTH_USER_NOT_FOUND',
       });
@@ -2061,7 +2103,12 @@ describe('Auth Actions', () => {
       const missingPw = await resetPasswordAction({}, missingPwForm);
       expect(missingPw).toEqual({
         error: 'Password must be at least 8 characters.',
+        errorKey: 'validation.passwordMin',
+        errorParams: { min: 8 },
         fieldErrors: { new_password: 'Password must be at least 8 characters.' },
+        fieldErrorKeys: {
+          new_password: { key: 'validation.passwordMin', params: { min: 8 } },
+        },
       });
     });
 
@@ -2291,6 +2338,7 @@ describe('Auth Actions', () => {
       const result = await linkIdentityAction('facebook');
       expect(result).toEqual({
         error: 'Authentication session is required to link an identity.',
+        errorKey: 'auth.actions.sessionRequiredLinkIdentity',
       });
       expect(linkSocialIdentity).not.toHaveBeenCalled();
     });
@@ -2332,7 +2380,10 @@ describe('Auth Actions', () => {
       formData.set('contact', '   ');
 
       const result = await addContactAction({}, formData);
-      expect(result).toEqual({ error: 'Email is required.' });
+      expect(result).toEqual({
+        error: 'Email is required.',
+        errorKey: 'auth.actions.emailRequired',
+      });
       expect(addContact).not.toHaveBeenCalled();
     });
 
@@ -2423,7 +2474,10 @@ describe('Auth Actions', () => {
       formData.set('context', 'malicious_context');
 
       const result = await verifyOtpAction({}, formData);
-      expect(result).toEqual({ error: 'Invalid verification request.' });
+      expect(result).toEqual({
+        error: 'Invalid verification request.',
+        errorKey: 'auth.actions.invalidVerificationRequest',
+      });
       expect(verifyEmail).not.toHaveBeenCalled();
     });
   });
@@ -3280,6 +3334,7 @@ describe('Auth Actions', () => {
       expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
       expect(phoneResult).toEqual({
         error: 'No account found with this phone number.',
+        errorKey: 'auth.actions.noAccountPhone',
         status: 404,
         code: 'AUTH_USER_NOT_FOUND',
       });
@@ -3300,6 +3355,7 @@ describe('Auth Actions', () => {
       expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
       expect(emailResult).toEqual({
         error: 'No account found with this email address.',
+        errorKey: 'auth.actions.noAccountEmail',
         status: 404,
         code: 'ACCOUNT_DELETED',
       });
@@ -3316,6 +3372,7 @@ describe('Auth Actions', () => {
       expect(mockSignOut).toHaveBeenCalledWith({ scope: 'local' });
       expect(authReqPhoneResult).toEqual({
         error: 'No account found with this phone number.',
+        errorKey: 'auth.actions.noAccountPhone',
         status: 401,
         code: 'AUTH_REQUIRED',
       });
@@ -3333,9 +3390,110 @@ describe('Auth Actions', () => {
       expect(mockSignOut).not.toHaveBeenCalled();
       expect(wrongPassResult).toEqual({
         error: 'Please verify your credentials. The password entered is incorrect.',
+        errorKey: 'errors.invalidCredentials',
         status: 401,
         code: 'AUTH_INVALID_CREDENTIALS',
       });
+    });
+
+    it('returns typed errorKey on NetworkError across login, register, forgotPassword, resetPassword, and verifyOtp actions without leaking stack traces (R40)', async () => {
+      // 1. loginAction
+      vi.mocked(loginUser).mockRejectedValueOnce(new NetworkError('ECONNREFUSED 127.0.0.1:4000'));
+      const loginForm = new FormData();
+      loginForm.set('email', 'user@example.com');
+      loginForm.set('password', 'Password123!');
+      const loginRes = await loginAction({}, loginForm);
+      expect(loginRes.errorKey).toBe('auth.actions.unableToReachServerLater');
+      expect(loginRes.error).toBe('Unable to reach the server. Please try again later.');
+      expect(loginRes.error).not.toContain('ECONNREFUSED');
+
+      // 2. registerAction
+      vi.mocked(registerUser).mockRejectedValueOnce(new NetworkError('Socket hang up'));
+      const regForm = new FormData();
+      regForm.set('type', 'email');
+      regForm.set('identifier', 'newuser@example.com');
+      regForm.set('password', 'StrongPass1!');
+      regForm.set('confirmPassword', 'StrongPass1!');
+      regForm.set('privacy_consent', 'true');
+      const regRes = await registerAction({}, regForm);
+      expect(regRes.errorKey).toBe('auth.actions.unableToReachServerLater');
+      expect(regRes.error).toBe('Unable to reach the server. Please try again later.');
+
+      // 3. forgotPasswordAction
+      vi.mocked(forgotPassword).mockRejectedValueOnce(new NetworkError('ETIMEDOUT'));
+      const forgotForm = new FormData();
+      forgotForm.set('identifier', 'user@example.com');
+      const forgotRes = await forgotPasswordAction({}, forgotForm);
+      expect(forgotRes.errorKey).toBe('auth.actions.unableToReachServerLater');
+      expect(forgotRes.error).toBe('Unable to reach the server. Please try again later.');
+
+      // 4. resetPasswordAction
+      vi.mocked(resetPassword).mockRejectedValueOnce(new NetworkError('DNS failed'));
+      const resetForm = new FormData();
+      resetForm.set('identifier', 'user@example.com');
+      resetForm.set('code', '123456');
+      resetForm.set('new_password', 'NewStrongPass1!');
+      resetForm.set('confirm_new_password', 'NewStrongPass1!');
+      const resetRes = await resetPasswordAction({}, resetForm);
+      expect(resetRes.errorKey).toBe('auth.actions.unableToReachServerLater');
+      expect(resetRes.error).toBe('Unable to reach the server. Please try again later.');
+
+      // 5. verifyOtpAction
+      vi.mocked(verifyEmail).mockRejectedValueOnce(new NetworkError('Fetch failed'));
+      const verifyForm = new FormData();
+      verifyForm.set('channel', 'email');
+      verifyForm.set('identifier', 'user@example.com');
+      verifyForm.set('token', '123456');
+      const verifyRes = await verifyOtpAction({}, verifyForm);
+      expect(verifyRes.errorKey).toBe('auth.actions.unableToReachServerLater');
+      expect(verifyRes.error).toBe('Unable to reach the server. Please try again later.');
+    });
+
+    it('returns typed fieldErrorKeys for catalog-backed validation and duplicate-contact errors in register, resetPassword, and addContact actions (R40)', async () => {
+      // 1. registerAction invalid email + 409 duplicate email
+      const badRegForm = new FormData();
+      badRegForm.set('type', 'email');
+      badRegForm.set('identifier', 'not-an-email');
+      badRegForm.set('password', 'StrongPass1!');
+      badRegForm.set('confirmPassword', 'StrongPass1!');
+      badRegForm.set('privacy_consent', 'true');
+      const badRegRes = await registerAction({}, badRegForm);
+      expect(badRegRes.fieldErrorKeys?.identifier).toBe('validation.emailInvalid');
+      expect(badRegRes.errorKey).toBe('validation.emailInvalid');
+
+      vi.mocked(registerUser).mockRejectedValueOnce(
+        new ApiError(409, 'Contact already registered.', 'CONTACT_ALREADY_REGISTERED'),
+      );
+      const dupRegForm = new FormData();
+      dupRegForm.set('type', 'email');
+      dupRegForm.set('identifier', 'taken@example.com');
+      dupRegForm.set('password', 'StrongPass1!');
+      dupRegForm.set('confirmPassword', 'StrongPass1!');
+      dupRegForm.set('privacy_consent', 'true');
+      const dupRegRes = await registerAction({}, dupRegForm);
+      expect(dupRegRes.fieldErrorKeys?.email).toBe('errors.emailAlreadyRegistered');
+
+      // 2. resetPasswordAction short password (parameterized validation key)
+      const shortResetForm = new FormData();
+      shortResetForm.set('identifier', 'user@example.com');
+      shortResetForm.set('code', '123456');
+      shortResetForm.set('new_password', 'short');
+      shortResetForm.set('confirm_new_password', 'short');
+      const shortResetRes = await resetPasswordAction({}, shortResetForm);
+      expect(shortResetRes.errorKey).toBe('validation.passwordMin');
+      expect(shortResetRes.errorParams).toEqual({ min: 8 });
+      expect(shortResetRes.fieldErrorKeys?.new_password).toEqual({
+        key: 'validation.passwordMin',
+        params: { min: 8 },
+      });
+
+      // 3. addContactAction invalid phone
+      const badContactForm = new FormData();
+      badContactForm.set('channel', 'phone');
+      badContactForm.set('contact', '12345');
+      const badContactRes = await addContactAction({}, badContactForm);
+      expect(badContactRes.fieldErrorKeys?.contact).toBe('validation.phoneInvalid');
+      expect(badContactRes.errorKey).toBe('validation.phoneInvalid');
     });
   });
 });

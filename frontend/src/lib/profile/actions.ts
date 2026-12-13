@@ -2,6 +2,7 @@
 
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { withSingleSessionRefresh } from '@/lib/auth/actions';
+import type { MessageKey } from '@/lib/i18n';
 import { getServerTranslations } from '@/lib/i18n/server';
 import {
   getProfile,
@@ -90,6 +91,8 @@ export interface ProfileSetupActionState {
   success?: boolean;
   message?: string;
   error?: string;
+  /** Stable typed i18n catalog key for live locale re-resolution across Server Action boundaries. */
+  errorKey?: MessageKey;
   code?: string;
   retryable?: boolean;
   retryAfterSeconds?: number | null;
@@ -106,6 +109,8 @@ export interface LearningSettingsActionState {
   success?: boolean;
   message?: string;
   error?: string;
+  /** Stable typed i18n catalog key for live locale re-resolution across Server Action boundaries. */
+  errorKey?: MessageKey;
   code?: string;
   retryable?: boolean;
   retryAfterSeconds?: number | null;
@@ -190,6 +195,7 @@ export async function loadProfileForSetup(): Promise<{
   contactEmail?: string;
   contactPhone?: string;
   loadError?: string;
+  loadErrorKey?: MessageKey;
   unauthorized?: boolean;
   suspended?: boolean;
 }> {
@@ -246,6 +252,9 @@ export async function loadProfileForSetup(): Promise<{
         ...(sessionUserId ? { userId: sessionUserId } : {}),
         ...sessionMeta,
         loadError: err.message || t('onboarding.actions.unableToLoadProfile'),
+        ...(err.message
+          ? {}
+          : { loadErrorKey: 'onboarding.actions.unableToLoadProfile' as const }),
       };
     }
     if (err instanceof NetworkError) {
@@ -254,6 +263,7 @@ export async function loadProfileForSetup(): Promise<{
         ...(sessionUserId ? { userId: sessionUserId } : {}),
         ...sessionMeta,
         loadError: t('onboarding.actions.unableToLoadLearningSettings'),
+        loadErrorKey: 'onboarding.actions.unableToLoadLearningSettings',
       };
     }
     return {
@@ -261,6 +271,7 @@ export async function loadProfileForSetup(): Promise<{
       ...(sessionUserId ? { userId: sessionUserId } : {}),
       ...sessionMeta,
       loadError: t('onboarding.actions.unableToLoadProfile'),
+      loadErrorKey: 'onboarding.actions.unableToLoadProfile',
     };
   }
 }
@@ -388,6 +399,7 @@ export async function saveProfileSetupAction(
     if (!session?.access_token) {
       return {
         error: t('onboarding.actions.authSessionRequired'),
+        errorKey: 'onboarding.actions.authSessionRequired',
         code: 'AUTH_REQUIRED',
         values,
         ...(committedProfile !== undefined ? { profile: committedProfile } : {}),
@@ -451,6 +463,7 @@ export async function saveProfileSetupAction(
       if (metaError) {
         return {
           error: t('onboarding.actions.partialSaveMetadataError'),
+          errorKey: 'onboarding.actions.partialSaveMetadataError',
           retryable: true,
           profile: updatedProfile,
           values,
@@ -485,6 +498,7 @@ export async function saveProfileSetupAction(
     if (err instanceof NetworkError) {
       return {
         error: t('onboarding.actions.unableToReachServer'),
+        errorKey: 'onboarding.actions.unableToReachServer',
         retryable: true,
         values,
         ...(committedProfile !== undefined ? { profile: committedProfile } : {}),
@@ -514,6 +528,7 @@ export async function saveProfileSetupAction(
     }
     return {
       error: t('onboarding.actions.unexpectedProfileSaveError'),
+      errorKey: 'onboarding.actions.unexpectedProfileSaveError',
       retryable: true,
       values,
       ...(committedProfile !== undefined ? { profile: committedProfile } : {}),
@@ -582,6 +597,7 @@ export async function updateLearningSettingsAction(
     if (!session?.access_token) {
       return {
         error: t('onboarding.actions.authSessionRequired'),
+        errorKey: 'onboarding.actions.authSessionRequired',
         code: 'AUTH_REQUIRED',
         values,
       };
@@ -600,6 +616,7 @@ export async function updateLearningSettingsAction(
     if (!updatedProfile) {
       return {
         error: t('onboarding.actions.authSessionExpired'),
+        errorKey: 'onboarding.actions.authSessionExpired',
         code: 'AUTH_REQUIRED',
         redirectTo: '/login',
         values,
@@ -626,6 +643,7 @@ export async function updateLearningSettingsAction(
     if (err instanceof NetworkError) {
       return {
         error: t('onboarding.actions.unableToReachServer'),
+        errorKey: 'onboarding.actions.unableToReachServer',
         retryable: true,
         values,
       };
@@ -656,6 +674,7 @@ export async function updateLearningSettingsAction(
     }
     return {
       error: t('onboarding.actions.unexpectedLearningSettingsError'),
+      errorKey: 'onboarding.actions.unexpectedLearningSettingsError',
       retryable: true,
       values,
     };

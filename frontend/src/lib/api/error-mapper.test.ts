@@ -8,6 +8,7 @@ import {
   preserveInput,
   rawApiError,
   resolveApiError,
+  resolveFieldError,
   toActionFailure,
 } from "@/lib/api/error-mapper";
 import { bn } from "@/lib/i18n/messages/bn";
@@ -1049,5 +1050,171 @@ describe("reactive ApiErrorSource resolution across locale switches", () => {
         })?.message,
       ).toBe(customCopy);
     }
+  });
+});
+
+describe("R40 mapActionResult typed errorKey & bidirectional bn <-> en localization", () => {
+  it("resolves valid errorKey symmetrically across bn and en with catalog precedence over fallback error", () => {
+    const bnActionResult = {
+      error: bn.auth.actions.unableToReachServerLater,
+      errorKey: "auth.actions.unableToReachServerLater" as const,
+    };
+
+    const inBn = mapActionResult(bnActionResult, "bn", bn)!;
+    expect(inBn.message).toBe(bn.auth.actions.unableToReachServerLater);
+    expect(inBn.messageSource).toBe("catalog");
+    expect(inBn.catalogKey).toBe("auth.actions.unableToReachServerLater");
+
+    // Bengali -> English live switch
+    const switchedToEn = mapActionResult(bnActionResult, "en", en)!;
+    expect(switchedToEn.message).toBe(en.auth.actions.unableToReachServerLater);
+    expect(switchedToEn.messageSource).toBe("catalog");
+    expect(switchedToEn.catalogKey).toBe("auth.actions.unableToReachServerLater");
+
+    // English -> Bengali live switch
+    const enActionResult = {
+      error: en.auth.actions.unableToReachServerLater,
+      errorKey: "auth.actions.unableToReachServerLater" as const,
+    };
+    const switchedToBn = mapActionResult(enActionResult, "bn", bn)!;
+    expect(switchedToBn.message).toBe(bn.auth.actions.unableToReachServerLater);
+    expect(switchedToBn.messageSource).toBe("catalog");
+    expect(switchedToBn.catalogKey).toBe("auth.actions.unableToReachServerLater");
+
+    // Valid errorKey takes precedence over stale/unrelated fallback string
+    const precedence = mapActionResult(
+      {
+        error: "Stale fallback text",
+        errorKey: "onboarding.actions.unableToReachServer",
+      },
+      "en",
+      en,
+    )!;
+    expect(precedence.message).toBe(en.onboarding.actions.unableToReachServer);
+    expect(precedence.messageSource).toBe("catalog");
+    expect(precedence.catalogKey).toBe("onboarding.actions.unableToReachServer");
+  });
+
+  it("safely falls back for unknown or prototype errorKey values without echoing the key", () => {
+    const unknownWithFallback = mapActionResult(
+      {
+        error: "Custom fallback error",
+        errorKey: "nonexistent.catalog.key" as never,
+      },
+      "en",
+      en,
+    )!;
+    expect(unknownWithFallback.message).toBe("Custom fallback error");
+    expect(unknownWithFallback.messageSource).toBe("backend");
+    expect(unknownWithFallback.catalogKey).toBeUndefined();
+
+    const prototypeKey = mapActionResult(
+      {
+        errorKey: "__proto__.toString" as never,
+      },
+      "en",
+      en,
+    )!;
+    expect(prototypeKey.message).toBe(en.errors.generic);
+    expect(prototypeKey.message).not.toContain("__proto__");
+  });
+
+  it("preserves custom backend messages without key, unknown API codes, known API codes, and consumed reset instructions", () => {
+    const customMsg = "Workspace SSO policy requires corporate email.";
+    const customEn = mapActionResult({ error: customMsg }, "en", en)!;
+    const customBn = mapActionResult({ error: customMsg }, "bn", bn)!;
+    expect(customEn.message).toBe(customMsg);
+    expect(customEn.messageSource).toBe("backend");
+    expect(customBn.message).toBe(customMsg);
+    expect(customBn.messageSource).toBe("backend");
+
+    // Unknown API error code preserves safe fallback
+    const unknownCode = mapActionResult(
+      { error: "Unexpected vendor code", status: 400, code: "VENDOR_XYZ_UNKNOWN" },
+      "en",
+      en,
+    )!;
+    expect(unknownCode.message).toBe("Unexpected vendor code");
+    expect(unknownCode.messageSource).toBe("backend");
+
+    // Known API error code maps in both en and bn
+    const knownCodeBn = mapActionResult(
+      { error: "Raw English text", status: 504, code: "AI_TIMEOUT" },
+      "bn",
+      bn,
+    )!;
+    const knownCodeEn = mapActionResult(
+      { error: bn.errors.safeCodes.AI_TIMEOUT, status: 504, code: "AI_TIMEOUT" },
+      "en",
+      en,
+    )!;
+    expect(knownCodeBn.message).toBe(bn.errors.safeCodes.AI_TIMEOUT);
+    expect(knownCodeEn.message).toBe(en.errors.safeCodes.AI_TIMEOUT);
+
+    // Consumed reset instruction is preserved even if errorKey is attached
+    const consumedWarning =
+      "Password was updated, but account setup is still finishing. Do not resubmit the reset code; wait a moment or contact support.";
+    const consumed = mapActionResult(
+      {
+        error: consumedWarning,
+        errorKey: "auth.actions.unableToReachServerLater",
+        status: 503,
+        otpConsumed: true,
+      },
+      "bn",
+      bn,
+    )!;
+    expect(consumed.message).toBe(consumedWarning);
+    expect(consumed.messageSource).toBe("backend");
+    expect(consumed.retryable).toBe(false);
+  });
+
+  it("resolves field-level error keys (plain and parameterized) across bn <-> en while preserving custom backend field errors", () => {
+    expect(
+      resolveFieldError(
+        bn.errors.emailAlreadyRegistered,
+        "errors.emailAlreadyRegistered",
+        "en",
+        en,
+      ),
+    ).toBe(en.errors.emailAlreadyRegistered);
+
+    expect(
+      resolveFieldError(
+        en.errors.emailAlreadyRegistered,
+        "errors.emailAlreadyRegistered",
+        "bn",
+        bn,
+      ),
+    ).toBe(bn.errors.emailAlreadyRegistered);
+
+    // Parameterized validation key (e.g. passwordMin with { min: 8 })
+    expect(
+      resolveFieldError(
+        "পাসওয়ার্ড কমপক্ষে 8 অক্ষরের হতে হবে।",
+        { key: "validation.passwordMin", params: { min: 8 } },
+        "en",
+        en,
+      ),
+    ).toBe("Password must be at least 8 characters.");
+
+    expect(
+      resolveFieldError(
+        "Password must be at least 8 characters.",
+        { key: "validation.passwordMin", params: { min: 8 } },
+        "bn",
+        bn,
+      ),
+    ).toBe("পাসওয়ার্ড কমপক্ষে 8 অক্ষরের হতে হবে।");
+
+    // Unknown/prototype key falls back safely to rawError without echoing key
+    expect(
+      resolveFieldError("Custom backend field error", "__proto__.toString" as never, "en", en),
+    ).toBe("Custom backend field error");
+
+    // Custom backend field error without key is preserved verbatim
+    expect(
+      resolveFieldError("Domain not allowed by tenant.", undefined, "bn", bn),
+    ).toBe("Domain not allowed by tenant.");
   });
 });

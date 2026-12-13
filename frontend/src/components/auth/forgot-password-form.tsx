@@ -12,6 +12,7 @@ import {
 } from "react";
 import Link from "next/link";
 import { forgotPasswordAction, type AuthActionResult } from "@/lib/auth/actions";
+import { resolveFieldError } from "@/lib/api/error-mapper";
 import {
   AuthAlert,
   focusFirstInvalidControl,
@@ -46,7 +47,7 @@ const MemoizedInput = memo(Input);
  * Dispatches password recovery challenge (EP-A08) and persists R18 recovery draft.
  */
 export function ForgotPasswordForm() {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const [state, formAction, isPending] = useActionState<
     AuthActionResult,
     FormData
@@ -258,7 +259,14 @@ export function ForgotPasswordForm() {
               value={identifier}
               error={
                 clientError ??
-                (isDismissed ? undefined : state?.fieldErrors?.identifier)
+                (isDismissed
+                  ? undefined
+                  : resolveFieldError(
+                      state?.fieldErrors?.identifier,
+                      state?.fieldErrorKeys?.identifier,
+                      locale,
+                      messages,
+                    ))
               }
               onChange={handleIdentifierChange}
               placeholder={t("auth.common.emailPlaceholder")}
@@ -275,7 +283,14 @@ export function ForgotPasswordForm() {
               value={identifier}
               error={
                 clientError ??
-                (isDismissed ? undefined : state?.fieldErrors?.identifier)
+                (isDismissed
+                  ? undefined
+                  : resolveFieldError(
+                      state?.fieldErrors?.identifier,
+                      state?.fieldErrorKeys?.identifier,
+                      locale,
+                      messages,
+                    ))
               }
               onChange={handleIdentifierChange}
               placeholder={t("auth.common.phonePlaceholder")}

@@ -472,18 +472,22 @@ describe('Phase 1 Bilingual i18n Architecture (bn primary/default, en secondary)
         expect(validateEmail('')).toEqual({
           ok: false,
           error: bn.validation.emailRequired,
+          errorKey: 'validation.emailRequired',
         });
         expect(validateEmail('bad-email')).toEqual({
           ok: false,
           error: bn.validation.emailInvalid,
+          errorKey: 'validation.emailInvalid',
         });
         expect(validateBdPhone('')).toEqual({
           ok: false,
           error: bn.validation.phoneRequired,
+          errorKey: 'validation.phoneRequired',
         });
         expect(validateBdPhone('12345')).toEqual({
           ok: false,
           error: bn.validation.phoneInvalid,
+          errorKey: 'validation.phoneInvalid',
         });
         expect(validateBdPhoneLive('01234567890')).toEqual({
           ok: false,
@@ -492,20 +496,25 @@ describe('Phase 1 Bilingual i18n Architecture (bn primary/default, en secondary)
         expect(validateIdentifier('???')).toEqual({
           ok: false,
           error: bn.validation.identifierInvalid,
+          errorKey: 'validation.identifierInvalid',
         });
         expect(validatePassword('short')).toEqual({
           ok: false,
           error: 'পাসওয়ার্ড কমপক্ষে 8 অক্ষরের হতে হবে।',
+          errorKey: 'validation.passwordMin',
+          errorParams: { min: 8 },
         });
         expect(passwordStrength('short').label).toBe('খুব ছোট');
         expect(passwordStrength('Abcdefgh12!x').label).toBe('শক্তিশালী');
         expect(validatePasswordMatch('abcdefgh', 'different')).toEqual({
           ok: false,
           error: bn.validation.passwordMismatch,
+          errorKey: 'validation.passwordMismatch',
         });
         expect(validateOtp('12')).toEqual({
           ok: false,
           error: bn.validation.otpInvalid,
+          errorKey: 'validation.otpInvalid',
         });
         expect(validateGoal('ab')).toEqual({
           ok: false,

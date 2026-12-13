@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { useRouter } from 'next/navigation';
 import { addContactAction, type AuthActionResult } from '@/lib/auth/actions';
+import { resolveFieldError } from '@/lib/api/error-mapper';
 import { useI18n } from '@/lib/i18n';
 import {
   saveVerificationDraft,
@@ -71,7 +72,7 @@ export function AddContactForm({
   verifiedEmail = null,
   verifiedPhone = null,
 }: AddContactFormProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const [state, formAction, isPending] = useActionState<AuthActionResult, FormData>(
     addContactAction,
     {},
@@ -297,7 +298,13 @@ export function AddContactForm({
           readOnly={isPending}
           value={contact}
           error={
-            contactError ?? visibleState?.fieldErrors?.contact
+            contactError ??
+            resolveFieldError(
+              visibleState?.fieldErrors?.contact,
+              visibleState?.fieldErrorKeys?.contact,
+              locale,
+              messages,
+            )
           }
           onChange={handleContactChange}
           onBlur={handleContactBlur}

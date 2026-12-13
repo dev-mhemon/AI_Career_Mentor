@@ -18,6 +18,7 @@ import {
   forgotPasswordAction,
   type AuthActionResult,
 } from "@/lib/auth/actions";
+import { resolveFieldError } from "@/lib/api/error-mapper";
 import {
   AuthAlert,
   isCooldownWaitResult,
@@ -128,7 +129,7 @@ function readInitialResetSession(): ResetSessionState {
  * - `expired`: focused recovery-expired / code-required view with primary CTA to `/forgot-password`.
  */
 export function ResetPasswordForm() {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const [state, formAction, isPending] = useActionState<
     AuthActionResult,
     FormData
@@ -487,7 +488,12 @@ export function ResetPasswordForm() {
   const serverFieldError = (field: string) =>
     dismissedServer?.ref === state && dismissedServer.fields.has(field)
       ? undefined
-      : state?.fieldErrors?.[field];
+      : resolveFieldError(
+          state?.fieldErrors?.[field],
+          state?.fieldErrorKeys?.[field],
+          locale,
+          messages,
+        );
 
   const isChecking = sessionStatus === "checking";
 

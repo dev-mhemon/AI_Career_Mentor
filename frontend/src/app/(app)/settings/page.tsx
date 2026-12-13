@@ -173,6 +173,7 @@ export default async function SettingsPage({
     isProfileComplete,
     mergedProfileForForm,
     profileLoadError,
+    profileLoadErrorKey,
   } = workspace;
 
   return (
@@ -232,6 +233,7 @@ export default async function SettingsPage({
           <LearningSettingsForm
             initialProfile={mergedProfileForForm}
             loadError={profileLoadError}
+            loadErrorKey={profileLoadErrorKey}
             isSuspended={isSuspended}
           />
 

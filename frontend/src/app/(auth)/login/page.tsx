@@ -15,6 +15,7 @@ import {
   type RememberedLoginHint,
 } from "@/lib/auth/remember-login";
 import { LoginForm } from "@/components/auth/login-form";
+import type { MessageKey } from "@/lib/i18n";
 import { getServerTranslations } from "@/lib/i18n/server";
 
 /**
@@ -99,11 +100,14 @@ export default async function LoginPage({
   }
   const { t } = await getServerTranslations();
   let initialError: string | undefined;
+  let initialErrorKey: MessageKey | undefined;
 
   if (errorCode === "oauth_failed") {
-    initialError = t("auth.login.oauthFailedError");
+    initialErrorKey = "auth.login.oauthFailedError";
+    initialError = t(initialErrorKey);
   } else if (errorCode === "sync_failed") {
-    initialError = t("auth.login.syncFailedError");
+    initialErrorKey = "auth.login.syncFailedError";
+    initialError = t(initialErrorKey);
   }
 
   const successMessage = resetSuccess
@@ -127,6 +131,7 @@ export default async function LoginPage({
       </div>
       <LoginForm
         initialError={initialError}
+        initialErrorKey={initialErrorKey}
         successMessage={successMessage}
         toastMessage={toastMessage}
         initialRememberedLogin={initialRememberedLogin}

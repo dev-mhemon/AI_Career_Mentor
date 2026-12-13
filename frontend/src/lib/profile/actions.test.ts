@@ -847,5 +847,35 @@ describe('Profile Setup Actions (M01-09 Screen 07)', () => {
       expect(res.fieldErrors?.timezone).toBeDefined();
       expect(res.fieldErrors?.preferred_daily_hours).toBeDefined();
     });
+
+    it('returns typed errorKey and loadErrorKey on NetworkError across profile and learning settings actions (R40)', async () => {
+      vi.mocked(getProfile).mockRejectedValueOnce(new NetworkError('Connection refused'));
+      const loadRes = await loadProfileForSetup();
+      expect(loadRes.loadErrorKey).toBe('onboarding.actions.unableToLoadLearningSettings');
+      expect(loadRes.loadError).toBeTruthy();
+
+      vi.mocked(updateLearningSettings).mockRejectedValueOnce(
+        new NetworkError('Connection refused'),
+      );
+      const settingsForm = new FormData();
+      settingsForm.set('timezone', 'Asia/Dhaka');
+      settingsForm.set('preferred_daily_hours', '2');
+      const settingsRes = await updateLearningSettingsAction({}, settingsForm);
+      expect(settingsRes.errorKey).toBe('onboarding.actions.unableToReachServer');
+      expect(settingsRes.retryable).toBe(true);
+
+      vi.mocked(updateLearningSettings).mockResolvedValueOnce(MOCK_PROFILE);
+      vi.mocked(updateProfile).mockRejectedValueOnce(new NetworkError('Connection refused'));
+      const profileForm = new FormData();
+      profileForm.set('full_name', 'Mehedi Hasan');
+      profileForm.set('email', 'mehedi@example.com');
+      profileForm.set('current_role', 'Software Engineer');
+      profileForm.set('experience_level', 'mid');
+      profileForm.set('timezone', 'Asia/Dhaka');
+      profileForm.set('preferred_daily_hours', '2');
+      const profileRes = await saveProfileSetupAction({}, profileForm);
+      expect(profileRes.errorKey).toBe('onboarding.actions.unableToReachServer');
+      expect(profileRes.retryable).toBe(true);
+    });
   });
 });

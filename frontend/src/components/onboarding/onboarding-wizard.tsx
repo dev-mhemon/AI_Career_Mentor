@@ -125,6 +125,7 @@ function OnboardingWizardContent({
     state,
     userId,
     profileLoadError,
+    profileLoadErrorKey,
     goalsLoadError,
     invoke,
     nextStep,
@@ -143,6 +144,7 @@ function OnboardingWizardContent({
           initialContact={state.contact}
           initialFullName={state.fullName}
           loadError={profileLoadError ?? undefined}
+          loadErrorKey={profileLoadErrorKey ?? undefined}
           userId={userId}
           onPendingChange={setStepSubmitting}
           onSuccess={({ profile, fullName, values }) => {
@@ -250,6 +252,7 @@ export interface OnboardingWizardProps {
   initialFullName: string;
   userId?: string;
   profileLoadError?: string | null;
+  profileLoadErrorKey?: MessageKey | null;
   goalsLoadError?: string | null;
   roadmapFeatureEnabled?: boolean;
   invoke: M05Invoke;
@@ -276,6 +279,7 @@ function OnboardingWizardRoot({
   initialFullName,
   userId,
   profileLoadError,
+  profileLoadErrorKey,
   goalsLoadError,
   roadmapFeatureEnabled = true,
   invoke,
@@ -290,6 +294,7 @@ function OnboardingWizardRoot({
       initialFullName={initialFullName}
       userId={userId}
       profileLoadError={profileLoadError}
+      profileLoadErrorKey={profileLoadErrorKey}
       goalsLoadError={goalsLoadError}
       invoke={invoke}
     >

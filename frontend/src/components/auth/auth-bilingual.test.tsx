@@ -1,9 +1,11 @@
 import { fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthAlert } from "@/components/auth/auth-alert";
 import { LoginForm } from "@/components/auth/login-form";
 import { RegisterForm } from "@/components/auth/register-form";
 import { ResetPasswordForm } from "@/components/auth/reset-password-form";
 import { VerifyForm } from "@/components/auth/verify-form";
+import { LanguageSwitcher } from "@/components/ui/language-switcher";
 import {
   forgotPasswordAction,
   loginAction,
@@ -14,7 +16,7 @@ import {
   clearVerificationDraft,
   saveVerificationDraft,
 } from "@/lib/auth/verification-draft";
-import { LOCALE_COOKIE_NAME } from "@/lib/i18n";
+import { I18nProvider, LOCALE_COOKIE_NAME } from "@/lib/i18n";
 import { bn } from "@/lib/i18n/messages/bn";
 import { en } from "@/lib/i18n/messages/en";
 import { renderWithLocale } from "@/lib/i18n/test-utils";
@@ -204,33 +206,88 @@ describe("Phase 2B Bilingual Auth Flows & Server Actions (bn & en)", () => {
     ).toBeInTheDocument();
   });
 
-  it("returns localized Bangla and English validation errors from auth server actions based on acm_locale cookie", async () => {
+  it("returns localized Bangla and English validation errors with typed errorKey from auth server actions based on acm_locale cookie", async () => {
     mockLocaleCookie = "bn";
     await expect(loginAction({}, new FormData())).resolves.toEqual({
       error: bn.auth.actions.emailAndPasswordRequired,
+      errorKey: "auth.actions.emailAndPasswordRequired",
     });
     await expect(registerAction({}, new FormData())).resolves.toEqual({
       error: bn.auth.actions.allFieldsRequired,
+      errorKey: "auth.actions.allFieldsRequired",
     });
     await expect(verifyOtpAction({}, new FormData())).resolves.toEqual({
       error: bn.auth.actions.invalidVerificationRequest,
+      errorKey: "auth.actions.invalidVerificationRequest",
     });
     await expect(forgotPasswordAction({}, new FormData())).resolves.toEqual({
       error: bn.auth.actions.emailOrPhoneRequired,
+      errorKey: "auth.actions.emailOrPhoneRequired",
     });
 
     mockLocaleCookie = "en";
     await expect(loginAction({}, new FormData())).resolves.toEqual({
       error: en.auth.actions.emailAndPasswordRequired,
+      errorKey: "auth.actions.emailAndPasswordRequired",
     });
     await expect(registerAction({}, new FormData())).resolves.toEqual({
       error: en.auth.actions.allFieldsRequired,
+      errorKey: "auth.actions.allFieldsRequired",
     });
     await expect(verifyOtpAction({}, new FormData())).resolves.toEqual({
       error: en.auth.actions.invalidVerificationRequest,
+      errorKey: "auth.actions.invalidVerificationRequest",
     });
     await expect(forgotPasswordAction({}, new FormData())).resolves.toEqual({
       error: en.auth.actions.emailOrPhoneRequired,
+      errorKey: "auth.actions.emailOrPhoneRequired",
     });
+  });
+
+  it("re-localizes AuthAlert live across bn <-> en without dismissal for auth, onboarding, and settings catalog error keys", () => {
+    const { unmount } = renderWithLocale(
+      <I18nProvider initialLocale="bn" initialMessages={bn}>
+        <LanguageSwitcher />
+        <AuthAlert
+          result={{
+            error: bn.auth.actions.unableToReachServerLater,
+            errorKey: "auth.actions.unableToReachServerLater",
+          }}
+        />
+        <AuthAlert
+          result={{
+            error: bn.onboarding.actions.unableToReachServer,
+            errorKey: "onboarding.actions.unableToReachServer",
+          }}
+        />
+      </I18nProvider>,
+      { locale: "bn" },
+    );
+
+    expect(
+      screen.getByText(bn.auth.actions.unableToReachServerLater),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(bn.onboarding.actions.unableToReachServer),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "EN" }));
+
+    expect(
+      screen.getByText(en.auth.actions.unableToReachServerLater),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(en.onboarding.actions.unableToReachServer),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "বাংলা" }));
+
+    expect(
+      screen.getByText(bn.auth.actions.unableToReachServerLater),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(bn.onboarding.actions.unableToReachServer),
+    ).toBeInTheDocument();
+    unmount();
   });
 });

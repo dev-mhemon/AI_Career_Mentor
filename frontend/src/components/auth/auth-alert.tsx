@@ -79,8 +79,8 @@ export const AuthAlert = memo(function AuthAlert({
   action?: { label: string; href?: string; onClick?: () => void };
   resetKey?: unknown;
 }) {
-  const { locale } = useI18n();
-  const mapped = mapActionResult(result, locale);
+  const { locale, messages } = useI18n();
+  const mapped = mapActionResult(result, locale, messages);
   if (!mapped) return null;
   const isRateLimitWait =
     mapped.status === 423 ||

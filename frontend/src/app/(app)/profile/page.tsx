@@ -99,6 +99,7 @@ export default async function ProfilePage() {
             initialContact={initialContact}
             initialFullName={resolvedFullName}
             loadError={profileSnapshot.loadError}
+            loadErrorKey={profileSnapshot.loadErrorKey}
             userId={profileSnapshot.userId ?? user?.id}
           />
         </div>

@@ -38,13 +38,8 @@ export default async function AuthLayout({
                 <path d="M6 10.5V16c0 1.5 2.7 3 6 3s6-1.5 6-3v-5.5" />
               </svg>
             </span>
-            <span className="flex min-w-0 flex-col">
-              <span className="truncate text-sm font-semibold tracking-tight text-text-primary transition-colors group-hover:text-text-brand sm:text-heading-sm">
-                {t("common.brandName")}
-              </span>
-              <span className="hidden truncate text-caption text-text-secondary sm:block">
-                {t("auth.layout.tagline")}
-              </span>
+            <span className="truncate text-sm font-semibold tracking-tight text-text-primary transition-colors group-hover:text-text-brand sm:text-heading-sm">
+              {t("common.brandName")}
             </span>
           </Link>
 
