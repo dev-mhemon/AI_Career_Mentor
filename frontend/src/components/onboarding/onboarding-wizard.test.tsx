@@ -7,11 +7,15 @@ import {
   type ProfileResponse,
 } from '@/lib/api/client';
 import { mapApiError, type M05Invoke } from '@/lib/api/error-mapper';
+import { I18nProvider } from '@/lib/i18n';
+import { bn } from '@/lib/i18n/messages/bn';
 import { saveProfileSetupAction } from '@/lib/profile/actions';
 import { OnboardingWizard } from './onboarding-wizard';
 import {
   createInitialWizardState,
   onboardingWizardReducer,
+  OnboardingWizardProvider,
+  useOnboardingWizard,
 } from './onboarding-wizard-context';
 
 const push = vi.fn();
@@ -853,5 +857,116 @@ describe('OnboardingWizard (unified multi-step state machine)', () => {
         body: { canonical_role_id: 'role-1', target_level: 'senior' },
       }),
     );
+  });
+
+  it('clears stale Bengali profile load error and translation key when the mounted wizard rerenders with a successful refreshed snapshot', () => {
+    const invoke = makeInvoke(() => ({ ok: true, data: makeProfile() }));
+
+    const observedSnapshots: Array<{
+      profileLoadError: string | null | undefined;
+      profileLoadErrorKey: string | null | undefined;
+    }> = [];
+
+    function ContextProbe() {
+      const { profileLoadError, profileLoadErrorKey } = useOnboardingWizard();
+      observedSnapshots.push({ profileLoadError, profileLoadErrorKey });
+      return (
+        <div
+          data-testid="wizard-load-error-probe"
+          data-error={profileLoadError ?? ''}
+          data-error-key={profileLoadErrorKey ?? ''}
+        />
+      );
+    }
+
+    const { rerender } = render(
+      <I18nProvider initialLocale="bn" initialMessages={bn}>
+        <OnboardingWizard
+          initialStep="profile"
+          initialProfile={null}
+          initialGoals={[]}
+          initialContact={EMAIL_CONTACT}
+          initialFullName=""
+          userId="user-refresh-bn"
+          profileLoadError={bn.onboarding.actions.unableToLoadLearningSettings}
+          profileLoadErrorKey="onboarding.actions.unableToLoadLearningSettings"
+          invoke={invoke}
+        />
+        <OnboardingWizardProvider
+          initialStep="profile"
+          initialProfile={null}
+          initialGoals={[]}
+          initialContact={EMAIL_CONTACT}
+          initialFullName=""
+          userId="user-refresh-bn"
+          profileLoadError={bn.onboarding.actions.unableToLoadLearningSettings}
+          profileLoadErrorKey="onboarding.actions.unableToLoadLearningSettings"
+          invoke={invoke}
+        >
+          <ContextProbe />
+        </OnboardingWizardProvider>
+      </I18nProvider>,
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      bn.onboarding.actions.unableToLoadLearningSettings,
+    );
+    expect(screen.getByTestId('wizard-load-error-probe')).toHaveAttribute(
+      'data-error',
+      bn.onboarding.actions.unableToLoadLearningSettings,
+    );
+    expect(screen.getByTestId('wizard-load-error-probe')).toHaveAttribute(
+      'data-error-key',
+      'onboarding.actions.unableToLoadLearningSettings',
+    );
+
+    // Rerender the same mounted wizard and provider with a successful refreshed snapshot
+    observedSnapshots.length = 0;
+    rerender(
+      <I18nProvider initialLocale="bn" initialMessages={bn}>
+        <OnboardingWizard
+          initialStep="profile"
+          initialProfile={makeProfile()}
+          initialGoals={[]}
+          initialContact={EMAIL_CONTACT}
+          initialFullName=""
+          userId="user-refresh-bn"
+          profileLoadError={null}
+          profileLoadErrorKey={null}
+          invoke={invoke}
+        />
+        <OnboardingWizardProvider
+          initialStep="profile"
+          initialProfile={makeProfile()}
+          initialGoals={[]}
+          initialContact={EMAIL_CONTACT}
+          initialFullName=""
+          userId="user-refresh-bn"
+          profileLoadError={null}
+          profileLoadErrorKey={null}
+          invoke={invoke}
+        >
+          <ContextProbe />
+        </OnboardingWizardProvider>
+      </I18nProvider>,
+    );
+
+    expect(
+      screen.queryByText(bn.onboarding.actions.unableToLoadLearningSettings),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('wizard-load-error-probe')).toHaveAttribute(
+      'data-error',
+      '',
+    );
+    expect(screen.getByTestId('wizard-load-error-probe')).toHaveAttribute(
+      'data-error-key',
+      '',
+    );
+    // Provider never exposes stale error text with a null key even on the first render before useEffect runs
+    expect(observedSnapshots.length).toBeGreaterThan(0);
+    for (const snap of observedSnapshots) {
+      expect(snap.profileLoadError).toBeNull();
+      expect(snap.profileLoadErrorKey).toBeNull();
+    }
   });
 });

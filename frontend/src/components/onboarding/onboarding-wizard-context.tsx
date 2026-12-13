@@ -4,6 +4,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useReducer,
   useState,
@@ -49,6 +50,10 @@ export type OnboardingWizardAction =
       profile: ProfileResponse | null;
       fullName?: string;
       contactPatch?: { email?: string; phone?: string };
+    }
+  | {
+      type: 'SYNC_PROFILE_LOAD_ERROR';
+      profileLoadError: string | null;
     }
   | {
       type: 'SET_ACTIVE_GOAL';
@@ -190,6 +195,15 @@ export function onboardingWizardReducer(
         contact: nextContact,
       };
     }
+    case 'SYNC_PROFILE_LOAD_ERROR': {
+      if (state.profileLoadError === action.profileLoadError) {
+        return state;
+      }
+      return {
+        ...state,
+        profileLoadError: action.profileLoadError,
+      };
+    }
     case 'SET_ACTIVE_GOAL': {
       const exists = state.goals.some((g) => g.id === action.goal.id);
       const nextGoals = exists
@@ -296,6 +310,15 @@ export function OnboardingWizardProvider({
 
   const [isStepSubmitting, setStepSubmitting] = useState(false);
 
+  useEffect(() => {
+    dispatch({ type: 'SYNC_PROFILE_LOAD_ERROR', profileLoadError });
+  }, [profileLoadError]);
+
+  const currentProfileLoadError =
+    profileLoadError !== null && state.profileLoadError !== null
+      ? profileLoadError
+      : null;
+
   const completion = useMemo(
     () => computeProfileCompletion(state.profile, state.goals, state.fullName),
     [state.profile, state.goals, state.fullName],
@@ -342,8 +365,9 @@ export function OnboardingWizardProvider({
       isStepSubmitting,
       setStepSubmitting,
       userId,
-      profileLoadError: state.profileLoadError,
-      profileLoadErrorKey: state.profileLoadError ? profileLoadErrorKey : null,
+      profileLoadError: currentProfileLoadError,
+      profileLoadErrorKey:
+        currentProfileLoadError !== null ? profileLoadErrorKey : null,
       goalsLoadError,
       invoke,
       dispatch,
@@ -360,6 +384,7 @@ export function OnboardingWizardProvider({
       maxUnlockedIndex,
       isStepSubmitting,
       userId,
+      currentProfileLoadError,
       profileLoadErrorKey,
       goalsLoadError,
       invoke,
