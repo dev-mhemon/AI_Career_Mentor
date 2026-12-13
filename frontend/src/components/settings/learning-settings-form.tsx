@@ -18,7 +18,8 @@ import {
   type LearningSettingsFormValues,
 } from '@/lib/profile/actions';
 import type { ProfileResponse } from '@/lib/api/client';
-import { useI18n } from '@/lib/i18n';
+import { mapActionResult } from '@/lib/api/error-mapper';
+import { useI18n, type MessageKey } from '@/lib/i18n';
 import { runThemeCircularTransition, useTheme } from '@/lib/theme';
 import { Alert } from '@/components/ui/alert';
 import { Toast } from '@/components/ui/toast';
@@ -416,6 +417,8 @@ export interface LearningSettingsFormProps {
   initialProfile?: ProfileResponse | null;
   /** Non-fatal error message if loading initial profile settings failed. */
   loadError?: string;
+  /** Stable typed i18n catalog key for live locale re-resolution of `loadError`. */
+  loadErrorKey?: MessageKey;
   /** Whether the user account is currently suspended. */
   isSuspended?: boolean;
   /** Optional custom retry handler when loadError is present; defaults to router.refresh(). */
@@ -459,10 +462,11 @@ function buildInitialValues(
 export function LearningSettingsForm({
   initialProfile = null,
   loadError,
+  loadErrorKey,
   isSuspended = false,
   onRetry,
 }: LearningSettingsFormProps) {
-  const { t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const router = useRouter();
   const [state, formAction, isPending] = useActionState<
     LearningSettingsActionState,
@@ -636,17 +640,40 @@ export function LearningSettingsForm({
     ? undefined
     : activeState.fieldErrors?.timezone;
 
+  const mappedGlobalError = activeState.error || activeState.errorKey
+    ? mapActionResult(
+        {
+          error: activeState.error,
+          errorKey: activeState.errorKey,
+          code: activeState.code,
+          retryAfterSeconds: activeState.retryAfterSeconds ?? undefined,
+          fieldErrors: activeState.fieldErrors,
+        },
+        locale,
+        messages,
+      )
+    : null;
+
   const globalError =
-    activeState.error &&
+    mappedGlobalError?.message &&
     !(
       isTimezoneErrorCleared &&
       state.fieldErrors?.timezone &&
       activeState.error === state.fieldErrors.timezone
     )
-      ? activeState.error
+      ? mappedGlobalError.message
       : undefined;
 
-  const hasLoadError = Boolean(loadError);
+  const resolvedLoadError =
+    loadError || loadErrorKey
+      ? (mapActionResult(
+          { error: loadError, errorKey: loadErrorKey },
+          locale,
+          messages,
+        )?.message ?? loadError)
+      : undefined;
+
+  const hasLoadError = Boolean(resolvedLoadError);
 
   return (
     <section
@@ -655,7 +682,7 @@ export function LearningSettingsForm({
     >
       <LearningSettingsHeader />
 
-      {loadError && (
+      {resolvedLoadError && (
         <Alert
           variant="warning"
           role="alert"
@@ -663,7 +690,7 @@ export function LearningSettingsForm({
           onRetry={handleRetry}
           className="mt-4"
         >
-          {loadError}
+          {resolvedLoadError}
         </Alert>
       )}
 

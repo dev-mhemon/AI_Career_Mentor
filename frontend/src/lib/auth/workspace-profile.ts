@@ -3,6 +3,7 @@ import type {
   ExperienceLevel,
   ProfileResponse,
 } from '@/lib/api/client';
+import type { MessageKey } from '@/lib/i18n';
 import { loadProfileForSetup } from '@/lib/profile/actions';
 import {
   extractMetadataProfile,
@@ -204,6 +205,7 @@ export type ResolvedWorkspaceProfile =
       isProfileComplete: boolean;
       mergedProfileForForm: ProfileResponse | null;
       profileLoadError?: string;
+      profileLoadErrorKey?: MessageKey;
     };
 
 /**
@@ -328,5 +330,6 @@ export async function resolveWorkspaceProfile(
     isProfileComplete,
     mergedProfileForForm,
     profileLoadError: profileSnapshot.loadError,
+    profileLoadErrorKey: profileSnapshot.loadErrorKey,
   };
 }

@@ -206,6 +206,7 @@ export default async function OnboardingPage() {
         initialFullName={resolvedFullName}
         userId={profileSnapshot.userId ?? user?.id}
         profileLoadError={profileSnapshot.loadError ?? null}
+        profileLoadErrorKey={profileSnapshot.loadErrorKey ?? null}
         goalsLoadError={goalsResult.ok ? null : goalsResult.error.message}
         invoke={invoke}
       />

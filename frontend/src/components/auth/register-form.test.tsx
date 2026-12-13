@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { RegisterForm } from "@/components/auth/register-form";
+import { LanguageSwitcher } from "@/components/ui/language-switcher";
+import { I18nProvider } from "@/lib/i18n";
+import { bn } from "@/lib/i18n/messages/bn";
+import { en } from "@/lib/i18n/messages/en";
 import { registerAction } from "@/lib/auth/actions";
 
 const mockClearVerificationDraft = vi.fn();
@@ -660,5 +664,62 @@ describe("RegisterForm", () => {
     } finally {
       container.remove();
     }
+  });
+
+  it("re-localizes server fieldErrorKeys (e.g. duplicate email) live across bn -> en -> bn without resubmitting (R40)", async () => {
+    vi.mocked(registerAction).mockResolvedValueOnce({
+      status: 409,
+      code: "CONTACT_ALREADY_REGISTERED",
+      fieldErrors: { email: bn.errors.emailAlreadyRegistered },
+      fieldErrorKeys: { email: "errors.emailAlreadyRegistered" },
+    });
+
+    render(
+      <I18nProvider initialLocale="bn" initialMessages={bn}>
+        <LanguageSwitcher />
+        <RegisterForm />
+      </I18nProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText(bn.auth.common.emailLabel), {
+      target: { value: "taken@example.com" },
+    });
+    fireEvent.change(screen.getByLabelText(bn.auth.common.passwordLabel), {
+      target: { value: "StrongPass1!" },
+    });
+    fireEvent.change(
+      screen.getByLabelText(bn.auth.register.confirmPasswordLabel),
+      { target: { value: "StrongPass1!" } },
+    );
+    fireEvent.click(screen.getByRole("checkbox"));
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: bn.auth.register.submitButton }),
+      );
+    });
+
+    expect(registerAction).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText(bn.errors.emailAlreadyRegistered),
+    ).toBeInTheDocument();
+
+    // Switch Bengali -> English without resubmitting
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "EN" }));
+    });
+    expect(registerAction).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText(en.errors.emailAlreadyRegistered),
+    ).toBeInTheDocument();
+
+    // Switch English -> Bengali without resubmitting
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "বাংলা" }));
+    });
+    expect(registerAction).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText(bn.errors.emailAlreadyRegistered),
+    ).toBeInTheDocument();
   });
 });

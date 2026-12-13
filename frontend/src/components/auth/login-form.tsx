@@ -18,6 +18,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { loginAction, type AuthActionResult } from "@/lib/auth/actions";
+import { resolveFieldError } from "@/lib/api/error-mapper";
 import {
   rotateTelemetrySessionId,
   trackEvent,
@@ -82,7 +83,12 @@ import {
   validateEmail,
   validateLoginPassword,
 } from "@/lib/validation/auth-schemas";
-import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
+import {
+  useI18n,
+  type Locale,
+  type MessageKey,
+  type TranslateFn,
+} from "@/lib/i18n";
 
 type LocalizedFieldError = (locale: Locale, t: TranslateFn) => string;
 
@@ -162,6 +168,7 @@ function getEffectivePostResetStorageSnapshot(): string | null {
  */
 export function LoginForm({
   initialError,
+  initialErrorKey,
   successMessage,
   toastMessage,
   initialRememberedLogin,
@@ -172,6 +179,7 @@ export function LoginForm({
   nextPath,
 }: {
   initialError?: string;
+  initialErrorKey?: MessageKey;
   successMessage?: string;
   toastMessage?: string;
   initialRememberedLogin?: RememberedLoginHint | null;
@@ -182,7 +190,7 @@ export function LoginForm({
   nextPath?: string;
 }) {
   const router = useRouter();
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const loginTabItems = useMemo(
     () => [
       { id: "email", label: t("auth.common.emailTab"), panel: null },
@@ -425,7 +433,10 @@ export function LoginForm({
       }
       return result;
     },
-    { error: initialError },
+    {
+      error: initialError,
+      ...(initialErrorKey ? { errorKey: initialErrorKey } : {}),
+    },
   );
 
   const {
@@ -1109,7 +1120,12 @@ export function LoginForm({
   const serverFieldError = (field: string) =>
     dismissedServer?.ref === state && dismissedServer.fields.has(field)
       ? undefined
-      : state?.fieldErrors?.[field];
+      : resolveFieldError(
+          state?.fieldErrors?.[field],
+          state?.fieldErrorKeys?.[field],
+          locale,
+          messages,
+        );
 
   const identifierError =
     clientErrors.identifier?.(locale, t) ??
@@ -1138,7 +1154,6 @@ export function LoginForm({
       {visibleToastMessage && (
         <Toast
           variant="success"
-          position="top-right"
           role="status"
           ariaLive="polite"
           autoDismissMs={4500}

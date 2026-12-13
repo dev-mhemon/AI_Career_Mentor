@@ -1,6 +1,14 @@
 'use client';
 
-import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { Alert, type AlertProps, type AlertVariant } from './alert';
 import { cn } from './cn';
 import { IconButton } from './icon-button';
@@ -9,11 +17,50 @@ import { useI18n } from '@/lib/i18n';
 
 export type ToastPosition = 'bottom-right' | 'top-right' | 'top-center';
 
-const POSITION_CLASSES: Record<ToastPosition, string> = {
-  'bottom-right': 'bottom-4 right-4',
-  'top-right': 'top-4 right-4',
-  'top-center': 'top-4 left-1/2 -translate-x-1/2',
-};
+const TOAST_VIEWPORT_ID = 'agy-toast-viewport';
+const TOAST_VIEWPORT_CLASSES =
+  'pointer-events-none fixed top-4 left-1/2 z-(--z-toast) flex w-max max-w-[min(92vw,28rem)] -translate-x-1/2 flex-col items-center gap-2';
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+let sharedViewport: HTMLElement | null = null;
+let activeToastCount = 0;
+
+/**
+ * Acquires the singleton viewport-level top-center toast host inside a commit effect
+ * (never during render) and increments the active-toast reference count.
+ */
+function acquireToastViewport(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  activeToastCount += 1;
+  if (!sharedViewport || !sharedViewport.isConnected) {
+    const existing = document.getElementById(TOAST_VIEWPORT_ID);
+    if (existing) {
+      sharedViewport = existing;
+    } else {
+      const el = document.createElement('div');
+      el.id = TOAST_VIEWPORT_ID;
+      document.body.appendChild(el);
+      sharedViewport = el;
+    }
+  }
+  sharedViewport.dataset.testid = 'toast-viewport';
+  sharedViewport.dataset.toastPosition = 'top-center';
+  sharedViewport.className = TOAST_VIEWPORT_CLASSES;
+  return sharedViewport;
+}
+
+/**
+ * Releases one active toast reference and removes the shared viewport node when no toasts remain.
+ */
+function releaseToastViewport(): void {
+  activeToastCount = Math.max(0, activeToastCount - 1);
+  if (activeToastCount === 0 && sharedViewport) {
+    sharedViewport.remove();
+    sharedViewport = null;
+  }
+}
 
 const COUNTDOWN_TRACK_CLASSES: Record<AlertVariant, string> = {
   success: 'bg-emerald-500/15 dark:bg-teal-400/15',
@@ -49,11 +96,13 @@ export interface ToastProps extends Omit<AlertProps, 'className' | 'dense'> {
 export const Toast = memo(function Toast({
   onDismiss,
   autoDismissMs = 6000,
-  position = 'top-center',
+  position: _position = 'top-center',
   ariaLive,
   ...alert
 }: ToastProps) {
+  void _position;
   const { t } = useI18n();
+  const [viewport, setViewport] = useState<HTMLElement | null>(null);
   const variant: AlertVariant = alert.variant ?? 'info';
   const sticky = variant === 'error_retryable';
   const hasDismiss = Boolean(onDismiss);
@@ -102,14 +151,25 @@ export const Toast = memo(function Toast({
     };
   }, [hasAutoDismiss, autoDismissMs, countdownCycle, isHovered]);
 
-  return (
+  useIsomorphicLayoutEffect(() => {
+    const el = acquireToastViewport();
+    setViewport(el);
+    return () => {
+      setViewport(null);
+      releaseToastViewport();
+    };
+  }, []);
+
+  if (!viewport) return null;
+
+  return createPortal(
     <div
       data-testid="toast-container"
+      data-toast-position="top-center"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       className={cn(
-        'pointer-events-auto fixed z-(--z-toast) w-max max-w-[min(92vw,28rem)] shadow-lg',
-        POSITION_CLASSES[position],
+        'pointer-events-auto w-max max-w-[min(92vw,28rem)] shadow-lg',
       )}
     >
       {hasAutoDismiss && <style>{COUNTDOWN_KEYFRAMES_CSS}</style>}
@@ -155,6 +215,7 @@ export const Toast = memo(function Toast({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    viewport,
   );
 });

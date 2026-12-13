@@ -22,6 +22,7 @@ import {
   type ProfileSetupFormValues,
 } from '@/lib/profile/actions';
 import type { ProfileResponse } from '@/lib/api/client';
+import { mapActionResult } from '@/lib/api/error-mapper';
 import { AuthAlert, useDismissedActionState } from '@/components/auth/auth-alert';
 import { Alert } from '@/components/ui/alert';
 import { Toast } from '@/components/ui/toast';
@@ -48,7 +49,12 @@ import {
   validateOptionalBdPhone,
   validateOptionalEmail,
 } from '@/lib/validation/profile-schemas';
-import { useI18n, type Locale, type TranslateFn } from '@/lib/i18n';
+import {
+  useI18n,
+  type Locale,
+  type MessageKey,
+  type TranslateFn,
+} from '@/lib/i18n';
 
 type LocalizedFieldError = (locale: Locale, t: TranslateFn) => string;
 
@@ -191,6 +197,7 @@ export interface ProfileSetupFormProps {
   initialContact?: ProfileContactInfo;
   initialFullName?: string;
   loadError?: string;
+  loadErrorKey?: MessageKey;
   userId?: string;
   /** Rendering mode: `'wizard'` (default onboarding step) or `'standalone'` (dedicated `/profile` page). */
   mode?: 'wizard' | 'standalone';
@@ -339,6 +346,7 @@ function ProfileSetupFormInner({
   initialContact = EMPTY_CONTACT,
   initialFullName = '',
   loadError,
+  loadErrorKey,
   userId,
   mode = 'wizard',
   onPendingChange,
@@ -346,7 +354,7 @@ function ProfileSetupFormInner({
   onBack,
   embedded = false,
 }: ProfileSetupFormProps) {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const isStandalone = mode === 'standalone';
   const router = useRouter();
   const appShell = useOptionalAppShellContext();
@@ -1093,13 +1101,17 @@ function ProfileSetupFormInner({
       )}
 
       {/* Initial Profile Load Warning Banner (preserves form usability on failed GET /profile) */}
-      {loadError && (
+      {(loadError || loadErrorKey) && (
         <Alert
           variant="warning"
           role="alert"
           title={t('onboarding.profile.loadErrorTitle')}
         >
-          {loadError}
+          {mapActionResult(
+            { error: loadError, errorKey: loadErrorKey },
+            locale,
+            messages,
+          )?.message ?? loadError}
         </Alert>
       )}
 

@@ -144,7 +144,12 @@ describe('ProfilePage (/profile standalone)', () => {
     });
 
     const toast = screen.getByTestId('toast-container');
-    expect(toast).toHaveClass('fixed');
+    expect(toast.closest('[data-testid="toast-viewport"]')).toHaveClass(
+      'fixed',
+      'top-4',
+      'left-1/2',
+      '-translate-x-1/2',
+    );
     expect(toast).toHaveTextContent('Profile updated successfully.');
     const countdownBar = screen.getByTestId('toast-countdown-bar');
     expect(countdownBar).toHaveClass('agy-toast-bar');

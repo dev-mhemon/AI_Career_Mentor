@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { I18nProvider } from '@/lib/i18n';
+import { ThemeProvider } from '@/lib/theme';
 import { LoginForm } from '@/components/auth/login-form';
 import { RegisterForm } from '@/components/auth/register-form';
 
@@ -124,5 +125,71 @@ describe('AuthLayout horizontal header redesign', () => {
     expect(
       within(main).getByRole('button', { name: /create account/i }),
     ).toBeInTheDocument();
+  });
+
+  it('omits the header subtitle on Sign In and Sign Up while preserving logo, brand name, and working theme/locale controls', async () => {
+    const signInTree = await AuthLayout({
+      children: <LoginForm />,
+    });
+    const { unmount } = render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">{signInTree}</I18nProvider>
+      </ThemeProvider>,
+    );
+
+    const signInBanner = screen.getByRole('banner');
+    const signInBrandLink = within(signInBanner).getByRole('link', {
+      name: /^AI Career Mentor$/i,
+    });
+    expect(signInBrandLink).toHaveAttribute('href', '/');
+    expect(signInBrandLink.querySelector('svg')).toBeInTheDocument();
+    expect(
+      within(signInBanner).queryByText(
+        /Your personal guide to a structured learning path\./i,
+      ),
+    ).not.toBeInTheDocument();
+    // Brand link contains only logo wrapper + brand text (no empty subtitle container)
+    expect(signInBrandLink.children).toHaveLength(2);
+
+    // Theme toggle works
+    const themeButton = within(signInBanner).getByRole('button', {
+      name: /switch to dark mode/i,
+    });
+    fireEvent.click(themeButton);
+    expect(
+      within(signInBanner).getByRole('button', {
+        name: /switch to light mode/i,
+      }),
+    ).toBeInTheDocument();
+
+    // Language switcher works
+    const bnButton = within(signInBanner).getByRole('button', {
+      name: 'বাংলা',
+    });
+    fireEvent.click(bnButton);
+    expect(bnButton).toHaveAttribute('aria-pressed', 'true');
+
+    unmount();
+
+    const signUpTree = await AuthLayout({
+      children: <RegisterForm />,
+    });
+    render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">{signUpTree}</I18nProvider>
+      </ThemeProvider>,
+    );
+
+    const signUpBanner = screen.getByRole('banner');
+    const signUpBrandLink = within(signUpBanner).getByRole('link', {
+      name: /^AI Career Mentor$/i,
+    });
+    expect(signUpBrandLink.querySelector('svg')).toBeInTheDocument();
+    expect(
+      within(signUpBanner).queryByText(
+        /Your personal guide to a structured learning path\./i,
+      ),
+    ).not.toBeInTheDocument();
+    expect(signUpBrandLink.children).toHaveLength(2);
   });
 });

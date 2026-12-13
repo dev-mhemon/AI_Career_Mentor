@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { LearningSettingsForm } from '@/components/settings/learning-settings-form';
+import { LanguageSwitcher } from '@/components/ui/language-switcher';
+import { I18nProvider } from '@/lib/i18n';
+import { bn } from '@/lib/i18n/messages/bn';
+import { en } from '@/lib/i18n/messages/en';
 import { updateLearningSettingsAction } from '@/lib/profile/actions';
 import type { ProfileResponse } from '@/lib/api/client';
 
@@ -601,5 +605,36 @@ describe('LearningSettingsForm Component (M02-04 Screen 22 EP-P04)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('re-localizes profile loadError live across bn -> en -> bn without reloading when loadErrorKey is provided (R40)', async () => {
+    render(
+      <I18nProvider initialLocale="bn" initialMessages={bn}>
+        <LanguageSwitcher />
+        <LearningSettingsForm
+          initialProfile={null}
+          loadError={bn.onboarding.actions.unableToLoadLearningSettings}
+          loadErrorKey="onboarding.actions.unableToLoadLearningSettings"
+        />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      bn.onboarding.actions.unableToLoadLearningSettings,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'EN' }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      en.onboarding.actions.unableToLoadLearningSettings,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'বাংলা' }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      bn.onboarding.actions.unableToLoadLearningSettings,
+    );
   });
 });

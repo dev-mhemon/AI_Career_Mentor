@@ -12,6 +12,10 @@ import {
 } from "react";
 import Link from "next/link";
 import { registerAction, type AuthActionResult } from "@/lib/auth/actions";
+import {
+  resolveFieldError as resolveActionFieldError,
+  type FieldErrorKeySpec,
+} from "@/lib/api/error-mapper";
 import { trackEvent } from "@/lib/telemetry/telemetry";
 import { OAuthButtons } from "@/components/auth/oauth-buttons";
 import {
@@ -35,11 +39,16 @@ import {
   validatePassword,
   validatePasswordMatch,
 } from "@/lib/validation/auth-schemas";
-import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
+import {
+  useI18n,
+  type Locale,
+  type Messages,
+  type TranslateFn,
+} from "@/lib/i18n";
 
 type LocalizedFieldError =
   | string
-  | ((locale: Locale, t: TranslateFn) => string);
+  | ((locale: Locale, t: TranslateFn, messages?: Messages) => string);
 
 function validationErrorText<T>(
   result: { ok: true; value: T } | { ok: false; error: string },
@@ -51,9 +60,10 @@ function resolveFieldError(
   error: LocalizedFieldError | undefined,
   locale: Locale,
   t: TranslateFn,
+  messages?: Messages,
 ): string | undefined {
   if (!error) return undefined;
-  return typeof error === "function" ? error(locale, t) : error;
+  return typeof error === "function" ? error(locale, t, messages) : error;
 }
 
 type Channel = "email" | "phone";
@@ -67,7 +77,7 @@ const MemoizedCheckbox = memo(Checkbox);
  * Saves sanitized R18 verification draft in sessionStorage before navigation.
  */
 export function RegisterForm() {
-  const { locale, t } = useI18n();
+  const { locale, messages, t } = useI18n();
   const formRef = useRef<HTMLFormElement>(null);
   const [activeTab, setActiveTab] = useState<Channel>("email");
   const [submittedChannel, setSubmittedChannel] = useState<Channel | null>(
@@ -137,32 +147,54 @@ export function RegisterForm() {
       metadata: { channel },
     });
     const result = await registerAction(prevState, formData);
+    const toContactServerError = (
+      rawError: string | undefined,
+      keySpec: FieldErrorKeySpec | undefined,
+    ): LocalizedFieldError | undefined => {
+      if (keySpec !== undefined) {
+        return (l, _tr, m) =>
+          resolveActionFieldError(rawError, keySpec, l, m) ?? rawError ?? "";
+      }
+      return rawError;
+    };
     const emailFromResult =
-      result?.fieldErrors?.email ??
+      toContactServerError(
+        result?.fieldErrors?.email,
+        result?.fieldErrorKeys?.email,
+      ) ??
       (channel === "email"
-        ? (result?.fieldErrors?.identifier ??
+        ? (toContactServerError(
+            result?.fieldErrors?.identifier,
+            result?.fieldErrorKeys?.identifier,
+          ) ??
           (result?.code === "CONTACT_ALREADY_REGISTERED"
-            ? t("errors.emailAlreadyRegistered")
+            ? ((_l, tr) => tr("errors.emailAlreadyRegistered"))
             : undefined))
         : undefined);
     const phoneFromResult =
-      result?.fieldErrors?.phone ??
+      toContactServerError(
+        result?.fieldErrors?.phone,
+        result?.fieldErrorKeys?.phone,
+      ) ??
       (channel === "phone"
-        ? (result?.fieldErrors?.identifier ??
+        ? (toContactServerError(
+            result?.fieldErrors?.identifier,
+            result?.fieldErrorKeys?.identifier,
+          ) ??
           (result?.code === "CONTACT_ALREADY_REGISTERED"
-            ? t("errors.phoneAlreadyRegistered")
+            ? ((_l, tr) => tr("errors.phoneAlreadyRegistered"))
             : undefined))
         : undefined);
 
     if (channel === "email") {
-      setEmailError(emailFromResult);
+      setEmailError(() => emailFromResult);
       if (phoneFromResult !== undefined) {
-        setPhoneError(phoneFromResult);
+        setPhoneError(() => phoneFromResult);
       }
     } else {
-      setPhoneError(phoneFromResult);
+      setPhoneError(() => phoneFromResult);
       if (emailFromResult !== undefined) {
-        setEmailError(emailFromResult);
+        setEmailError(() => emailFromResult);
       }
     }
     return result;
@@ -284,7 +316,12 @@ export function RegisterForm() {
   const serverFieldError = (field: string) =>
     dismissedServer?.ref === state && dismissedServer.fields.has(field)
       ? undefined
-      : state?.fieldErrors?.[field];
+      : resolveActionFieldError(
+          state?.fieldErrors?.[field],
+          state?.fieldErrorKeys?.[field],
+          locale,
+          messages,
+        );
 
   const handleEmailContactChange = useCallback(
     (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -337,12 +374,13 @@ export function RegisterForm() {
     activeTab === "phone" ? phoneError : emailError,
     locale,
     t,
+    messages,
   );
   const passwordError =
-    resolveFieldError(clientErrors.password, locale, t) ??
+    resolveFieldError(clientErrors.password, locale, t, messages) ??
     serverFieldError("password");
   const confirmError =
-    resolveFieldError(clientErrors.confirmPassword, locale, t) ??
+    resolveFieldError(clientErrors.confirmPassword, locale, t, messages) ??
     serverFieldError("confirmPassword");
   const {
     visibleState: visibleAlertState,

@@ -4,10 +4,19 @@ import {
   createTranslator,
   getMessages,
   readClientLocale,
+  type InterpolationParams,
   type Locale,
+  type MessageKey,
 } from '@/lib/i18n';
 
-export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
+export type Result<T> =
+  | { ok: true; value: T }
+  | {
+      ok: false;
+      error: string;
+      errorKey?: MessageKey;
+      errorParams?: InterpolationParams;
+    };
 
 const EMAIL_RE = /^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
 const BD_PHONE_RE = /^(?:(?:\+?88)?0)?(1[3-9]\d{8})$/;
@@ -27,9 +36,18 @@ export function validateEmail(
 ): Result<string> {
   const v = getMessages(locale).validation;
   const value = normalizeEmail(raw);
-  if (!value) return { ok: false, error: v.emailRequired };
+  if (!value)
+    return {
+      ok: false,
+      error: v.emailRequired,
+      errorKey: 'validation.emailRequired',
+    };
   if (value.length > 254 || value.includes('..') || !EMAIL_RE.test(value))
-    return { ok: false, error: v.emailInvalid };
+    return {
+      ok: false,
+      error: v.emailInvalid,
+      errorKey: 'validation.emailInvalid',
+    };
   return { ok: true, value };
 }
 
@@ -64,12 +82,18 @@ export function validateBdPhone(
   locale: Locale = readClientLocale(),
 ): Result<string> {
   const v = getMessages(locale).validation;
-  if (!raw.trim()) return { ok: false, error: v.phoneRequired };
+  if (!raw.trim())
+    return {
+      ok: false,
+      error: v.phoneRequired,
+      errorKey: 'validation.phoneRequired',
+    };
   const value = normalizeBdPhone(raw);
   if (!value) {
     return {
       ok: false,
       error: v.phoneInvalid,
+      errorKey: 'validation.phoneInvalid',
     };
   }
   return { ok: true, value };
@@ -205,6 +229,7 @@ export function validateIdentifier(
   return {
     ok: false,
     error: getMessages(locale).validation.identifierInvalid,
+    errorKey: 'validation.identifierInvalid',
   };
 }
 
@@ -249,11 +274,15 @@ export function validatePassword(
     return {
       ok: false,
       error: t('validation.passwordMin', { min: PASSWORD_MIN }),
+      errorKey: 'validation.passwordMin',
+      errorParams: { min: PASSWORD_MIN },
     };
   if (password.length > PASSWORD_MAX)
     return {
       ok: false,
       error: t('validation.passwordMax', { max: PASSWORD_MAX }),
+      errorKey: 'validation.passwordMax',
+      errorParams: { max: PASSWORD_MAX },
     };
   return { ok: true, value: password };
 }
@@ -273,11 +302,17 @@ export function validateLoginPassword(
 ): Result<string> {
   const t = createTranslator(locale);
   if (!password)
-    return { ok: false, error: getMessages(locale).validation.passwordRequired };
+    return {
+      ok: false,
+      error: getMessages(locale).validation.passwordRequired,
+      errorKey: 'validation.passwordRequired',
+    };
   if (password.length > PASSWORD_MAX)
     return {
       ok: false,
       error: t('validation.passwordMax', { max: PASSWORD_MAX }),
+      errorKey: 'validation.passwordMax',
+      errorParams: { max: PASSWORD_MAX },
     };
   return { ok: true, value: password };
 }
@@ -312,6 +347,7 @@ export function validatePasswordMatch(
     return {
       ok: false,
       error: getMessages(locale).validation.passwordMismatch,
+      errorKey: 'validation.passwordMismatch',
     };
   return { ok: true, value: confirm };
 }
@@ -322,7 +358,11 @@ export function validateOtp(
 ): Result<string> {
   const value = raw.trim();
   if (!/^\d{6}$/.test(value))
-    return { ok: false, error: getMessages(locale).validation.otpInvalid };
+    return {
+      ok: false,
+      error: getMessages(locale).validation.otpInvalid,
+      errorKey: 'validation.otpInvalid',
+    };
   return { ok: true, value };
 }
 

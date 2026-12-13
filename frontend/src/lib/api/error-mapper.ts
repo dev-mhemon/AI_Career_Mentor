@@ -2,6 +2,8 @@
 import {
   createTranslator,
   createTranslatorFromMessages,
+  getLoadedMessages,
+  interpolateMessage,
   readClientLocale,
   type InterpolationParams,
   type Locale,
@@ -573,13 +575,24 @@ export function preserveInput<T extends Record<string, unknown>>(
   return values;
 }
 
+/** Serializable field-level translation identity (plain key or key + interpolation params). */
+export type FieldErrorKeySpec =
+  | MessageKey
+  | { key: MessageKey; params?: InterpolationParams };
+
 /** Shape of failing server-action results (AuthActionResult subset). */
 export interface ActionErrorLike {
   error?: string;
+  /** Stable typed i18n catalog key for live locale re-resolution across Server Action boundaries. */
+  errorKey?: MessageKey;
+  /** Optional interpolation parameters paired with `errorKey` (e.g. `{ min: 8 }`). */
+  errorParams?: InterpolationParams;
   status?: number;
   code?: string;
   retryAfterSeconds?: number;
   fieldErrors?: Record<string, string>;
+  /** Stable typed field-level i18n catalog keys paired with `fieldErrors`. */
+  fieldErrorKeys?: Record<string, FieldErrorKeySpec>;
   otpConsumed?: boolean;
   accountReadyForSignin?: boolean;
 }
@@ -601,17 +614,72 @@ function isKnownCatalogErrorCode(code: string | undefined): boolean {
 }
 
 /**
+ * Safely resolves a dot-separated catalog key against a loaded `Messages` dictionary
+ * using own-property traversal only (rejects unknown keys and prototype properties).
+ */
+function resolveCatalogMessage(
+  messages: Messages | undefined,
+  key: unknown,
+): string | null {
+  if (!messages || typeof key !== 'string') return null;
+  const trimmed = key.trim();
+  if (!trimmed) return null;
+  const segments = trimmed.split('.');
+  let current: unknown = messages;
+  for (const segment of segments) {
+    if (
+      !segment ||
+      current === null ||
+      typeof current !== 'object' ||
+      !Object.hasOwn(current, segment)
+    ) {
+      return null;
+    }
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return typeof current === 'string' && current.length > 0 ? current : null;
+}
+
+/**
+ * Resolves a single server-action field error against the active locale/messages catalog
+ * when a trusted typed `FieldErrorKeySpec` is present, falling back safely to `rawError`.
+ */
+export function resolveFieldError(
+  rawError: string | undefined,
+  keySpec: FieldErrorKeySpec | undefined,
+  locale?: Locale,
+  messages?: Messages,
+): string | undefined {
+  if (keySpec !== undefined) {
+    const effectiveLocale = locale ?? readClientLocale();
+    const activeMessages = messages ?? getLoadedMessages(effectiveLocale);
+    const key = typeof keySpec === 'string' ? keySpec : keySpec.key;
+    const params = typeof keySpec === 'string' ? undefined : keySpec.params;
+    const template = resolveCatalogMessage(activeMessages, key);
+    if (template !== null) {
+      return interpolateMessage(template, params);
+    }
+  }
+  return rawError;
+}
+
+/**
  * Map a server-action failure to the UI error model.
- * Honors the selected/active `locale` (`'bn'` | `'en'`) for mapped error codes and HTTP status errors
- * owned by the mapper (such as `503`), while preserving genuine action-specific instructions
- * (such as warnings not to resubmit a consumed password-reset code).
+ * Honors the selected/active `locale` (`'bn'` | `'en'`) and `messages` catalog using deterministic precedence:
+ * 1. Valid typed `errorKey` resolved from the active catalog.
+ * 2. Safe API error-code-to-catalog mapping (`M05_SAFE_META` / `SAFE_CODE_META` / canonical catalog codes).
+ * 3. Explicitly supported localized status mapping.
+ * 4. Original backend/custom error fallback when no trusted catalog mapping exists.
  */
 export function mapActionResult(
   r: ActionErrorLike | null | undefined,
   locale?: Locale,
+  messages?: Messages,
 ): MappedError | null {
-  if (!r?.error) return null;
+  if (!r?.error && !r?.errorKey) return null;
   const effectiveLocale = locale ?? readClientLocale();
+  const activeMessages = messages ?? getLoadedMessages(effectiveLocale);
+  const rawError = r.error ?? '';
   const status = r.status ?? null;
   const hasMappedCode = isKnownCatalogErrorCode(r.code);
   const viaApi =
@@ -619,21 +687,40 @@ export function mapActionResult(
       ? mapApiError(
           new ApiError(
             status ?? 400,
-            r.error,
+            rawError,
             r.code,
             undefined,
             [],
             false,
             r.retryAfterSeconds ?? null,
           ),
-          { locale: effectiveLocale },
+          { locale: effectiveLocale, messages: activeMessages },
         )
       : null;
 
   const isConsumedResetInstruction =
     r.otpConsumed === true ||
     r.accountReadyForSignin === false ||
-    CONSUMED_RESET_CODE_INSTRUCTION_RE.test(r.error);
+    CONSUMED_RESET_CODE_INSTRUCTION_RE.test(rawError);
+
+  if (!isConsumedResetInstruction && r.errorKey !== undefined) {
+    const resolvedByKey = resolveCatalogMessage(activeMessages, r.errorKey);
+    if (resolvedByKey !== null) {
+      return {
+        message: interpolateMessage(resolvedByKey, r.errorParams),
+        messageSource: 'catalog',
+        catalogKey: r.errorKey,
+        tone: viaApi?.tone ?? 'error',
+        status,
+        code: r.code,
+        fieldErrors: r.fieldErrors ?? {},
+        retryAfterSeconds: r.retryAfterSeconds ?? null,
+        retryable: viaApi?.retryable ?? true,
+        requestId: undefined,
+        requiresSignIn: viaApi?.requiresSignIn ?? false,
+      };
+    }
+  }
 
   const hasCanonicalCatalogCode =
     r.code !== undefined && CANONICAL_ACTION_CATALOG_CODES.has(r.code);
@@ -642,7 +729,12 @@ export function mapActionResult(
     viaApi !== null &&
     !isConsumedResetInstruction &&
     (hasMappedCode ||
-      (effectiveLocale === 'bn' && !BANGLA_SCRIPT_RE.test(r.error)));
+      (hasCanonicalCatalogCode &&
+        viaApi.messageSource === 'catalog' &&
+        viaApi.catalogKey !== undefined) ||
+      (effectiveLocale === 'bn' &&
+        rawError.length > 0 &&
+        !BANGLA_SCRIPT_RE.test(rawError)));
 
   const isCatalogBacked =
     viaApi !== null &&
@@ -651,10 +743,15 @@ export function mapActionResult(
     viaApi.catalogKey !== undefined &&
     (shouldUseLocalizedViaApiMessage ||
       hasCanonicalCatalogCode ||
-      r.error.trim() === viaApi.message.trim());
+      rawError.trim() === viaApi.message.trim());
+
+  const fallbackMessage =
+    rawError ||
+    resolveCatalogMessage(activeMessages, 'errors.generic') ||
+    createTranslator(effectiveLocale)('errors.generic');
 
   return {
-    message: shouldUseLocalizedViaApiMessage ? viaApi.message : r.error,
+    message: shouldUseLocalizedViaApiMessage ? viaApi.message : fallbackMessage,
     messageSource: isCatalogBacked ? 'catalog' : 'backend',
     catalogKey: isCatalogBacked ? viaApi.catalogKey : undefined,
     tone: viaApi?.tone ?? 'error',

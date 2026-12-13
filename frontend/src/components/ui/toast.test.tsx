@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { Toast } from './toast';
@@ -237,5 +238,128 @@ describe('Toast (#11) with countdown progress bar', () => {
     expect(alertBox).toHaveClass('items-start', 'pr-10');
     const iconWrapper = alertBox.firstElementChild as HTMLElement;
     expect(iconWrapper).toHaveClass('h-5', 'items-center', 'justify-center');
+  });
+
+  it('enforces global top-center responsive positioning even when legacy position props are passed', () => {
+    const { rerender } = render(
+      <Toast variant="info" position="top-right" onDismiss={vi.fn()}>
+        Legacy top-right toast
+      </Toast>,
+    );
+
+    const viewport = screen.getByTestId('toast-viewport');
+    expect(viewport).toHaveAttribute('data-toast-position', 'top-center');
+    expect(viewport).toHaveClass(
+      'fixed',
+      'top-4',
+      'left-1/2',
+      '-translate-x-1/2',
+      'z-(--z-toast)',
+      'max-w-[min(92vw,28rem)]',
+      'flex-col',
+      'items-center',
+      'gap-2',
+    );
+    expect(viewport).not.toHaveClass('right-4', 'bottom-4');
+
+    const container = screen.getByTestId('toast-container');
+    expect(container).toHaveAttribute('data-toast-position', 'top-center');
+    expect(container.parentElement).toBe(viewport);
+
+    rerender(
+      <Toast variant="info" position="bottom-right" onDismiss={vi.fn()}>
+        Legacy bottom-right toast
+      </Toast>,
+    );
+
+    expect(screen.getAllByTestId('toast-viewport')).toHaveLength(1);
+    expect(screen.getByTestId('toast-viewport')).toHaveAttribute(
+      'data-toast-position',
+      'top-center',
+    );
+    expect(screen.getByTestId('toast-viewport')).not.toHaveClass(
+      'right-4',
+      'bottom-4',
+    );
+  });
+
+  it('stacks multiple toasts inside a single shared top-center viewport without duplicate containers and cleans up on unmount', () => {
+    const dismissFirst = vi.fn();
+    const dismissSecond = vi.fn();
+
+    const { unmount } = render(
+      <>
+        <Toast variant="success" role="status" onDismiss={dismissFirst}>
+          First notification
+        </Toast>
+        <Toast variant="error_retryable" role="alert" onDismiss={dismissSecond}>
+          Second notification
+        </Toast>
+      </>,
+    );
+
+    const viewports = screen.getAllByTestId('toast-viewport');
+    expect(viewports).toHaveLength(1);
+    const viewport = viewports[0];
+    expect(viewport).toHaveClass('flex', 'flex-col', 'items-center', 'gap-2');
+
+    const items = screen.getAllByTestId('toast-container');
+    expect(items).toHaveLength(2);
+    expect(items[0].parentElement).toBe(viewport);
+    expect(items[1].parentElement).toBe(viewport);
+
+    // Accessibility attributes preserved for both stacked toasts
+    expect(screen.getByRole('status')).toHaveAttribute('aria-live', 'polite');
+    expect(screen.getByRole('alert')).toHaveAttribute('aria-live', 'assertive');
+
+    // Individual dismiss controls remain functional
+    const dismissButtons = screen.getAllByRole('button', {
+      name: 'Dismiss notification',
+    });
+    expect(dismissButtons).toHaveLength(2);
+    fireEvent.click(dismissButtons[0]);
+    expect(dismissFirst).toHaveBeenCalledTimes(1);
+    expect(dismissSecond).not.toHaveBeenCalled();
+
+    unmount();
+    expect(screen.queryByTestId('toast-viewport')).not.toBeInTheDocument();
+  });
+
+  it('handles React StrictMode double-effects and unmount/remount cleanly without leaking empty viewports', () => {
+    const firstRender = render(
+      <StrictMode>
+        <Toast variant="success" onDismiss={vi.fn()}>
+          Strict toast 1
+        </Toast>
+        <Toast variant="info" onDismiss={vi.fn()}>
+          Strict toast 2
+        </Toast>
+      </StrictMode>,
+    );
+
+    expect(screen.getAllByTestId('toast-viewport')).toHaveLength(1);
+    expect(screen.getAllByTestId('toast-container')).toHaveLength(2);
+    expect(screen.getByTestId('toast-viewport')).toHaveAttribute(
+      'data-toast-position',
+      'top-center',
+    );
+
+    firstRender.unmount();
+    expect(document.getElementById('agy-toast-viewport')).toBeNull();
+
+    // Remounting recreates a single shared viewport cleanly
+    const secondRender = render(
+      <StrictMode>
+        <Toast variant="warning" onDismiss={vi.fn()}>
+          Remounted toast
+        </Toast>
+      </StrictMode>,
+    );
+
+    expect(screen.getAllByTestId('toast-viewport')).toHaveLength(1);
+    expect(screen.getByText('Remounted toast')).toBeInTheDocument();
+
+    secondRender.unmount();
+    expect(document.getElementById('agy-toast-viewport')).toBeNull();
   });
 });

@@ -47,6 +47,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/components/auth/login-form', () => ({
   LoginForm: ({
     initialError,
+    initialErrorKey,
     successMessage,
     toastMessage,
     initialRememberedLogin,
@@ -57,6 +58,7 @@ vi.mock('@/components/auth/login-form', () => ({
     nextPath,
   }: {
     initialError?: string;
+    initialErrorKey?: string;
     successMessage?: string;
     toastMessage?: string;
     initialRememberedLogin?: unknown;
@@ -68,6 +70,7 @@ vi.mock('@/components/auth/login-form', () => ({
   }) => {
     mockLoginForm({
       initialError,
+      ...(initialErrorKey !== undefined ? { initialErrorKey } : {}),
       successMessage,
       toastMessage,
       initialRememberedLogin,
@@ -187,6 +190,11 @@ describe('LoginPage Server Component', () => {
     expect(mockGetCurrentUserState).not.toHaveBeenCalled();
     expect(screen.getByTestId('initial-error')).toHaveTextContent(
       'Account synchronization failed. Please contact support.',
+    );
+    expect(mockLoginForm).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        initialErrorKey: 'auth.login.syncFailedError',
+      }),
     );
   });
 

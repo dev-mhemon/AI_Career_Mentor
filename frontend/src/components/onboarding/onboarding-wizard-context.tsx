@@ -15,6 +15,7 @@ import type {
   ProfileResponse,
 } from '@/lib/api/client';
 import type { M05Invoke } from '@/lib/api/error-mapper';
+import type { MessageKey } from '@/lib/i18n';
 import type { ProfileContactInfo } from '@/lib/profile/actions';
 import {
   ONBOARDING_STEP_ORDER,
@@ -232,6 +233,7 @@ export interface OnboardingWizardContextValue {
   setStepSubmitting: (submitting: boolean) => void;
   userId?: string;
   profileLoadError?: string | null;
+  profileLoadErrorKey?: MessageKey | null;
   goalsLoadError?: string | null;
   invoke: M05Invoke;
   dispatch: (action: OnboardingWizardAction) => void;
@@ -260,6 +262,7 @@ export interface OnboardingWizardProviderProps {
   initialFullName: string;
   userId?: string;
   profileLoadError?: string | null;
+  profileLoadErrorKey?: MessageKey | null;
   goalsLoadError?: string | null;
   invoke: M05Invoke;
   children: ReactNode;
@@ -273,6 +276,7 @@ export function OnboardingWizardProvider({
   initialFullName,
   userId,
   profileLoadError = null,
+  profileLoadErrorKey = null,
   goalsLoadError = null,
   invoke,
   children,
@@ -339,6 +343,7 @@ export function OnboardingWizardProvider({
       setStepSubmitting,
       userId,
       profileLoadError: state.profileLoadError,
+      profileLoadErrorKey: state.profileLoadError ? profileLoadErrorKey : null,
       goalsLoadError,
       invoke,
       dispatch,
@@ -355,6 +360,7 @@ export function OnboardingWizardProvider({
       maxUnlockedIndex,
       isStepSubmitting,
       userId,
+      profileLoadErrorKey,
       goalsLoadError,
       invoke,
       nextStep,
