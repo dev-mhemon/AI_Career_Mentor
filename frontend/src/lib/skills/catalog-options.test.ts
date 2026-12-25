@@ -23,7 +23,10 @@ describe('APPROVED_SKILL_CATALOG_OPTIONS alignment with 025_seed_skills_catalog.
     const seededSkills = parseSeededSkills(sql);
 
     expect(seededSkills.size).toBe(45);
-    expect(APPROVED_SKILL_CATALOG_OPTIONS).toHaveLength(seededSkills.size);
+
+    const optionIds = APPROVED_SKILL_CATALOG_OPTIONS.map((option) => option.id);
+    expect(new Set(optionIds).size).toBe(optionIds.length);
+    expect([...optionIds].sort()).toEqual([...seededSkills.keys()].sort());
 
     for (const option of APPROVED_SKILL_CATALOG_OPTIONS) {
       expect(seededSkills.get(option.id)).toBe(option.label);

@@ -20,6 +20,7 @@ import {
   buildBackendLaunchEnv,
   resolveOAuthProviders,
   injectOAuthIntoConfigToml,
+  assertVerifiedMigrationInventory,
   runSupabaseStartSequence,
   SUPABASE_START_EXCLUDES,
   // @ts-expect-error - script utility import outside tsconfig rootDir
@@ -6025,6 +6026,51 @@ describe('AuthService session approval boundary', () => {
           log: 'migration-up.private.log',
         },
       ]);
+    });
+
+    it('rejects extra unverified or modified migrations in a reused local workdir', async () => {
+      const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import(
+        'node:fs'
+      );
+      const { tmpdir } = await import('node:os');
+      const path = await import('node:path');
+
+      const sandbox = mkdtempSync(path.join(tmpdir(), 'local-mig-inventory-'));
+      try {
+        const src = path.join(sandbox, 'src-migrations');
+        const dst = path.join(sandbox, 'dst-migrations');
+        mkdirSync(src, { recursive: true });
+        mkdirSync(dst, { recursive: true });
+
+        writeFileSync(path.join(src, '001_init.sql'), 'SELECT 1;');
+        writeFileSync(path.join(src, '002_new.sql'), 'SELECT 2;');
+        writeFileSync(path.join(dst, '001_init.sql'), 'SELECT 1;');
+
+        // Pre-copy check allows newly added checkout migrations not yet copied to workdir
+        expect(() =>
+          assertVerifiedMigrationInventory(src, dst, {
+            allowMissingInTarget: true,
+          }),
+        ).not.toThrow();
+
+        // Handoff check requires the full verified checkout set to be present
+        expect(() =>
+          assertVerifiedMigrationInventory(src, dst, {
+            allowMissingInTarget: false,
+          }),
+        ).toThrow(/Missing verified migration in workdir at handoff: 002_new\.sql/);
+
+        // Extra file in reused workdir must be rejected even when allowMissingInTarget is true
+        writeFileSync(path.join(dst, '002_new.sql'), 'SELECT 2;');
+        writeFileSync(path.join(dst, '099_unverified.sql'), 'DROP TABLE users;');
+        expect(() =>
+          assertVerifiedMigrationInventory(src, dst, {
+            allowMissingInTarget: true,
+          }),
+        ).toThrow(/unexpected: 099_unverified\.sql/);
+      } finally {
+        rmSync(sandbox, { recursive: true, force: true });
+      }
     });
 
     it('ensures procEnv short aliases override backendEnv Supabase-prefixed keys without mixing partial pairs', () => {

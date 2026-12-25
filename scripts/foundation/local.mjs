@@ -8,6 +8,8 @@ import {
   cpSync,
   existsSync,
   readdirSync,
+  rmSync,
+  statSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -286,6 +288,47 @@ const run = (args, privateLog) => {
 export const SUPABASE_START_EXCLUDES =
   "realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor";
 
+export function assertVerifiedMigrationInventory(
+  sourceDir,
+  targetDir,
+  { allowMissingInTarget = false } = {},
+) {
+  const sourceEntries = readdirSync(sourceDir).sort();
+  if (!existsSync(targetDir)) {
+    if (allowMissingInTarget) return;
+    throw Error("Missing local migrations directory at handoff");
+  }
+  const targetEntries = readdirSync(targetDir).sort();
+  const sourceSet = new Set(sourceEntries);
+  const unexpected = targetEntries.filter((entry) => !sourceSet.has(entry));
+  if (unexpected.length > 0) {
+    throw Error(
+      `Existing workdir migration inventory differs from checkout (unexpected: ${unexpected.join(", ")}); preserve history or use a dedicated MENTOR_LOCAL_DIR`,
+    );
+  }
+  const targetSet = new Set(targetEntries);
+  for (const entry of sourceEntries) {
+    const srcPath = path.join(sourceDir, entry);
+    const dstPath = path.join(targetDir, entry);
+    if (!targetSet.has(entry)) {
+      if (allowMissingInTarget) continue;
+      throw Error(
+        `Missing verified migration in workdir at handoff: ${entry}`,
+      );
+    }
+    if (!statSync(srcPath).isFile() || !statSync(dstPath).isFile()) {
+      throw Error(
+        `Existing migration entry is not a regular file: ${entry}`,
+      );
+    }
+    if (!readFileSync(dstPath).equals(readFileSync(srcPath))) {
+      throw Error(
+        "Existing migration checksum differs; preserve history and use a reviewed new version",
+      );
+    }
+  }
+}
+
 export function runSupabaseStartSequence(runCommand) {
   runCommand(
     ["start", "--exclude", SUPABASE_START_EXCLUDES],
@@ -327,18 +370,11 @@ if (command === "start") {
     )
   )
     throw Error("Refusing to overwrite another local project");
-  for (const f of readdirSync(path.join(root, "supabase/migrations"))) {
-    const target = path.join(local, "supabase/migrations", f);
-    if (
-      existsSync(target) &&
-      !readFileSync(target).equals(
-        readFileSync(path.join(root, "supabase/migrations", f)),
-      )
-    )
-      throw Error(
-        "Existing migration checksum differs; preserve history and use a reviewed new version",
-      );
-  }
+  const sourceMigrationsDir = path.join(root, "supabase/migrations");
+  const localMigrationsDir = path.join(local, "supabase/migrations");
+  assertVerifiedMigrationInventory(sourceMigrationsDir, localMigrationsDir, {
+    allowMissingInTarget: true,
+  });
 
   cpSync(
     path.join(root, "supabase/config.toml"),
@@ -351,6 +387,12 @@ if (command === "start") {
       oauthConfig,
     ),
   );
+  for (const folder of ["tests", "rollbacks"]) {
+    rmSync(path.join(local, "supabase", folder), {
+      recursive: true,
+      force: true,
+    });
+  }
   for (const folder of ["migrations", "tests", "rollbacks"])
     cpSync(
       path.join(root, "supabase", folder),
@@ -376,6 +418,9 @@ if (command === "start") {
     });
     writeFileSync(configPath, configText);
   }
+  assertVerifiedMigrationInventory(sourceMigrationsDir, localMigrationsDir, {
+    allowMissingInTarget: false,
+  });
   runSupabaseStartSequence(run);
   const status = JSON.parse(
     run(["status", "--output", "json"], "status.private.log"),
