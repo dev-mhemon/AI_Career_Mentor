@@ -646,6 +646,50 @@ describe('Screen 08 — SkillsSetupForm', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(screen.getByText('“ServerUnrecA” is not a recognized skill.')).toBeInTheDocument();
   });
+
+  it('suggests React, REST API, Redis, and React Native for "Re", selects React on click, enables Save & Next, and submits without an unrecognized-skill warning', async () => {
+    const invoke = makeInvoke(() => ({
+      ok: true,
+      data: profile({
+        existing_skills: [
+          {
+            skill_id: '11111111-1111-4111-8111-111111111111',
+            name: 'React',
+            alias_resolved: false,
+            learning_state: 'learning',
+            source: 'self_reported',
+          },
+        ],
+        unresolved_skills: [],
+      }),
+    }));
+
+    render(<SkillsSetupForm initialProfile={profile({ existing_skills_none: false })} invoke={invoke} />);
+    const input = screen.getByRole('combobox', { name: /add a skill/i });
+    const saveBtn = screen.getByRole('button', { name: /save & next/i });
+    expect(saveBtn).toBeDisabled();
+
+    fireEvent.change(input, { target: { value: 'Re' } });
+    const listbox = screen.getByRole('listbox', { name: 'Skill suggestions' });
+    const optionNames = within(listbox)
+      .getAllByRole('option')
+      .map((el) => el.textContent?.trim());
+    expect(optionNames.slice(0, 4)).toEqual(['React', 'REST API', 'Redis', 'React Native']);
+
+    const reactOption = within(listbox).getByRole('option', { name: 'React' });
+    fireEvent.mouseDown(reactOption);
+    fireEvent.click(reactOption);
+
+    expect(within(screen.getByRole('list', { name: 'Your skills' })).getByText('React')).toBeInTheDocument();
+    expect(saveBtn).toBeEnabled();
+    expect(screen.queryByText(/is not a recognized skill/i)).not.toBeInTheDocument();
+
+    fireEvent.click(saveBtn);
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/onboarding'));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith('updateSkills', { names: ['React'] });
+    expect(screen.queryByText(/is not a recognized skill/i)).not.toBeInTheDocument();
+  });
 });
 
 describe('Screen 09 — PreferencesSetupForm', () => {

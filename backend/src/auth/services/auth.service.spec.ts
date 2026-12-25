@@ -20,6 +20,8 @@ import {
   buildBackendLaunchEnv,
   resolveOAuthProviders,
   injectOAuthIntoConfigToml,
+  runSupabaseStartSequence,
+  SUPABASE_START_EXCLUDES,
   // @ts-expect-error - script utility import outside tsconfig rootDir
 } from '../../../../scripts/foundation/local.mjs';
 
@@ -6005,6 +6007,24 @@ describe('AuthService session approval boundary', () => {
       const enabledToml = injectOAuthIntoConfigToml(rawToml, configuredOAuth);
       expect(enabledToml).toContain('[auth.external.google]\nenabled = true');
       expect(enabledToml).toContain('[auth.external.facebook]\nenabled = true');
+    });
+
+    it('runs supabase migration up --local immediately after supabase start in local.mjs', () => {
+      const calls: Array<{ args: string[]; log: string }> = [];
+      runSupabaseStartSequence((args: string[], log: string) => {
+        calls.push({ args, log });
+      });
+
+      expect(calls).toEqual([
+        {
+          args: ['start', '--exclude', SUPABASE_START_EXCLUDES],
+          log: 'start.private.log',
+        },
+        {
+          args: ['migration', 'up', '--local'],
+          log: 'migration-up.private.log',
+        },
+      ]);
     });
 
     it('ensures procEnv short aliases override backendEnv Supabase-prefixed keys without mixing partial pairs', () => {

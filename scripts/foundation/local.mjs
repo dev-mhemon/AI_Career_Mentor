@@ -283,6 +283,17 @@ const run = (args, privateLog) => {
   return r.stdout;
 };
 
+export const SUPABASE_START_EXCLUDES =
+  "realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor";
+
+export function runSupabaseStartSequence(runCommand) {
+  runCommand(
+    ["start", "--exclude", SUPABASE_START_EXCLUDES],
+    "start.private.log",
+  );
+  runCommand(["migration", "up", "--local"], "migration-up.private.log");
+}
+
 const isMain =
   Boolean(process.argv[1]) &&
   path.resolve(process.argv[1]).toLowerCase() ===
@@ -365,14 +376,7 @@ if (command === "start") {
     });
     writeFileSync(configPath, configText);
   }
-  run(
-    [
-      "start",
-      "--exclude",
-      "realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor",
-    ],
-    "start.private.log",
-  );
+  runSupabaseStartSequence(run);
   const status = JSON.parse(
     run(["status", "--output", "json"], "status.private.log"),
   );
