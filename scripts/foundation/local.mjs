@@ -8,6 +8,10 @@ import {
   cpSync,
   existsSync,
   readdirSync,
+  rmSync,
+  openSync,
+  fstatSync,
+  closeSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -283,6 +287,84 @@ const run = (args, privateLog) => {
   return r.stdout;
 };
 
+export const SUPABASE_START_EXCLUDES =
+  "realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor";
+
+function readRegularFileSync(filePath, entryName) {
+  let fd;
+  try {
+    fd = openSync(filePath, "r");
+  } catch (err) {
+    if (err?.code === "EISDIR") {
+      throw Error(
+        `Existing migration entry is not a regular file: ${entryName}`,
+      );
+    }
+    throw err;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) {
+      throw Error(
+        `Existing migration entry is not a regular file: ${entryName}`,
+      );
+    }
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function assertVerifiedMigrationInventory(
+  sourceDir,
+  targetDir,
+  { allowMissingInTarget = false } = {},
+) {
+  const sourceEntries = readdirSync(sourceDir).sort();
+  let targetEntries;
+  try {
+    targetEntries = readdirSync(targetDir).sort();
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      if (allowMissingInTarget) return;
+      throw Error("Missing local migrations directory at handoff");
+    }
+    throw err;
+  }
+  const sourceSet = new Set(sourceEntries);
+  const unexpected = targetEntries.filter((entry) => !sourceSet.has(entry));
+  if (unexpected.length > 0) {
+    throw Error(
+      `Existing workdir migration inventory differs from checkout (unexpected: ${unexpected.join(", ")}); preserve history or use a dedicated MENTOR_LOCAL_DIR`,
+    );
+  }
+  const targetSet = new Set(targetEntries);
+  for (const entry of sourceEntries) {
+    const srcPath = path.join(sourceDir, entry);
+    const dstPath = path.join(targetDir, entry);
+    if (!targetSet.has(entry)) {
+      if (allowMissingInTarget) continue;
+      throw Error(
+        `Missing verified migration in workdir at handoff: ${entry}`,
+      );
+    }
+    const dstBytes = readRegularFileSync(dstPath, entry);
+    const srcBytes = readRegularFileSync(srcPath, entry);
+    if (!dstBytes.equals(srcBytes)) {
+      throw Error(
+        "Existing migration checksum differs; preserve history and use a reviewed new version",
+      );
+    }
+  }
+}
+
+export function runSupabaseStartSequence(runCommand) {
+  runCommand(
+    ["start", "--exclude", SUPABASE_START_EXCLUDES],
+    "start.private.log",
+  );
+  runCommand(["migration", "up", "--local"], "migration-up.private.log");
+}
+
 const isMain =
   Boolean(process.argv[1]) &&
   path.resolve(process.argv[1]).toLowerCase() ===
@@ -316,18 +398,11 @@ if (command === "start") {
     )
   )
     throw Error("Refusing to overwrite another local project");
-  for (const f of readdirSync(path.join(root, "supabase/migrations"))) {
-    const target = path.join(local, "supabase/migrations", f);
-    if (
-      existsSync(target) &&
-      !readFileSync(target).equals(
-        readFileSync(path.join(root, "supabase/migrations", f)),
-      )
-    )
-      throw Error(
-        "Existing migration checksum differs; preserve history and use a reviewed new version",
-      );
-  }
+  const sourceMigrationsDir = path.join(root, "supabase/migrations");
+  const localMigrationsDir = path.join(local, "supabase/migrations");
+  assertVerifiedMigrationInventory(sourceMigrationsDir, localMigrationsDir, {
+    allowMissingInTarget: true,
+  });
 
   cpSync(
     path.join(root, "supabase/config.toml"),
@@ -340,6 +415,12 @@ if (command === "start") {
       oauthConfig,
     ),
   );
+  for (const folder of ["tests", "rollbacks"]) {
+    rmSync(path.join(local, "supabase", folder), {
+      recursive: true,
+      force: true,
+    });
+  }
   for (const folder of ["migrations", "tests", "rollbacks"])
     cpSync(
       path.join(root, "supabase", folder),
@@ -365,14 +446,10 @@ if (command === "start") {
     });
     writeFileSync(configPath, configText);
   }
-  run(
-    [
-      "start",
-      "--exclude",
-      "realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor",
-    ],
-    "start.private.log",
-  );
+  assertVerifiedMigrationInventory(sourceMigrationsDir, localMigrationsDir, {
+    allowMissingInTarget: false,
+  });
+  runSupabaseStartSequence(run);
   const status = JSON.parse(
     run(["status", "--output", "json"], "status.private.log"),
   );
