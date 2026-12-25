@@ -6029,9 +6029,8 @@ describe('AuthService session approval boundary', () => {
     });
 
     it('rejects extra unverified or modified migrations in a reused local workdir', async () => {
-      const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import(
-        'node:fs'
-      );
+      const { mkdtempSync, mkdirSync, rmSync, writeFileSync } =
+        await import('node:fs');
       const { tmpdir } = await import('node:os');
       const path = await import('node:path');
 
@@ -6058,11 +6057,16 @@ describe('AuthService session approval boundary', () => {
           assertVerifiedMigrationInventory(src, dst, {
             allowMissingInTarget: false,
           }),
-        ).toThrow(/Missing verified migration in workdir at handoff: 002_new\.sql/);
+        ).toThrow(
+          /Missing verified migration in workdir at handoff: 002_new\.sql/,
+        );
 
         // Extra file in reused workdir must be rejected even when allowMissingInTarget is true
         writeFileSync(path.join(dst, '002_new.sql'), 'SELECT 2;');
-        writeFileSync(path.join(dst, '099_unverified.sql'), 'DROP TABLE users;');
+        writeFileSync(
+          path.join(dst, '099_unverified.sql'),
+          'DROP TABLE users;',
+        );
         expect(() =>
           assertVerifiedMigrationInventory(src, dst, {
             allowMissingInTarget: true,

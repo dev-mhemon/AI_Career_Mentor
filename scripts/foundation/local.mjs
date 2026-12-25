@@ -9,7 +9,9 @@ import {
   existsSync,
   readdirSync,
   rmSync,
-  statSync,
+  openSync,
+  fstatSync,
+  closeSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -288,17 +290,46 @@ const run = (args, privateLog) => {
 export const SUPABASE_START_EXCLUDES =
   "realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor";
 
+function readRegularFileSync(filePath, entryName) {
+  let fd;
+  try {
+    fd = openSync(filePath, "r");
+  } catch (err) {
+    if (err?.code === "EISDIR") {
+      throw Error(
+        `Existing migration entry is not a regular file: ${entryName}`,
+      );
+    }
+    throw err;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) {
+      throw Error(
+        `Existing migration entry is not a regular file: ${entryName}`,
+      );
+    }
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function assertVerifiedMigrationInventory(
   sourceDir,
   targetDir,
   { allowMissingInTarget = false } = {},
 ) {
   const sourceEntries = readdirSync(sourceDir).sort();
-  if (!existsSync(targetDir)) {
-    if (allowMissingInTarget) return;
-    throw Error("Missing local migrations directory at handoff");
+  let targetEntries;
+  try {
+    targetEntries = readdirSync(targetDir).sort();
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      if (allowMissingInTarget) return;
+      throw Error("Missing local migrations directory at handoff");
+    }
+    throw err;
   }
-  const targetEntries = readdirSync(targetDir).sort();
   const sourceSet = new Set(sourceEntries);
   const unexpected = targetEntries.filter((entry) => !sourceSet.has(entry));
   if (unexpected.length > 0) {
@@ -316,12 +347,9 @@ export function assertVerifiedMigrationInventory(
         `Missing verified migration in workdir at handoff: ${entry}`,
       );
     }
-    if (!statSync(srcPath).isFile() || !statSync(dstPath).isFile()) {
-      throw Error(
-        `Existing migration entry is not a regular file: ${entry}`,
-      );
-    }
-    if (!readFileSync(dstPath).equals(readFileSync(srcPath))) {
+    const dstBytes = readRegularFileSync(dstPath, entry);
+    const srcBytes = readRegularFileSync(srcPath, entry);
+    if (!dstBytes.equals(srcBytes)) {
       throw Error(
         "Existing migration checksum differs; preserve history and use a reviewed new version",
       );
