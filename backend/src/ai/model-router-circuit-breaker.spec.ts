@@ -670,27 +670,60 @@ describe('ModelRouterService & CircuitBreakerService (Approval Gate, Fallback & 
       PRIMARY_MODEL_ID,
     ]);
 
-    // 3. Fully configured AI_OPENAI_COMPAT_* in NODE_ENV=production includes verified_free fallback at rank 10
-    const configuredProdRouter = new ModelRouterService(
+    // 3. Unapproved paid endpoint/model (e.g. https://api.openai.com/v1 + gpt-4o-mini) MUST be skipped
+    const unapprovedPaidCompatRouter = new ModelRouterService(
       databaseMock,
       circuitBreaker,
       new ConfigService({
         NODE_ENV: 'production',
         AI_EXECUTION_MODE: 'real_user',
-        AI_OPENAI_COMPAT_API_KEY: 'csk-prod-key',
-        AI_OPENAI_COMPAT_BASE_URL: 'https://api.cerebras.ai/v1',
-        AI_OPENAI_COMPAT_MODEL: 'llama3.1-8b',
+        AI_OPENAI_COMPAT_API_KEY: 'sk-paid-key',
+        AI_OPENAI_COMPAT_BASE_URL: 'https://api.openai.com/v1',
+        AI_OPENAI_COMPAT_MODEL: 'gpt-4o-mini',
       }),
     );
-    const routeWhenConfigured = await configuredProdRouter.selectCandidates(
-      'mentor_chat',
-      'real_user',
-    );
-    expect(routeWhenConfigured.candidates.map((m) => m.id)).toEqual([
+    const routeWhenUnapproved =
+      await unapprovedPaidCompatRouter.selectCandidates(
+        'mentor_chat',
+        'real_user',
+      );
+    expect(routeWhenUnapproved.candidates.map((m) => m.id)).toEqual([
       PRIMARY_MODEL_ID,
-      compatFallback.id,
     ]);
-    expect(routeWhenConfigured.totalApprovedCount).toBe(2);
-    expect(routeWhenConfigured.unverifiedPricingSkippedCount).toBe(0);
+    expect(routeWhenUnapproved.totalApprovedCount).toBe(1);
+
+    // 4. Approved Cerebras & Groq free-tier bindings in NODE_ENV=production include verified_free fallback at rank 10
+    for (const approved of [
+      {
+        baseUrl: 'https://api.cerebras.ai/v1',
+        model: 'llama3.1-8b',
+      },
+      {
+        baseUrl: 'https://api.groq.com/openai/v1',
+        model: 'llama-3.3-70b-versatile',
+      },
+    ]) {
+      const configuredProdRouter = new ModelRouterService(
+        databaseMock,
+        circuitBreaker,
+        new ConfigService({
+          NODE_ENV: 'production',
+          AI_EXECUTION_MODE: 'real_user',
+          AI_OPENAI_COMPAT_API_KEY: 'compat-free-key',
+          AI_OPENAI_COMPAT_BASE_URL: approved.baseUrl,
+          AI_OPENAI_COMPAT_MODEL: approved.model,
+        }),
+      );
+      const routeWhenConfigured = await configuredProdRouter.selectCandidates(
+        'mentor_chat',
+        'real_user',
+      );
+      expect(routeWhenConfigured.candidates.map((m) => m.id)).toEqual([
+        PRIMARY_MODEL_ID,
+        compatFallback.id,
+      ]);
+      expect(routeWhenConfigured.totalApprovedCount).toBe(2);
+      expect(routeWhenConfigured.unverifiedPricingSkippedCount).toBe(0);
+    }
   });
 });

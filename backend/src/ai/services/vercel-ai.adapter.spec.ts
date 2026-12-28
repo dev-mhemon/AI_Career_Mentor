@@ -839,6 +839,60 @@ describe('VercelAiProviderAdapter (C08 D-AI-01 Vercel AI SDK + @ai-sdk/google)',
     expect(result.usageVerified).toBe(true);
   });
 
+  it('rejects unapproved paid openai_compatible endpoints/models (e.g. api.openai.com + gpt-4o-mini) fail-closed at dispatch time without instantiating SDK client', async () => {
+    const unapprovedConfigs = [
+      {
+        openaiCompatApiKey: 'sk-paid-openai-key',
+        openaiCompatBaseUrl: 'https://api.openai.com/v1',
+        openaiCompatModel: 'gpt-4o-mini',
+      },
+      {
+        openaiCompatApiKey: 'csk-key',
+        openaiCompatBaseUrl: 'https://api.cerebras.ai/v1',
+        openaiCompatModel: 'gpt-4o-mini',
+      },
+      {
+        openaiCompatApiKey: 'gsk-key',
+        openaiCompatBaseUrl: 'https://api.groq.com/openai/v1',
+        openaiCompatModel: 'llama3.1-8b',
+      },
+    ];
+
+    for (const cfg of unapprovedConfigs) {
+      createOpenAiMock.mockClear();
+      generateTextMock.mockClear();
+      const adapter = new VercelAiProviderAdapter({
+        ...cfg,
+        allowedMode: 'real_user',
+      });
+      // Unapproved endpoint/model MUST NOT even initialize createOpenAI
+      expect(createOpenAiMock).not.toHaveBeenCalled();
+
+      await expect(
+        adapter.invoke(
+          makeRequest({
+            task: 'mentor_chat',
+            outputSchemaId: 'mentor_chat.v1',
+            model: makeModel('openai-compat-free-fallback', 10, {
+              provider_key: 'openai_compatible',
+              input_price_per_m_units: 0,
+              output_price_per_m_units: 0,
+              pricing_status: 'verified_free',
+              real_user_data_approved: true,
+            }),
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: 'ProviderInvocationError',
+        kind: 'policy_rejected',
+        classification: 'policy_rejected',
+        billingOutcome: 'pre_dispatch_non_billable',
+        providerScoped: true,
+      });
+      expect(generateTextMock).not.toHaveBeenCalled();
+    }
+  });
+
   it('refuses openai_compatible dispatch when compat config is incomplete and preserves 429/503 error classification', async () => {
     const warnSpy = vi
       .spyOn(Logger.prototype, 'warn')
@@ -1037,7 +1091,7 @@ describe('AiModule Vercel AI SDK provider wiring', () => {
     expect(adapter).toBeInstanceOf(UnconfiguredRealUserProviderAdapter);
   });
 
-  it('injects VercelAiProviderAdapter when AI_OPENAI_COMPAT_* env vars are fully configured in real_user mode', async () => {
+  it('injects VercelAiProviderAdapter when AI_OPENAI_COMPAT_* env vars match an approved free-tier binding and fails closed for unapproved endpoints', async () => {
     createOpenAiMock.mockClear();
     const adapter = await compileAdapterForConfig({
       AI_EXECUTION_MODE: 'real_user',
@@ -1050,6 +1104,18 @@ describe('AiModule Vercel AI SDK provider wiring', () => {
       apiKey: 'csk-module-key',
       baseURL: 'https://api.cerebras.ai/v1',
     });
+
+    createOpenAiMock.mockClear();
+    const rejectedPaidCompat = await compileAdapterForConfig({
+      AI_EXECUTION_MODE: 'real_user',
+      AI_OPENAI_COMPAT_API_KEY: 'sk-paid-openai-key',
+      AI_OPENAI_COMPAT_BASE_URL: 'https://api.openai.com/v1',
+      AI_OPENAI_COMPAT_MODEL: 'gpt-4o-mini',
+    });
+    expect(rejectedPaidCompat).toBeInstanceOf(
+      UnconfiguredRealUserProviderAdapter,
+    );
+    expect(createOpenAiMock).not.toHaveBeenCalled();
   });
 
   it('binds UnconfiguredSyntheticLiveProviderAdapter fail-closed in synthetic_live mode when credentials are missing', async () => {

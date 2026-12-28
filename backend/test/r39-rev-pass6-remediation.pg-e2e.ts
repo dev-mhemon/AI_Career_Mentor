@@ -200,6 +200,14 @@ describe('R39-REV Pass-6 — Production-Path PostgreSQL Concurrency, C08 Exempti
       ),
       'utf8',
     );
+  const readRollback030 = () =>
+    readFileSync(
+      resolve(
+        process.cwd(),
+        '../supabase/rollbacks/030_r39_zero_cost_remediation_down.sql',
+      ),
+      'utf8',
+    );
   const readMigration031 = () =>
     readFileSync(
       resolve(
@@ -208,11 +216,11 @@ describe('R39-REV Pass-6 — Production-Path PostgreSQL Concurrency, C08 Exempti
       ),
       'utf8',
     );
-  const readRollback030 = () =>
+  const readRollback031 = () =>
     readFileSync(
       resolve(
         process.cwd(),
-        '../supabase/rollbacks/030_r39_zero_cost_remediation_down.sql',
+        '../supabase/rollbacks/031_ai_free_tier_fallback_and_pricing_down.sql',
       ),
       'utf8',
     );
@@ -224,17 +232,6 @@ describe('R39-REV Pass-6 — Production-Path PostgreSQL Concurrency, C08 Exempti
       new ConfigService({ NODE_ENV: 'test', AI_QUOTA_CACHE_TTL_MS: '50' }),
       metrics,
       activePass6TestRegistry,
-    );
-    // Isolate this test suite to its single calibrated verified model (excluding migration-031 models
-    // so ModelRouterService routes deterministically and Case B counts exactly 1 provenance row).
-    await dataSource.query(
-      `UPDATE public.ai_models
-          SET pricing_status = 'unknown',
-              pricing_verified_at = NULL,
-              pricing_source = NULL
-        WHERE provider_key <> 'synthetic'
-          AND id <> $1::uuid`,
-      [MODEL_ID],
     );
     const rows = (await dataSource.query(
       `INSERT INTO public.ai_models (
@@ -407,7 +404,6 @@ describe('R39-REV Pass-6 — Production-Path PostgreSQL Concurrency, C08 Exempti
       await dataSource
         .query(`DELETE FROM public.ai_models WHERE id = $1::uuid`, [MODEL_ID])
         .catch(() => undefined);
-      await dataSource.query(readMigration031()).catch(() => undefined);
       await dataSource.destroy();
     }
     if (adminDs?.isInitialized) {
@@ -792,39 +788,43 @@ describe('R39-REV Pass-6 — Production-Path PostgreSQL Concurrency, C08 Exempti
       }
     };
 
-    // ---- CASE B: Verified pricing exists -> Rollback REJECTED, provenance & schema intact ----
-    await resetCleanState(1.0);
-    verifiedModel = await seedVerifiedModel(50.0);
-    await expect(runRollbackAsAdmin()).rejects.toThrow(
-      /ROLLBACK_BLOCKED_DATA_PRESERVATION.*ai_models_pricing_provenance=1/,
-    );
-    const caseBModel = (await dataSource.query(
-      `SELECT pricing_status, pricing_source, pricing_verified_at IS NOT NULL AS has_date
+    // Roll back migration 031 before exercising 030_down.sql so Case B tests ONLY verifiedModel (count = 1),
+    // and reapply migration 031 in finally to restore the disposable DB state cleanly.
+    await adminDs.query(readRollback031());
+    try {
+      // ---- CASE B: Verified pricing exists -> Rollback REJECTED, provenance & schema intact ----
+      await resetCleanState(1.0);
+      verifiedModel = await seedVerifiedModel(50.0);
+      await expect(runRollbackAsAdmin()).rejects.toThrow(
+        /ROLLBACK_BLOCKED_DATA_PRESERVATION.*ai_models_pricing_provenance=1/,
+      );
+      const caseBModel = (await dataSource.query(
+        `SELECT pricing_status, pricing_source, pricing_verified_at IS NOT NULL AS has_date
          FROM public.ai_models WHERE id = $1::uuid`,
-      [MODEL_ID],
-    )) as Array<{
-      pricing_status: string;
-      pricing_source: string;
-      has_date: boolean;
-    }>;
-    expect(caseBModel[0]).toEqual({
-      pricing_status: 'verified',
-      pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
-      has_date: true,
-    });
+        [MODEL_ID],
+      )) as Array<{
+        pricing_status: string;
+        pricing_source: string;
+        has_date: boolean;
+      }>;
+      expect(caseBModel[0]).toEqual({
+        pricing_status: 'verified',
+        pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
+        has_date: true,
+      });
 
-    // Clear verified pricing provenance so only breach evidence exists for Case C
-    await dataSource.query(
-      `UPDATE public.ai_models
+      // Clear verified pricing provenance so only breach evidence exists for Case C
+      await dataSource.query(
+        `UPDATE public.ai_models
           SET pricing_status = 'unknown',
               pricing_verified_at = NULL,
               pricing_source = NULL
         WHERE provider_key <> 'synthetic'`,
-    );
+      );
 
-    // ---- CASE C: Active breach evidence exists -> Rollback REJECTED, breach & schema intact ----
-    await dataSource.query(
-      `UPDATE private.ai_budget_state
+      // ---- CASE C: Active breach evidence exists -> Rollback REJECTED, breach & schema intact ----
+      await dataSource.query(
+        `UPDATE private.ai_budget_state
           SET breached_at = now(),
               breach_reason = 'actual_cost_exceeded_reservation',
               breach_period_day = (now() AT TIME ZONE 'UTC')::date,
@@ -833,152 +833,152 @@ describe('R39-REV Pass-6 — Production-Path PostgreSQL Concurrency, C08 Exempti
               cleared_at = NULL,
               cleared_by = NULL
         WHERE id = 'global'`,
-    );
-    await expect(runRollbackAsAdmin()).rejects.toThrow(
-      /ROLLBACK_BLOCKED_DATA_PRESERVATION.*ai_budget_state_breaches=1/,
-    );
-    const caseCBreach = await quotaGuard.getBudgetBreachState();
-    expect(caseCBreach.active).toBe(true);
-    expect(caseCBreach.breachAttemptKey).toBe('p6-case-c-breach');
-    expect(caseCBreach.breachOverrunUsd).toBeCloseTo(0.42, 6);
+      );
+      await expect(runRollbackAsAdmin()).rejects.toThrow(
+        /ROLLBACK_BLOCKED_DATA_PRESERVATION.*ai_budget_state_breaches=1/,
+      );
+      const caseCBreach = await quotaGuard.getBudgetBreachState();
+      expect(caseCBreach.active).toBe(true);
+      expect(caseCBreach.breachAttemptKey).toBe('p6-case-c-breach');
+      expect(caseCBreach.breachOverrunUsd).toBeCloseTo(0.42, 6);
 
-    // Clear breach evidence so DB has zero protected evidence for Case A
-    await resetCleanState(1.0);
+      // Clear breach evidence so DB has zero protected evidence for Case A
+      await resetCleanState(1.0);
 
-    // ---- CASE A: No protected evidence -> Rollback PASSES, schema verified, cleanly reapplied ----
-    await runRollbackAsAdmin();
-    const afterRollbackCols = (await dataSource.query(
-      `SELECT column_name
+      // ---- CASE A: No protected evidence -> Rollback PASSES, schema verified, cleanly reapplied ----
+      await runRollbackAsAdmin();
+      const afterRollbackCols = (await dataSource.query(
+        `SELECT column_name
          FROM information_schema.columns
         WHERE table_schema = 'public'
           AND table_name = 'ai_models'
           AND column_name IN ('pricing_status', 'pricing_verified_at', 'pricing_source')`,
-    )) as Array<{ column_name: string }>;
-    expect(afterRollbackCols).toHaveLength(0);
-    const budgetStateReg = (await dataSource.query(
-      `SELECT to_regclass('private.ai_budget_state') AS reg`,
-    )) as Array<{ reg: string | null }>;
-    expect(budgetStateReg[0]!.reg).toBeNull();
+      )) as Array<{ column_name: string }>;
+      expect(afterRollbackCols).toHaveLength(0);
+      const budgetStateReg = (await dataSource.query(
+        `SELECT to_regclass('private.ai_budget_state') AS reg`,
+      )) as Array<{ reg: string | null }>;
+      expect(budgetStateReg[0]!.reg).toBeNull();
 
-    // Cleanly reapply migration 030 before Cases D & E
-    const reapplyQr = adminDs.createQueryRunner();
-    await reapplyQr.connect();
-    try {
-      await reapplyQr.query(migrationSql);
-    } finally {
-      await reapplyQr.release();
-    }
-
-    // ---- CASE D: Concurrent pricing modification with REAL pg_stat_activity + pg_locks proof ----
-    {
-      const sessionA = dataSource.createQueryRunner();
-      const sessionB = adminDs.createQueryRunner();
-      await sessionA.connect();
-      await sessionB.connect();
-
+      // Cleanly reapply migration 030 before Cases D & E
+      const reapplyQr = adminDs.createQueryRunner();
+      await reapplyQr.connect();
       try {
-        const [{ pid: pidA }] = (await sessionA.query(
-          'SELECT pg_backend_pid()::int AS pid',
-        )) as Array<{ pid: number }>;
-        const [{ pid: pidB }] = (await sessionB.query(
-          'SELECT pg_backend_pid()::int AS pid',
-        )) as Array<{ pid: number }>;
+        await reapplyQr.query(migrationSql);
+      } finally {
+        await reapplyQr.release();
+      }
 
-        // Session A acquires ROW EXCLUSIVE lock on public.ai_models by writing verified pricing
-        await sessionA.query('BEGIN');
-        await sessionA.query(
-          `UPDATE public.ai_models
+      // ---- CASE D: Concurrent pricing modification with REAL pg_stat_activity + pg_locks proof ----
+      {
+        const sessionA = dataSource.createQueryRunner();
+        const sessionB = adminDs.createQueryRunner();
+        await sessionA.connect();
+        await sessionB.connect();
+
+        try {
+          const [{ pid: pidA }] = (await sessionA.query(
+            'SELECT pg_backend_pid()::int AS pid',
+          )) as Array<{ pid: number }>;
+          const [{ pid: pidB }] = (await sessionB.query(
+            'SELECT pg_backend_pid()::int AS pid',
+          )) as Array<{ pid: number }>;
+
+          // Session A acquires ROW EXCLUSIVE lock on public.ai_models by writing verified pricing
+          await sessionA.query('BEGIN');
+          await sessionA.query(
+            `UPDATE public.ai_models
               SET pricing_status = 'verified',
                   pricing_verified_at = now(),
                   pricing_source = 'https://ai.google.dev/gemini-api/docs/pricing'
             WHERE id = $1::uuid`,
-          [MODEL_ID],
-        );
+            [MODEL_ID],
+          );
 
-        // Session B launches actual rollback script -> MUST block waiting for AccessExclusiveLock on public.ai_models
-        const rollbackPromise = sessionB.query(rollbackSql).then(
-          () => ({ ok: true as const, err: null }),
-          (err: unknown) => ({ ok: false as const, err }),
-        );
+          // Session B launches actual rollback script -> MUST block waiting for AccessExclusiveLock on public.ai_models
+          const rollbackPromise = sessionB.query(rollbackSql).then(
+            () => ({ ok: true as const, err: null }),
+            (err: unknown) => ({ ok: false as const, err }),
+          );
 
-        const obsD = await waitForObservedPostgresLockWait(adminDs, {
-          caseLabel: 'Case-D-Concurrent-Pricing-Modification',
-          schemaName: 'public',
-          tableName: 'ai_models',
-          holderPid: pidA,
-          waiterPid: pidB,
-          expectedWaiterMode: 'AccessExclusiveLock',
-        });
-        expect(obsD.holderGranted).toBe(true);
-        expect(obsD.waiterGranted).toBe(false);
-        expect(obsD.waiterLockMode).toBe('AccessExclusiveLock');
-        expect(obsD.waiterWaitEventType).toBe('Lock');
-        expect(obsD.blockingPids).toContain(pidA);
+          const obsD = await waitForObservedPostgresLockWait(adminDs, {
+            caseLabel: 'Case-D-Concurrent-Pricing-Modification',
+            schemaName: 'public',
+            tableName: 'ai_models',
+            holderPid: pidA,
+            waiterPid: pidB,
+            expectedWaiterMode: 'AccessExclusiveLock',
+          });
+          expect(obsD.holderGranted).toBe(true);
+          expect(obsD.waiterGranted).toBe(false);
+          expect(obsD.waiterLockMode).toBe('AccessExclusiveLock');
+          expect(obsD.waiterWaitEventType).toBe('Lock');
+          expect(obsD.blockingPids).toContain(pidA);
 
-        // Session A commits -> Session B resumes, sees committed verified pricing, and ABORTS rollback
-        await sessionA.query('COMMIT');
-        const rollbackRes = await rollbackPromise;
-        await sessionB.query('ROLLBACK').catch(() => undefined);
+          // Session A commits -> Session B resumes, sees committed verified pricing, and ABORTS rollback
+          await sessionA.query('COMMIT');
+          const rollbackRes = await rollbackPromise;
+          await sessionB.query('ROLLBACK').catch(() => undefined);
 
-        expect(rollbackRes.ok).toBe(false);
-        expect(
-          String((rollbackRes.err as Error)?.message ?? rollbackRes.err),
-        ).toMatch(
-          /ROLLBACK_BLOCKED_DATA_PRESERVATION.*ai_models_pricing_provenance=1/,
-        );
+          expect(rollbackRes.ok).toBe(false);
+          expect(
+            String((rollbackRes.err as Error)?.message ?? rollbackRes.err),
+          ).toMatch(
+            /ROLLBACK_BLOCKED_DATA_PRESERVATION.*ai_models_pricing_provenance=1/,
+          );
 
-        const preserved = (await dataSource.query(
-          `SELECT pricing_status, pricing_source FROM public.ai_models WHERE id = $1::uuid`,
-          [MODEL_ID],
-        )) as Array<{ pricing_status: string; pricing_source: string }>;
-        expect(preserved[0]).toEqual({
-          pricing_status: 'verified',
-          pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
-        });
+          const preserved = (await dataSource.query(
+            `SELECT pricing_status, pricing_source FROM public.ai_models WHERE id = $1::uuid`,
+            [MODEL_ID],
+          )) as Array<{ pricing_status: string; pricing_source: string }>;
+          expect(preserved[0]).toEqual({
+            pricing_status: 'verified',
+            pricing_source: 'https://ai.google.dev/gemini-api/docs/pricing',
+          });
 
-        console.log(
-          `[PASS6-PG-LOCK-EVIDENCE] ${JSON.stringify({
-            ...obsD,
-            finalOutcome: 'ROLLBACK_BLOCKED_DATA_PRESERVATION',
-            preservedPricingStatus: preserved[0]!.pricing_status,
-          })}`,
-        );
-      } finally {
-        await sessionA.query('ROLLBACK').catch(() => undefined);
-        await sessionB.query('ROLLBACK').catch(() => undefined);
-        await sessionA.release();
-        await sessionB.release();
+          console.log(
+            `[PASS6-PG-LOCK-EVIDENCE] ${JSON.stringify({
+              ...obsD,
+              finalOutcome: 'ROLLBACK_BLOCKED_DATA_PRESERVATION',
+              preservedPricingStatus: preserved[0]!.pricing_status,
+            })}`,
+          );
+        } finally {
+          await sessionA.query('ROLLBACK').catch(() => undefined);
+          await sessionB.query('ROLLBACK').catch(() => undefined);
+          await sessionA.release();
+          await sessionB.release();
+        }
       }
-    }
 
-    // Clear pricing provenance so ONLY concurrent breach modification is tested in Case E
-    await dataSource.query(
-      `UPDATE public.ai_models
+      // Clear pricing provenance so ONLY concurrent breach modification is tested in Case E
+      await dataSource.query(
+        `UPDATE public.ai_models
           SET pricing_status = 'unknown',
               pricing_verified_at = NULL,
               pricing_source = NULL
         WHERE provider_key <> 'synthetic'`,
-    );
+      );
 
-    // ---- CASE E: Concurrent breach-state modification with REAL pg_stat_activity + pg_locks proof ----
-    {
-      const sessionA = dataSource.createQueryRunner();
-      const sessionB = adminDs.createQueryRunner();
-      await sessionA.connect();
-      await sessionB.connect();
+      // ---- CASE E: Concurrent breach-state modification with REAL pg_stat_activity + pg_locks proof ----
+      {
+        const sessionA = dataSource.createQueryRunner();
+        const sessionB = adminDs.createQueryRunner();
+        await sessionA.connect();
+        await sessionB.connect();
 
-      try {
-        const [{ pid: pidA }] = (await sessionA.query(
-          'SELECT pg_backend_pid()::int AS pid',
-        )) as Array<{ pid: number }>;
-        const [{ pid: pidB }] = (await sessionB.query(
-          'SELECT pg_backend_pid()::int AS pid',
-        )) as Array<{ pid: number }>;
+        try {
+          const [{ pid: pidA }] = (await sessionA.query(
+            'SELECT pg_backend_pid()::int AS pid',
+          )) as Array<{ pid: number }>;
+          const [{ pid: pidB }] = (await sessionB.query(
+            'SELECT pg_backend_pid()::int AS pid',
+          )) as Array<{ pid: number }>;
 
-        // Session A acquires ROW EXCLUSIVE lock on private.ai_budget_state by writing active breach
-        await sessionA.query('BEGIN');
-        await sessionA.query(
-          `UPDATE private.ai_budget_state
+          // Session A acquires ROW EXCLUSIVE lock on private.ai_budget_state by writing active breach
+          await sessionA.query('BEGIN');
+          await sessionA.query(
+            `UPDATE private.ai_budget_state
               SET breached_at = now(),
                   breach_reason = 'actual_cost_exceeded_reservation',
                   breach_period_day = (now() AT TIME ZONE 'UTC')::date,
@@ -987,60 +987,63 @@ describe('R39-REV Pass-6 — Production-Path PostgreSQL Concurrency, C08 Exempti
                   cleared_at = NULL,
                   cleared_by = NULL
             WHERE id = 'global'`,
-        );
+          );
 
-        // Session B launches actual rollback script -> MUST block waiting for AccessExclusiveLock on private.ai_budget_state
-        const rollbackPromise = sessionB.query(rollbackSql).then(
-          () => ({ ok: true as const, err: null }),
-          (err: unknown) => ({ ok: false as const, err }),
-        );
+          // Session B launches actual rollback script -> MUST block waiting for AccessExclusiveLock on private.ai_budget_state
+          const rollbackPromise = sessionB.query(rollbackSql).then(
+            () => ({ ok: true as const, err: null }),
+            (err: unknown) => ({ ok: false as const, err }),
+          );
 
-        const obsE = await waitForObservedPostgresLockWait(adminDs, {
-          caseLabel: 'Case-E-Concurrent-Breach-State-Modification',
-          schemaName: 'private',
-          tableName: 'ai_budget_state',
-          holderPid: pidA,
-          waiterPid: pidB,
-          expectedWaiterMode: 'AccessExclusiveLock',
-        });
-        expect(obsE.holderGranted).toBe(true);
-        expect(obsE.waiterGranted).toBe(false);
-        expect(obsE.waiterLockMode).toBe('AccessExclusiveLock');
-        expect(obsE.waiterWaitEventType).toBe('Lock');
-        expect(obsE.blockingPids).toContain(pidA);
+          const obsE = await waitForObservedPostgresLockWait(adminDs, {
+            caseLabel: 'Case-E-Concurrent-Breach-State-Modification',
+            schemaName: 'private',
+            tableName: 'ai_budget_state',
+            holderPid: pidA,
+            waiterPid: pidB,
+            expectedWaiterMode: 'AccessExclusiveLock',
+          });
+          expect(obsE.holderGranted).toBe(true);
+          expect(obsE.waiterGranted).toBe(false);
+          expect(obsE.waiterLockMode).toBe('AccessExclusiveLock');
+          expect(obsE.waiterWaitEventType).toBe('Lock');
+          expect(obsE.blockingPids).toContain(pidA);
 
-        // Session A commits -> Session B resumes, sees committed active breach, and ABORTS rollback
-        await sessionA.query('COMMIT');
-        const rollbackRes = await rollbackPromise;
-        await sessionB.query('ROLLBACK').catch(() => undefined);
+          // Session A commits -> Session B resumes, sees committed active breach, and ABORTS rollback
+          await sessionA.query('COMMIT');
+          const rollbackRes = await rollbackPromise;
+          await sessionB.query('ROLLBACK').catch(() => undefined);
 
-        expect(rollbackRes.ok).toBe(false);
-        expect(
-          String((rollbackRes.err as Error)?.message ?? rollbackRes.err),
-        ).toMatch(
-          /ROLLBACK_BLOCKED_DATA_PRESERVATION.*ai_budget_state_breaches=1/,
-        );
+          expect(rollbackRes.ok).toBe(false);
+          expect(
+            String((rollbackRes.err as Error)?.message ?? rollbackRes.err),
+          ).toMatch(
+            /ROLLBACK_BLOCKED_DATA_PRESERVATION.*ai_budget_state_breaches=1/,
+          );
 
-        const preservedBreach = await quotaGuard.getBudgetBreachState();
-        expect(preservedBreach.active).toBe(true);
-        expect(preservedBreach.breachAttemptKey).toBe(
-          'p6-case-e-concurrent-breach',
-        );
-        expect(preservedBreach.breachOverrunUsd).toBeCloseTo(0.65, 6);
+          const preservedBreach = await quotaGuard.getBudgetBreachState();
+          expect(preservedBreach.active).toBe(true);
+          expect(preservedBreach.breachAttemptKey).toBe(
+            'p6-case-e-concurrent-breach',
+          );
+          expect(preservedBreach.breachOverrunUsd).toBeCloseTo(0.65, 6);
 
-        console.log(
-          `[PASS6-PG-LOCK-EVIDENCE] ${JSON.stringify({
-            ...obsE,
-            finalOutcome: 'ROLLBACK_BLOCKED_DATA_PRESERVATION',
-            preservedBreachAttemptKey: preservedBreach.breachAttemptKey,
-          })}`,
-        );
-      } finally {
-        await sessionA.query('ROLLBACK').catch(() => undefined);
-        await sessionB.query('ROLLBACK').catch(() => undefined);
-        await sessionA.release();
-        await sessionB.release();
+          console.log(
+            `[PASS6-PG-LOCK-EVIDENCE] ${JSON.stringify({
+              ...obsE,
+              finalOutcome: 'ROLLBACK_BLOCKED_DATA_PRESERVATION',
+              preservedBreachAttemptKey: preservedBreach.breachAttemptKey,
+            })}`,
+          );
+        } finally {
+          await sessionA.query('ROLLBACK').catch(() => undefined);
+          await sessionB.query('ROLLBACK').catch(() => undefined);
+          await sessionA.release();
+          await sessionB.release();
+        }
       }
+    } finally {
+      await adminDs.query(readMigration031()).catch(() => undefined);
     }
   });
 });

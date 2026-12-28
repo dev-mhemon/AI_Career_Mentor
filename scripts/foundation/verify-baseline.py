@@ -38,9 +38,9 @@ extensions=[
  {'kind':'tests','path':'supabase/tests/database/009_r37_wave4_security.test.sql','bytes':9783,'sha256':'a116f48d38a5b40d4006d9d01a0db66de25b2b93cd8cbc8319045468902a016c'},
  {'kind':'forward','path':'supabase/migrations/030_r39_zero_cost_remediation.sql','bytes':22593,'sha256':'7da7505f4b4692944279e2cbc282030cca30d0723d321e3ac2fac660d377602f'},
  {'kind':'down','path':'supabase/rollbacks/030_r39_zero_cost_remediation_down.sql','bytes':12636,'sha256':'ac1d230c65c9c31cf29e7a3e24269cbf55e7a634a552aa4c421c0f352a2b8695'},
- {'kind':'tests','path':'supabase/tests/database/010_r39_zero_cost_remediation.test.sql','bytes':19754,'sha256':'8e45a142ffbbb617319bd9550360063b2cff1e9f4f1e4c89c2bc249c1ea666d0'},
- {'kind':'forward','path':'supabase/migrations/031_ai_free_tier_fallback_and_pricing.sql','bytes':3773,'sha256':'5fedcabca3c62c7c713b1bf3adec849495063c5611fab78684cd713be56c0a99'},
- {'kind':'down','path':'supabase/rollbacks/031_ai_free_tier_fallback_and_pricing_down.sql','bytes':2006,'sha256':'88e157c69c55017e001e73ee8d9161d43050170d0ec539f6422e034cc1958adb'},
+ {'kind':'tests','path':'supabase/tests/database/010_r39_zero_cost_remediation.test.sql','bytes':19603,'sha256':'af0bb591db46cbdaee3bb39171b09cd06c843ee286c044dbb5c1d1a16996e801'},
+ {'kind':'forward','path':'supabase/migrations/031_ai_free_tier_fallback_and_pricing.sql','bytes':1742,'sha256':'ba4b0634dbea58b710f4607b8c85368446f24bf7375c8bee7f4201130cdbaeec'},
+ {'kind':'down','path':'supabase/rollbacks/031_ai_free_tier_fallback_and_pricing_down.sql','bytes':1567,'sha256':'193723ee1e1b7eec386b768bc636f6de6afcc5ccc6ab3be7b0494fc6d9ee290e'},
 ]
 for f in extensions: check(root/f['path'],f)
 def paths(folder):

@@ -127,13 +127,13 @@ describe('P4-008 — Real Application-Level PostgreSQL Financial, Concurrency & 
               pricing_status, approved_tasks::text[] AS approved_tasks,
               real_user_data_approved, fallback_rank, is_active
          FROM public.ai_models
-        WHERE provider_key = 'google'
-          AND model_identifier = 'gemini-3.8-flash'
-          AND is_active = true
+        WHERE provider_key = 'google' AND is_active = true
+        ORDER BY fallback_rank ASC
         LIMIT 1`,
     )) as AiModelRecord[];
     expect(modelRows[0]).toBeDefined();
-    expect(['unknown', 'verified']).toContain(modelRows[0]!.pricing_status);
+    // P5-004: Legacy seeded Gemini models remain 'unknown' until explicitly owner-verified.
+    expect(modelRows[0]!.pricing_status).toBe('unknown');
     seededModel = {
       ...modelRows[0]!,
       pricing_status: 'verified',

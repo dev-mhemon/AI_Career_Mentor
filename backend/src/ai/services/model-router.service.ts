@@ -45,6 +45,7 @@ export class ModelRouterService {
   private readonly defaultMode: AiExecutionMode;
   private readonly isProduction: boolean;
   private readonly openaiCompatConfigured: boolean;
+  private readonly openaiCompatLogicalModelId: string | null;
   private readonly trustedPricingRegistry: TrustedPricingRegistry;
 
   constructor(
@@ -58,8 +59,12 @@ export class ModelRouterService {
   ) {
     const configSource = configService ?? process.env;
     this.isProduction = isProductionEnvironment(configSource);
+    const compatCfg = readOpenAiCompatibleProviderConfiguration(configSource);
     this.openaiCompatConfigured =
-      readOpenAiCompatibleProviderConfiguration(configSource).configured;
+      compatCfg.configured &&
+      Boolean(compatCfg.approvedBinding?.realUserDataApproved);
+    this.openaiCompatLogicalModelId =
+      compatCfg.approvedBinding?.logicalModelIdentifier ?? null;
     this.trustedPricingRegistry =
       this.isProduction || !trustedPricingRegistry
         ? DEFAULT_TRUSTED_PRICING_REGISTRY
@@ -217,7 +222,8 @@ export class ModelRouterService {
 
         if (
           row.provider_key === 'openai_compatible' &&
-          !this.openaiCompatConfigured
+          (!this.openaiCompatConfigured ||
+            row.model_identifier !== this.openaiCompatLogicalModelId)
         ) {
           return false;
         }

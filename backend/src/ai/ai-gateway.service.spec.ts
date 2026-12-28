@@ -1619,7 +1619,7 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
     ]);
   });
 
-  it('blocks 503 ambiguous fallback by default (AI_ALLOW_AMBIGUOUS_FALLBACK=false) and safely releases reservation to fall back across Gemini -> openai_compatible when AI_ALLOW_AMBIGUOUS_FALLBACK=true', async () => {
+  it('enforces paid billing_unknown retention under AI_ALLOW_AMBIGUOUS_FALLBACK=true (never releases paid reservations or dispatches a second paid model) while allowing verified_free fallback and verified_free ambiguous release', async () => {
     const geminiPrimary: AiModelRecord = {
       id: '22222222-2222-4222-8222-222222222201',
       provider_key: 'google',
@@ -1667,7 +1667,11 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
       is_active: true,
     };
 
-    const buildStatefulGateway = (allowAmbiguousFallback: boolean) => {
+    const buildStatefulGateway = (opts: {
+      allowAmbiguousFallback: boolean;
+      models: AiModelRecord[];
+      invokeHandler: ProviderAdapter['invoke'];
+    }) => {
       const reservations = new Map<
         string,
         {
@@ -1734,19 +1738,21 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
             : [];
         }
         if (sql.includes('FROM public.ai_models')) {
-          return [geminiPrimary, geminiSecondary, compatFallback];
+          return opts.models;
         }
         if (
           sql.includes('FROM private.ai_budget_reservations') &&
           sql.includes('WHERE logical_job_id = $1::uuid')
         ) {
           const jobId = String(params?.[0] ?? '');
+          const includesBillingUnknown = sql.includes("'billing_unknown'");
+          const blockedStatuses = includesBillingUnknown
+            ? ['created', 'in_flight', 'billing_unknown', 'succeeded']
+            : ['created', 'in_flight', 'succeeded'];
           for (const rec of reservations.values()) {
             if (
               rec.logical_job_id === jobId &&
-              ['created', 'in_flight', 'billing_unknown', 'succeeded'].includes(
-                rec.status,
-              )
+              blockedStatuses.includes(rec.status)
             ) {
               return [rec];
             }
@@ -1823,7 +1829,7 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
         AI_OPENAI_COMPAT_API_KEY: 'csk-free-tier-key',
         AI_OPENAI_COMPAT_BASE_URL: 'https://api.cerebras.ai/v1',
         AI_OPENAI_COMPAT_MODEL: 'llama3.1-8b',
-        ...(allowAmbiguousFallback
+        ...(opts.allowAmbiguousFallback
           ? { AI_ALLOW_AMBIGUOUS_FALLBACK: 'true' }
           : {}),
       });
@@ -1837,43 +1843,7 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
       const adapter: ProviderAdapter = {
         invoke: vi.fn(async (req) => {
           invokedModels.push(req.model.model_identifier);
-          if (req.model.model_identifier === 'gemini-3.5-flash-lite') {
-            throw new ProviderInvocationError(
-              'rate_limit',
-              'Google Gemini provider temporarily unavailable',
-              503,
-              undefined,
-              {
-                classification: 'provider_unavailable',
-                billingOutcome: 'ambiguous_outcome',
-              },
-            );
-          }
-          if (req.model.model_identifier === 'gemini-3.1-flash-lite') {
-            throw new ProviderInvocationError(
-              'rate_limit',
-              'Google Gemini provider rate limit reached',
-              429,
-              undefined,
-              {
-                classification: 'rate_limit',
-                billingOutcome: 'confirmed_non_billable',
-              },
-            );
-          }
-          return {
-            output: {
-              content: 'Served cleanly by OpenAI-compatible free fallback.',
-              language: 'en',
-              safety_mode: false,
-              learning_claim_recorded: false,
-            },
-            inputUnits: 120,
-            outputUnits: 45,
-            usageVerified: true,
-            usageSource: 'provider_authoritative' as const,
-            latencyMs: 35,
-          };
+          return opts.invokeHandler(req);
         }),
       };
 
@@ -1908,51 +1878,215 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
       },
     };
 
+    const throw503 = () =>
+      Promise.reject(
+        new ProviderInvocationError(
+          'rate_limit',
+          'Provider temporarily unavailable',
+          503,
+          undefined,
+          {
+            classification: 'provider_unavailable',
+            billingOutcome: 'ambiguous_outcome',
+          },
+        ),
+      );
+
     // 1. Default (AI_ALLOW_AMBIGUOUS_FALLBACK=false): blocks after 503 and retains billing_unknown
-    const defaultRun = buildStatefulGateway(false);
+    const defaultRun = buildStatefulGateway({
+      allowAmbiguousFallback: false,
+      models: [geminiPrimary, geminiSecondary, compatFallback],
+      invokeHandler: throw503,
+    });
     await expect(defaultRun.gw.execute(reqPayload)).rejects.toSatisfy((err) => {
       expectContractError(err, 503, 'AI_BUDGET_EXHAUSTED');
       return true;
     });
     expect(defaultRun.invokedModels).toEqual(['gemini-3.5-flash-lite']);
-    const blockedReservation = Array.from(defaultRun.reservations.values())[0];
-    expect(blockedReservation?.status).toBe('billing_unknown');
-    expect(blockedReservation?.reconciliation_reason).toBe(
-      'provider_503_outcome_unknown',
-    );
-    expect(defaultRun.cb.isInCooldown(geminiPrimary.id)).toBe(true);
-
-    // 2. Opt-in (AI_ALLOW_AMBIGUOUS_FALLBACK=true): releases failed 503 reservation, records cooldowns,
-    //    and succeeds on verified_free openai_compatible fallback in NODE_ENV=production
-    const fallbackRun = buildStatefulGateway(true);
-    const res = await fallbackRun.gw.execute(reqPayload);
-    expect(res.status).toBe('ok');
-    expect(res.fallback_used).toBe(true);
-    expect(res.provider_id).toBe('openai_compatible');
-    expect(res.model_id).toBe(compatFallback.id);
-    expect(res.cost).toBe(0);
-    expect(res.pricing_known).toBe(true);
-    expect(fallbackRun.invokedModels).toEqual([
-      'gemini-3.5-flash-lite',
-      'gemini-3.1-flash-lite',
-      'openai-compat-free-fallback',
-    ]);
-    expect(fallbackRun.cb.isInCooldown(geminiPrimary.id)).toBe(true);
-    expect(fallbackRun.cb.isInCooldown(geminiSecondary.id)).toBe(true);
-    const allReservations = Array.from(fallbackRun.reservations.values());
-    expect(allReservations).toHaveLength(3);
-    expect(allReservations[0]).toMatchObject({
-      status: 'failed',
+    expect(Array.from(defaultRun.reservations.values())[0]).toMatchObject({
+      status: 'billing_unknown',
       reconciliation_reason: 'provider_503_outcome_unknown',
     });
-    expect(allReservations[1]).toMatchObject({
-      status: 'failed',
+
+    // 2. AI_ALLOW_AMBIGUOUS_FALLBACK=true with ONLY paid candidates: paid timeout/503 retains
+    //    billing_unknown (NEVER settled to failed/$0) and NEVER dispatches a second paid candidate
+    const paidOnlyRun = buildStatefulGateway({
+      allowAmbiguousFallback: true,
+      models: [geminiPrimary, geminiSecondary],
+      invokeHandler: () =>
+        Promise.reject(
+          new ProviderInvocationError('timeout', 'Provider timed out', 504),
+        ),
     });
-    expect(allReservations[2]).toMatchObject({
+    await expect(paidOnlyRun.gw.execute(reqPayload)).rejects.toSatisfy(
+      (err) => {
+        expectContractError(err, 504, 'AI_TIMEOUT');
+        return true;
+      },
+    );
+    expect(paidOnlyRun.invokedModels).toEqual(['gemini-3.5-flash-lite']);
+    const paidOnlyRes = Array.from(paidOnlyRun.reservations.values());
+    expect(paidOnlyRes).toHaveLength(1);
+    expect(paidOnlyRes[0]).toMatchObject({
+      status: 'billing_unknown',
+      reconciliation_reason: 'provider_timeout_outcome_unknown',
+    });
+    expect(paidOnlyRes[0]!.reserved_usd).toBeGreaterThan(0);
+
+    // 3. AI_ALLOW_AMBIGUOUS_FALLBACK=true with [paid1, paid2, verified_free]:
+    //    paid1 503 retains billing_unknown (never released), paid2 is SKIPPED (no second paid call),
+    //    and verified_free fallback succeeds without clearing paid1's billing_unknown record
+    const paidToFreeRun = buildStatefulGateway({
+      allowAmbiguousFallback: true,
+      models: [geminiPrimary, geminiSecondary, compatFallback],
+      invokeHandler: async (req) => {
+        if (req.model.model_identifier === 'gemini-3.5-flash-lite') {
+          return throw503();
+        }
+        return {
+          output: {
+            content: 'Served cleanly by OpenAI-compatible free fallback.',
+            language: 'en',
+            safety_mode: false,
+            learning_claim_recorded: false,
+          },
+          inputUnits: 120,
+          outputUnits: 45,
+          usageVerified: true,
+          usageSource: 'provider_authoritative' as const,
+          latencyMs: 35,
+        };
+      },
+    });
+    const paidToFreeRes = await paidToFreeRun.gw.execute(reqPayload);
+    expect(paidToFreeRes.status).toBe('ok');
+    expect(paidToFreeRes.fallback_used).toBe(true);
+    expect(paidToFreeRes.provider_id).toBe('openai_compatible');
+    expect(paidToFreeRes.cost).toBe(0);
+    // paid2 (gemini-3.1-flash-lite) was NEVER invoked!
+    expect(paidToFreeRun.invokedModels).toEqual([
+      'gemini-3.5-flash-lite',
+      'openai-compat-free-fallback',
+    ]);
+    expect(paidToFreeRun.cb.isInCooldown(geminiPrimary.id)).toBe(true);
+    const paidToFreeReservations = Array.from(
+      paidToFreeRun.reservations.values(),
+    );
+    expect(paidToFreeReservations).toHaveLength(2);
+    expect(paidToFreeReservations[0]).toMatchObject({
+      status: 'billing_unknown',
+      reconciliation_reason: 'provider_503_outcome_unknown',
+    });
+    expect(paidToFreeReservations[0]!.reserved_usd).toBeGreaterThan(0);
+    expect(paidToFreeReservations[1]).toMatchObject({
       status: 'succeeded',
       reserved_usd: 0,
       actual_usd: 0,
       pricing_known: true,
+    });
+
+    // 4. AI_ALLOW_AMBIGUOUS_FALLBACK=true when paid validation fails with unverified usage:
+    //    retains billing_unknown for paid1, skips paid2, succeeds on verified_free fallback
+    const paidValidationAmbiguousRun = buildStatefulGateway({
+      allowAmbiguousFallback: true,
+      models: [geminiPrimary, geminiSecondary, compatFallback],
+      invokeHandler: async (req) => {
+        if (req.model.model_identifier === 'gemini-3.5-flash-lite') {
+          return {
+            output: { invalid_schema: true },
+            inputUnits: 0,
+            outputUnits: 0,
+            usageVerified: false,
+            usageSource: 'missing' as const,
+            usageVerificationReason: 'missing_usage' as const,
+            latencyMs: 20,
+          };
+        }
+        return {
+          output: {
+            content:
+              'Recovered via verified_free after paid validation ambiguity.',
+            language: 'en',
+            safety_mode: false,
+            learning_claim_recorded: false,
+          },
+          inputUnits: 110,
+          outputUnits: 40,
+          usageVerified: true,
+          usageSource: 'provider_authoritative' as const,
+          latencyMs: 30,
+        };
+      },
+    });
+    const paidValRes = await paidValidationAmbiguousRun.gw.execute(reqPayload);
+    expect(paidValRes.status).toBe('ok');
+    expect(paidValidationAmbiguousRun.invokedModels).toEqual([
+      'gemini-3.5-flash-lite',
+      'openai-compat-free-fallback',
+    ]);
+    const paidValReservations = Array.from(
+      paidValidationAmbiguousRun.reservations.values(),
+    );
+    expect(paidValReservations[0]).toMatchObject({
+      status: 'billing_unknown',
+      reconciliation_reason: 'missing_usage',
+    });
+    expect(paidValReservations[1]).toMatchObject({
+      status: 'succeeded',
+      reserved_usd: 0,
+      actual_usd: 0,
+    });
+
+    // 5. AI_ALLOW_AMBIGUOUS_FALLBACK=true when a verified_free candidate itself hits 503:
+    //    releases its $0 reservation to 'failed' cleanly and falls back to the next candidate
+    const verifiedFreePrimary: AiModelRecord = {
+      ...compatFallback,
+      id: '22222222-2222-4222-8222-222222222209',
+      fallback_rank: 1,
+    };
+    const nextCandidate: AiModelRecord = {
+      ...geminiSecondary,
+      fallback_rank: 2,
+    };
+    const freeAmbiguousRun = buildStatefulGateway({
+      allowAmbiguousFallback: true,
+      models: [verifiedFreePrimary, nextCandidate],
+      invokeHandler: async (req) => {
+        if (req.model.id === verifiedFreePrimary.id) {
+          return throw503();
+        }
+        return {
+          output: {
+            content: 'Fallback succeeded after verified_free 503 release.',
+            language: 'en',
+            safety_mode: false,
+            learning_claim_recorded: false,
+          },
+          inputUnits: 100,
+          outputUnits: 50,
+          usageVerified: true,
+          usageSource: 'provider_authoritative' as const,
+          latencyMs: 25,
+        };
+      },
+    });
+    const freeAmbiguousRes = await freeAmbiguousRun.gw.execute(reqPayload);
+    expect(freeAmbiguousRes.status).toBe('ok');
+    expect(freeAmbiguousRes.fallback_used).toBe(true);
+    expect(freeAmbiguousRes.model_id).toBe(nextCandidate.id);
+    expect(freeAmbiguousRun.cb.isInCooldown(verifiedFreePrimary.id)).toBe(true);
+    const freeAmbiguousReservations = Array.from(
+      freeAmbiguousRun.reservations.values(),
+    );
+    expect(freeAmbiguousReservations).toHaveLength(2);
+    expect(freeAmbiguousReservations[0]).toMatchObject({
+      status: 'failed',
+      reserved_usd: 0,
+      actual_usd: 0,
+      reconciliation_reason: 'provider_503_outcome_unknown',
+    });
+    expect(freeAmbiguousReservations[1]).toMatchObject({
+      status: 'succeeded',
     });
   });
 });

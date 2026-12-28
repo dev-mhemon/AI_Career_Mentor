@@ -110,13 +110,113 @@ export const APPROVED_PROVIDER_PRICING_SOURCES: Readonly<
       canonicalPath: '/pricing',
       canonicalUrl: 'https://groq.com/pricing',
     }),
-    Object.freeze({
-      host: 'openrouter.ai',
-      canonicalPath: '/docs/faq',
-      canonicalUrl: 'https://openrouter.ai/docs/faq',
-    }),
   ]),
 });
+
+export const OPENAI_COMPAT_LOGICAL_MODEL_ID =
+  'openai-compat-free-fallback' as const;
+
+export interface ApprovedOpenAiCompatBinding {
+  readonly recipientKey: 'cerebras' | 'groq';
+  readonly recipientDisplayName: string;
+  readonly normalizedBaseUrl: string;
+  readonly upstreamModelId: string;
+  readonly logicalModelIdentifier: typeof OPENAI_COMPAT_LOGICAL_MODEL_ID;
+  readonly evidenceId: string;
+  readonly evidenceSnapshotRef: string;
+  readonly realUserDataApproved: true;
+  readonly pricingStatus: 'verified_free';
+}
+
+/**
+ * Code-controlled allowlist binding each approved `(normalizedBaseUrl, upstreamModelId)`
+ * free-tier OpenAI-compatible recipient to its exact verified `$0/1M` pricing evidence
+ * and explicit real-user-data recipient approval.
+ *
+ * Security invariants:
+ * - Arbitrary HTTPS endpoints (e.g. `https://api.openai.com/v1`) and unapproved upstream
+ *   models can NEVER inherit the logical `openai-compat-free-fallback` slot's `$0` pricing
+ *   or `real_user_data_approved = true` eligibility.
+ * - Both config/router readiness and adapter dispatch MUST verify against this allowlist
+ *   and confirm the bound registry evidence passes integrity + freshness validation.
+ */
+export const APPROVED_OPENAI_COMPAT_FREE_BINDINGS: readonly ApprovedOpenAiCompatBinding[] =
+  Object.freeze([
+    Object.freeze({
+      recipientKey: 'cerebras',
+      recipientDisplayName: 'Cerebras Inference API (Free Tier)',
+      normalizedBaseUrl: 'https://api.cerebras.ai/v1',
+      upstreamModelId: 'llama3.1-8b',
+      logicalModelIdentifier: OPENAI_COMPAT_LOGICAL_MODEL_ID,
+      evidenceId: 'openai_compatible:cerebras:llama3.1-8b:free-tier:2026-12',
+      evidenceSnapshotRef:
+        'snapshot:openai_compatible:cerebras:llama3.1-8b:free-tier:2026-12-08',
+      realUserDataApproved: true,
+      pricingStatus: 'verified_free',
+    }),
+    Object.freeze({
+      recipientKey: 'cerebras',
+      recipientDisplayName: 'Cerebras Inference API (Free Tier)',
+      normalizedBaseUrl: 'https://api.cerebras.ai/v1',
+      upstreamModelId: 'llama-3.3-70b',
+      logicalModelIdentifier: OPENAI_COMPAT_LOGICAL_MODEL_ID,
+      evidenceId: 'openai_compatible:cerebras:llama-3.3-70b:free-tier:2026-12',
+      evidenceSnapshotRef:
+        'snapshot:openai_compatible:cerebras:llama-3.3-70b:free-tier:2026-12-08',
+      realUserDataApproved: true,
+      pricingStatus: 'verified_free',
+    }),
+    Object.freeze({
+      recipientKey: 'cerebras',
+      recipientDisplayName: 'Cerebras Inference API (Free Tier)',
+      normalizedBaseUrl: 'https://api.cerebras.ai/v1',
+      upstreamModelId: 'qwen-3-32b',
+      logicalModelIdentifier: OPENAI_COMPAT_LOGICAL_MODEL_ID,
+      evidenceId: 'openai_compatible:cerebras:qwen-3-32b:free-tier:2026-12',
+      evidenceSnapshotRef:
+        'snapshot:openai_compatible:cerebras:qwen-3-32b:free-tier:2026-12-08',
+      realUserDataApproved: true,
+      pricingStatus: 'verified_free',
+    }),
+    Object.freeze({
+      recipientKey: 'groq',
+      recipientDisplayName: 'GroqCloud API (Free Tier)',
+      normalizedBaseUrl: 'https://api.groq.com/openai/v1',
+      upstreamModelId: 'llama-3.3-70b-versatile',
+      logicalModelIdentifier: OPENAI_COMPAT_LOGICAL_MODEL_ID,
+      evidenceId:
+        'openai_compatible:groq:llama-3.3-70b-versatile:free-tier:2026-12',
+      evidenceSnapshotRef:
+        'snapshot:openai_compatible:groq:llama-3.3-70b-versatile:free-tier:2026-12-08',
+      realUserDataApproved: true,
+      pricingStatus: 'verified_free',
+    }),
+    Object.freeze({
+      recipientKey: 'groq',
+      recipientDisplayName: 'GroqCloud API (Free Tier)',
+      normalizedBaseUrl: 'https://api.groq.com/openai/v1',
+      upstreamModelId: 'llama-3.1-8b-instant',
+      logicalModelIdentifier: OPENAI_COMPAT_LOGICAL_MODEL_ID,
+      evidenceId:
+        'openai_compatible:groq:llama-3.1-8b-instant:free-tier:2026-12',
+      evidenceSnapshotRef:
+        'snapshot:openai_compatible:groq:llama-3.1-8b-instant:free-tier:2026-12-08',
+      realUserDataApproved: true,
+      pricingStatus: 'verified_free',
+    }),
+    Object.freeze({
+      recipientKey: 'groq',
+      recipientDisplayName: 'GroqCloud API (Free Tier)',
+      normalizedBaseUrl: 'https://api.groq.com/openai/v1',
+      upstreamModelId: 'qwen/qwen3-32b',
+      logicalModelIdentifier: OPENAI_COMPAT_LOGICAL_MODEL_ID,
+      evidenceId: 'openai_compatible:groq:qwen-qwen3-32b:free-tier:2026-12',
+      evidenceSnapshotRef:
+        'snapshot:openai_compatible:groq:qwen-qwen3-32b:free-tier:2026-12-08',
+      realUserDataApproved: true,
+      pricingStatus: 'verified_free',
+    }),
+  ]);
 
 export function isSupportedRealPricingProvider(
   providerKey: string,
@@ -680,7 +780,7 @@ export const DEFAULT_TRUSTED_PRICING_REGISTRY: TrustedPricingRegistry =
       verifiedAt: '2026-12-08T00:00:00.000Z',
       approvalStatus: 'approved',
     }),
-    // --- OpenAI-Compatible Free-Tier Fallback (Active, Verified 2026-12-08) ---
+    // --- OpenAI-Compatible Free-Tier Fallback (Active, Verified 2026-12-08, Allowlist-Bound) ---
     fromOfficialSnapshot({
       evidenceId:
         'openai_compatible:openai-compat-free-fallback:free-tier:2026-12',
@@ -695,7 +795,99 @@ export const DEFAULT_TRUSTED_PRICING_REGISTRY: TrustedPricingRegistry =
       verifiedAt: '2026-12-08T00:00:00.000Z',
       approvalStatus: 'approved',
       freeTierTermsSummary:
-        'Owner-approved free-tier OpenAI-compatible fallback ($0/1M input & output; rate-limited free tier via Cerebras, Groq, or OpenRouter bound by server environment variables)',
+        'Owner-approved free-tier OpenAI-compatible logical fallback slot ($0/1M); runtime dispatch strictly restricted to APPROVED_OPENAI_COMPAT_FREE_BINDINGS (Cerebras & Groq free-tier models)',
+    }),
+    fromOfficialSnapshot({
+      evidenceId: 'openai_compatible:cerebras:llama3.1-8b:free-tier:2026-12',
+      evidenceVersion: '2026-12.1',
+      snapshotRef:
+        'snapshot:openai_compatible:cerebras:llama3.1-8b:free-tier:2026-12-08',
+      pricingStatus: 'verified_free',
+      inputPricePerMUnits: 0,
+      outputPricePerMUnits: 0,
+      reasoningPricePerMUnits: 0,
+      cachedInputPricePerMUnits: 0,
+      verifiedAt: '2026-12-08T00:00:00.000Z',
+      approvalStatus: 'approved',
+      freeTierTermsSummary:
+        'Cerebras Inference API (https://api.cerebras.ai/v1) llama3.1-8b documented Free Tier ($0/1M); approved real-user fallback recipient',
+    }),
+    fromOfficialSnapshot({
+      evidenceId: 'openai_compatible:cerebras:llama-3.3-70b:free-tier:2026-12',
+      evidenceVersion: '2026-12.1',
+      snapshotRef:
+        'snapshot:openai_compatible:cerebras:llama-3.3-70b:free-tier:2026-12-08',
+      pricingStatus: 'verified_free',
+      inputPricePerMUnits: 0,
+      outputPricePerMUnits: 0,
+      reasoningPricePerMUnits: 0,
+      cachedInputPricePerMUnits: 0,
+      verifiedAt: '2026-12-08T00:00:00.000Z',
+      approvalStatus: 'approved',
+      freeTierTermsSummary:
+        'Cerebras Inference API (https://api.cerebras.ai/v1) llama-3.3-70b documented Free Tier ($0/1M); approved real-user fallback recipient',
+    }),
+    fromOfficialSnapshot({
+      evidenceId: 'openai_compatible:cerebras:qwen-3-32b:free-tier:2026-12',
+      evidenceVersion: '2026-12.1',
+      snapshotRef:
+        'snapshot:openai_compatible:cerebras:qwen-3-32b:free-tier:2026-12-08',
+      pricingStatus: 'verified_free',
+      inputPricePerMUnits: 0,
+      outputPricePerMUnits: 0,
+      reasoningPricePerMUnits: 0,
+      cachedInputPricePerMUnits: 0,
+      verifiedAt: '2026-12-08T00:00:00.000Z',
+      approvalStatus: 'approved',
+      freeTierTermsSummary:
+        'Cerebras Inference API (https://api.cerebras.ai/v1) qwen-3-32b documented Free Tier ($0/1M); approved real-user fallback recipient',
+    }),
+    fromOfficialSnapshot({
+      evidenceId:
+        'openai_compatible:groq:llama-3.3-70b-versatile:free-tier:2026-12',
+      evidenceVersion: '2026-12.1',
+      snapshotRef:
+        'snapshot:openai_compatible:groq:llama-3.3-70b-versatile:free-tier:2026-12-08',
+      pricingStatus: 'verified_free',
+      inputPricePerMUnits: 0,
+      outputPricePerMUnits: 0,
+      reasoningPricePerMUnits: 0,
+      cachedInputPricePerMUnits: 0,
+      verifiedAt: '2026-12-08T00:00:00.000Z',
+      approvalStatus: 'approved',
+      freeTierTermsSummary:
+        'GroqCloud API (https://api.groq.com/openai/v1) llama-3.3-70b-versatile documented Free Tier ($0/1M); approved real-user fallback recipient',
+    }),
+    fromOfficialSnapshot({
+      evidenceId:
+        'openai_compatible:groq:llama-3.1-8b-instant:free-tier:2026-12',
+      evidenceVersion: '2026-12.1',
+      snapshotRef:
+        'snapshot:openai_compatible:groq:llama-3.1-8b-instant:free-tier:2026-12-08',
+      pricingStatus: 'verified_free',
+      inputPricePerMUnits: 0,
+      outputPricePerMUnits: 0,
+      reasoningPricePerMUnits: 0,
+      cachedInputPricePerMUnits: 0,
+      verifiedAt: '2026-12-08T00:00:00.000Z',
+      approvalStatus: 'approved',
+      freeTierTermsSummary:
+        'GroqCloud API (https://api.groq.com/openai/v1) llama-3.1-8b-instant documented Free Tier ($0/1M); approved real-user fallback recipient',
+    }),
+    fromOfficialSnapshot({
+      evidenceId: 'openai_compatible:groq:qwen-qwen3-32b:free-tier:2026-12',
+      evidenceVersion: '2026-12.1',
+      snapshotRef:
+        'snapshot:openai_compatible:groq:qwen-qwen3-32b:free-tier:2026-12-08',
+      pricingStatus: 'verified_free',
+      inputPricePerMUnits: 0,
+      outputPricePerMUnits: 0,
+      reasoningPricePerMUnits: 0,
+      cachedInputPricePerMUnits: 0,
+      verifiedAt: '2026-12-08T00:00:00.000Z',
+      approvalStatus: 'approved',
+      freeTierTermsSummary:
+        'GroqCloud API (https://api.groq.com/openai/v1) qwen/qwen3-32b documented Free Tier ($0/1M); approved real-user fallback recipient',
     }),
     // --- Historical Preserved Records (Retired / Deprecated / Limited — Dispatch Revoked) ---
     fromOfficialSnapshot({
@@ -1106,4 +1298,72 @@ export function verifyModelAgainstTrustedPricingRegistry(
   }
 
   return { valid: true, record: matchedRecord };
+}
+
+/**
+ * Normalizes a candidate OpenAI-compatible base URL using the strict HTTPS canonical URL parser
+ * (rejects HTTP, credentials, non-443 ports, query strings, fragments, and path traversal).
+ */
+export function normalizeOpenAiCompatBaseUrl(rawUrl: unknown): string | null {
+  return normalizeCanonicalPricingUrl(rawUrl);
+}
+
+/**
+ * Resolves an `(AI_OPENAI_COMPAT_BASE_URL, AI_OPENAI_COMPAT_MODEL)` pair against the
+ * code-controlled `APPROVED_OPENAI_COMPAT_FREE_BINDINGS` allowlist AND verifies that the
+ * bound pricing evidence record in `registry` is active, owner-approved, `verified_free` ($0),
+ * cryptographically intact, and within the 180-day freshness window.
+ *
+ * Returns `null` (fail-closed) for any arbitrary HTTPS endpoint (e.g. `https://api.openai.com/v1`),
+ * unapproved upstream model, mismatched endpoint/model pair, or stale/revoked evidence.
+ */
+export function resolveApprovedOpenAiCompatBinding(
+  rawBaseUrl: unknown,
+  rawUpstreamModelId: unknown,
+  options?: {
+    registry?: TrustedPricingRegistry;
+    nowMs?: number;
+    requireRealUserApproval?: boolean;
+  },
+): ApprovedOpenAiCompatBinding | null {
+  const normalizedBaseUrl = normalizeOpenAiCompatBaseUrl(rawBaseUrl);
+  if (!normalizedBaseUrl || typeof rawUpstreamModelId !== 'string') {
+    return null;
+  }
+  const upstreamModelId = rawUpstreamModelId.trim();
+  if (!upstreamModelId) {
+    return null;
+  }
+  const binding = APPROVED_OPENAI_COMPAT_FREE_BINDINGS.find(
+    (entry) =>
+      entry.normalizedBaseUrl === normalizedBaseUrl &&
+      entry.upstreamModelId === upstreamModelId,
+  );
+  if (!binding) {
+    return null;
+  }
+  if (
+    options?.requireRealUserApproval !== false &&
+    binding.realUserDataApproved !== true
+  ) {
+    return null;
+  }
+  const registry = options?.registry ?? DEFAULT_TRUSTED_PRICING_REGISTRY;
+  const record = registry.getByEvidenceId(binding.evidenceId);
+  if (
+    !record ||
+    record.providerKey !== 'openai_compatible' ||
+    record.modelIdentifier !== binding.upstreamModelId ||
+    record.pricingStatus !== 'verified_free' ||
+    record.evidenceSnapshotRef !== binding.evidenceSnapshotRef
+  ) {
+    return null;
+  }
+  const integrity = verifyPricingEvidenceRecordIntegrity(record, {
+    nowMs: options?.nowMs,
+  });
+  if (!integrity.valid) {
+    return null;
+  }
+  return binding;
 }

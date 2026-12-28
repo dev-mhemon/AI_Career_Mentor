@@ -1,5 +1,11 @@
 -- supabase/rollbacks/031_ai_free_tier_fallback_and_pricing_down.sql
+-- Strictly reverses migration 031 (deactivates/removes only `openai_compatible` / `openai-compat-free-fallback`).
+-- Serializes with `QuotaGuardService.reserveAttemptBudget()` using the canonical global financial lock
+-- hierarchy so no concurrent reservation can commit referencing this model between UPDATE and DELETE.
 BEGIN;
+
+SELECT pg_advisory_xact_lock(hashtextextended('ai_budget:global', 0));
+SELECT 1 FROM private.ai_budget_state WHERE id = 'global' FOR UPDATE;
 
 -- Preserve FK history on public.ai_generations, public.ai_requests, and private.ai_budget_reservations:
 -- deactivate referenced openai_compatible fallback row, delete only if unreferenced.
@@ -20,33 +26,5 @@ DELETE FROM public.ai_models m
    AND NOT EXISTS (SELECT 1 FROM public.ai_generations g WHERE g.model_id = m.id)
    AND NOT EXISTS (SELECT 1 FROM public.ai_requests r WHERE r.model_id = m.id)
    AND NOT EXISTS (SELECT 1 FROM private.ai_budget_reservations br WHERE br.model_id = m.id);
-
--- Restore pre-031 Gemini fallback ranks (from migration 027) and post-030 unknown pricing state.
-UPDATE public.ai_models
-   SET fallback_rank = CASE model_identifier
-         WHEN 'gemini-3.8-flash' THEN 1
-         WHEN 'gemini-3.5-flash-lite' THEN 2
-         WHEN 'gemini-3.1-flash-lite' THEN 3
-         ELSE fallback_rank
-       END,
-       pricing_status = 'unknown',
-       pricing_verified_at = NULL,
-       pricing_source = NULL,
-       updated_at = now()
- WHERE provider_key = 'google'
-   AND model_identifier IN (
-     'gemini-3.8-flash',
-     'gemini-3.5-flash-lite',
-     'gemini-3.1-flash-lite'
-   );
-
--- Remove migration-031 seeded budget ceilings only if untouched by an operator.
-DELETE FROM public.system_configurations
- WHERE config_key IN (
-   'ai_budget.daily_usd_ceiling',
-   'ai_budget.monthly_usd_ceiling'
- )
-   AND description LIKE '%(migration 031)%'
-   AND updated_by IS NULL;
 
 COMMIT;

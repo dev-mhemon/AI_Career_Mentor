@@ -263,24 +263,126 @@ const OFFICIAL_SNAPSHOTS_LIST: readonly OfficialPricingEvidenceSnapshot[] =
       lifecycleSummary:
         'Active on direct Anthropic API (replaces retired claude-3-5-haiku).',
     }),
-    // --- OpenAI-Compatible Free-Tier Fallback (Active) ---
+    // --- OpenAI-Compatible Free-Tier Fallback (Active, Explicit Endpoint+Model Allowlist) ---
     createOfficialPricingSnapshot({
       snapshotRef:
         'snapshot:openai_compatible:openai-compat-free-fallback:free-tier:2026-12-08',
       officialSourceUrl: 'https://inference-docs.cerebras.ai/support/pricing',
       sourceTitle:
-        'OpenAI-Compatible Free-Tier Inference Pricing (Cerebras / Groq / OpenRouter)',
+        'OpenAI-Compatible Free-Tier Inference Pricing (Allowlisted Cerebras / Groq Bindings)',
       pricingSectionRef:
-        'OpenAI-Compatible Free-Tier Fallback (openai-compat-free-fallback) — $0/1M Free Tier',
+        'OpenAI-Compatible Free-Tier Fallback Slot (openai-compat-free-fallback) — Allowlisted $0/1M Free Tier Only',
       retrievalDate: '2026-12-08',
       providerKey: 'openai_compatible',
       modelIdentifier: 'openai-compat-free-fallback',
       effectiveDate: '2026-12-08',
       availabilityStatus: 'active',
       pricingFacts:
-        'Input $0/1M tokens, Output $0/1M tokens, Reasoning $0/1M tokens, Cached input $0/1M tokens (rate-limited free tier via configured OpenAI-compatible Chat Completions endpoint such as Cerebras, Groq, or OpenRouter).',
+        'Input $0/1M tokens, Output $0/1M tokens, Reasoning $0/1M tokens, Cached input $0/1M tokens — strictly restricted to code-allowlisted (baseURL, upstreamModelId) Cerebras and Groq free-tier bindings.',
       lifecycleSummary:
-        'Active logical free-tier fallback slot; actual upstream model ID is bound via server-only AI_OPENAI_COMPAT_MODEL.',
+        'Active logical catalog slot; runtime routing and dispatch fail closed unless (AI_OPENAI_COMPAT_BASE_URL, AI_OPENAI_COMPAT_MODEL) matches an approved free-tier recipient binding.',
+    }),
+    createOfficialPricingSnapshot({
+      snapshotRef:
+        'snapshot:openai_compatible:cerebras:llama3.1-8b:free-tier:2026-12-08',
+      officialSourceUrl: 'https://inference-docs.cerebras.ai/support/pricing',
+      sourceTitle: 'Cerebras Inference API Pricing — Free Tier',
+      pricingSectionRef:
+        'Cerebras API (https://api.cerebras.ai/v1) — llama3.1-8b Free Tier',
+      retrievalDate: '2026-12-08',
+      providerKey: 'openai_compatible',
+      modelIdentifier: 'llama3.1-8b',
+      effectiveDate: '2026-12-08',
+      availabilityStatus: 'active',
+      pricingFacts:
+        'Input $0/1M tokens, Output $0/1M tokens, Reasoning $0/1M tokens, Cached input $0/1M tokens on Cerebras Free Tier (rate-limited; no paid billing attached).',
+      lifecycleSummary:
+        'Active allowlisted Cerebras free-tier fallback model bound to https://api.cerebras.ai/v1.',
+    }),
+    createOfficialPricingSnapshot({
+      snapshotRef:
+        'snapshot:openai_compatible:cerebras:llama-3.3-70b:free-tier:2026-12-08',
+      officialSourceUrl: 'https://inference-docs.cerebras.ai/support/pricing',
+      sourceTitle: 'Cerebras Inference API Pricing — Free Tier',
+      pricingSectionRef:
+        'Cerebras API (https://api.cerebras.ai/v1) — llama-3.3-70b Free Tier',
+      retrievalDate: '2026-12-08',
+      providerKey: 'openai_compatible',
+      modelIdentifier: 'llama-3.3-70b',
+      effectiveDate: '2026-12-08',
+      availabilityStatus: 'active',
+      pricingFacts:
+        'Input $0/1M tokens, Output $0/1M tokens, Reasoning $0/1M tokens, Cached input $0/1M tokens on Cerebras Free Tier (rate-limited; no paid billing attached).',
+      lifecycleSummary:
+        'Active allowlisted Cerebras free-tier fallback model bound to https://api.cerebras.ai/v1.',
+    }),
+    createOfficialPricingSnapshot({
+      snapshotRef:
+        'snapshot:openai_compatible:cerebras:qwen-3-32b:free-tier:2026-12-08',
+      officialSourceUrl: 'https://inference-docs.cerebras.ai/support/pricing',
+      sourceTitle: 'Cerebras Inference API Pricing — Free Tier',
+      pricingSectionRef:
+        'Cerebras API (https://api.cerebras.ai/v1) — qwen-3-32b Free Tier',
+      retrievalDate: '2026-12-08',
+      providerKey: 'openai_compatible',
+      modelIdentifier: 'qwen-3-32b',
+      effectiveDate: '2026-12-08',
+      availabilityStatus: 'active',
+      pricingFacts:
+        'Input $0/1M tokens, Output $0/1M tokens, Reasoning $0/1M tokens, Cached input $0/1M tokens on Cerebras Free Tier (rate-limited; no paid billing attached).',
+      lifecycleSummary:
+        'Active allowlisted Cerebras free-tier fallback model bound to https://api.cerebras.ai/v1.',
+    }),
+    createOfficialPricingSnapshot({
+      snapshotRef:
+        'snapshot:openai_compatible:groq:llama-3.3-70b-versatile:free-tier:2026-12-08',
+      officialSourceUrl: 'https://groq.com/pricing',
+      sourceTitle: 'GroqCloud API Pricing — Free Tier',
+      pricingSectionRef:
+        'GroqCloud API (https://api.groq.com/openai/v1) — llama-3.3-70b-versatile Free Tier',
+      retrievalDate: '2026-12-08',
+      providerKey: 'openai_compatible',
+      modelIdentifier: 'llama-3.3-70b-versatile',
+      effectiveDate: '2026-12-08',
+      availabilityStatus: 'active',
+      pricingFacts:
+        'Input $0/1M tokens, Output $0/1M tokens, Reasoning $0/1M tokens, Cached input $0/1M tokens on GroqCloud Free Tier (rate-limited; no paid billing attached).',
+      lifecycleSummary:
+        'Active allowlisted Groq free-tier fallback model bound to https://api.groq.com/openai/v1.',
+    }),
+    createOfficialPricingSnapshot({
+      snapshotRef:
+        'snapshot:openai_compatible:groq:llama-3.1-8b-instant:free-tier:2026-12-08',
+      officialSourceUrl: 'https://groq.com/pricing',
+      sourceTitle: 'GroqCloud API Pricing — Free Tier',
+      pricingSectionRef:
+        'GroqCloud API (https://api.groq.com/openai/v1) — llama-3.1-8b-instant Free Tier',
+      retrievalDate: '2026-12-08',
+      providerKey: 'openai_compatible',
+      modelIdentifier: 'llama-3.1-8b-instant',
+      effectiveDate: '2026-12-08',
+      availabilityStatus: 'active',
+      pricingFacts:
+        'Input $0/1M tokens, Output $0/1M tokens, Reasoning $0/1M tokens, Cached input $0/1M tokens on GroqCloud Free Tier (rate-limited; no paid billing attached).',
+      lifecycleSummary:
+        'Active allowlisted Groq free-tier fallback model bound to https://api.groq.com/openai/v1.',
+    }),
+    createOfficialPricingSnapshot({
+      snapshotRef:
+        'snapshot:openai_compatible:groq:qwen-qwen3-32b:free-tier:2026-12-08',
+      officialSourceUrl: 'https://groq.com/pricing',
+      sourceTitle: 'GroqCloud API Pricing — Free Tier',
+      pricingSectionRef:
+        'GroqCloud API (https://api.groq.com/openai/v1) — qwen/qwen3-32b Free Tier',
+      retrievalDate: '2026-12-08',
+      providerKey: 'openai_compatible',
+      modelIdentifier: 'qwen/qwen3-32b',
+      effectiveDate: '2026-12-08',
+      availabilityStatus: 'active',
+      pricingFacts:
+        'Input $0/1M tokens, Output $0/1M tokens, Reasoning $0/1M tokens, Cached input $0/1M tokens on GroqCloud Free Tier (rate-limited; no paid billing attached).',
+      lifecycleSummary:
+        'Active allowlisted Groq free-tier fallback model bound to https://api.groq.com/openai/v1.',
     }),
     // --- Historical Preserved Snapshots (Retired / Deprecated / Limited — Dispatch Revoked) ---
     createOfficialPricingSnapshot({

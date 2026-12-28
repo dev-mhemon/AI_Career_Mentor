@@ -1,4 +1,8 @@
 import { readFileSync } from 'node:fs';
+import {
+  resolveApprovedOpenAiCompatBinding,
+  type ApprovedOpenAiCompatBinding,
+} from './ai/services/trusted-pricing-registry.js';
 import { readAbuseConfiguration } from './auth/abuse-control/config.js';
 import { trustedProxyCidrs } from './auth/client-ip.js';
 
@@ -1205,15 +1209,19 @@ export function readAnthropicProviderConfiguration(
 }
 
 /**
- * Reads and validates optional generic OpenAI-compatible fallback provider configuration
- * (e.g. Cerebras, Groq, OpenRouter) exclusively from server-side environment variables.
- * Active ONLY when all three variables (`AI_OPENAI_COMPAT_API_KEY`, `AI_OPENAI_COMPAT_BASE_URL`,
- * `AI_OPENAI_COMPAT_MODEL`) are non-empty.
+ * Reads and validates optional OpenAI-compatible free-tier fallback provider configuration
+ * exclusively from server-side environment variables.
+ *
+ * Security invariant: `configured` is `true` ONLY when `AI_OPENAI_COMPAT_API_KEY` is non-empty
+ * AND `(AI_OPENAI_COMPAT_BASE_URL, AI_OPENAI_COMPAT_MODEL)` matches an exact code-allowlisted
+ * free-tier recipient & verified `$0/1M` pricing binding in `APPROVED_OPENAI_COMPAT_FREE_BINDINGS`.
+ * Arbitrary HTTPS endpoints (e.g. paid `https://api.openai.com/v1` + `gpt-4o-mini`) never qualify.
  */
 export interface OpenAiCompatibleProviderConfiguration {
   apiKey?: string;
   baseUrl?: string;
   model?: string;
+  approvedBinding?: ApprovedOpenAiCompatBinding;
   configured: boolean;
 }
 
@@ -1263,11 +1271,26 @@ export function readOpenAiCompatibleProviderConfiguration(
     }
   }
 
-  const configured = Boolean(apiKey && baseUrl && model);
+  const approvedBinding =
+    baseUrl && model
+      ? (resolveApprovedOpenAiCompatBinding(baseUrl, model, {
+          requireRealUserApproval: true,
+        }) ?? undefined)
+      : undefined;
+
+  const configured = Boolean(apiKey && approvedBinding);
   return {
     ...(apiKey ? { apiKey } : {}),
-    ...(baseUrl ? { baseUrl } : {}),
-    ...(model ? { model } : {}),
+    ...(approvedBinding
+      ? {
+          baseUrl: approvedBinding.normalizedBaseUrl,
+          model: approvedBinding.upstreamModelId,
+          approvedBinding,
+        }
+      : {
+          ...(baseUrl ? { baseUrl } : {}),
+          ...(model ? { model } : {}),
+        }),
     configured,
   };
 }
