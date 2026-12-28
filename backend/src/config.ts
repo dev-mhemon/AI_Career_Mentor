@@ -1,4 +1,8 @@
 import { readFileSync } from 'node:fs';
+import {
+  resolveApprovedOpenAiCompatBinding,
+  type ApprovedOpenAiCompatBinding,
+} from './ai/services/trusted-pricing-registry.js';
 import { readAbuseConfiguration } from './auth/abuse-control/config.js';
 import { trustedProxyCidrs } from './auth/client-ip.js';
 
@@ -1205,6 +1209,109 @@ export function readAnthropicProviderConfiguration(
 }
 
 /**
+ * Reads and validates optional OpenAI-compatible free-tier fallback provider configuration
+ * exclusively from server-side environment variables.
+ *
+ * Security invariant: `configured` is `true` ONLY when `AI_OPENAI_COMPAT_API_KEY` is non-empty
+ * AND `(AI_OPENAI_COMPAT_BASE_URL, AI_OPENAI_COMPAT_MODEL)` matches an exact code-allowlisted
+ * free-tier recipient & verified `$0/1M` pricing binding in `APPROVED_OPENAI_COMPAT_FREE_BINDINGS`.
+ * Arbitrary HTTPS endpoints (e.g. paid `https://api.openai.com/v1` + `gpt-4o-mini`) never qualify.
+ */
+export interface OpenAiCompatibleProviderConfiguration {
+  apiKey?: string;
+  baseUrl?: string;
+  model?: string;
+  approvedBinding?: ApprovedOpenAiCompatBinding;
+  configured: boolean;
+}
+
+export function readOpenAiCompatibleProviderConfiguration(
+  source: ConfigLookup,
+): OpenAiCompatibleProviderConfiguration {
+  const apiKey = readOptionalApiKey(source, 'AI_OPENAI_COMPAT_API_KEY');
+  const rawBaseUrl = getConfigValue(source, 'AI_OPENAI_COMPAT_BASE_URL');
+  let baseUrl: string | undefined;
+  if (rawBaseUrl !== undefined && rawBaseUrl !== null) {
+    if (typeof rawBaseUrl !== 'string') {
+      throw new Error('Invalid AI_OPENAI_COMPAT_BASE_URL');
+    }
+    const trimmed = rawBaseUrl.trim();
+    if (trimmed !== '' && !trimmed.startsWith('replace_')) {
+      let parsed: URL;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        throw new Error('Invalid AI_OPENAI_COMPAT_BASE_URL: malformed URL');
+      }
+      if (parsed.protocol === 'https:') {
+        baseUrl = trimmed;
+      } else if (
+        parsed.protocol === 'http:' &&
+        !isProductionEnvironment(source) &&
+        isLoopbackHostname(parsed.hostname)
+      ) {
+        baseUrl = trimmed;
+      } else {
+        throw new Error(
+          'Invalid AI_OPENAI_COMPAT_BASE_URL: requires https: protocol (or loopback http: in non-production)',
+        );
+      }
+    }
+  }
+
+  const rawModel = getConfigValue(source, 'AI_OPENAI_COMPAT_MODEL');
+  let model: string | undefined;
+  if (rawModel !== undefined && rawModel !== null) {
+    if (typeof rawModel !== 'string') {
+      throw new Error('Invalid AI_OPENAI_COMPAT_MODEL');
+    }
+    const trimmed = rawModel.trim();
+    if (trimmed !== '' && !trimmed.startsWith('replace_')) {
+      model = trimmed;
+    }
+  }
+
+  const approvedBinding =
+    baseUrl && model
+      ? (resolveApprovedOpenAiCompatBinding(baseUrl, model, {
+          requireRealUserApproval: true,
+        }) ?? undefined)
+      : undefined;
+
+  const configured = Boolean(apiKey && approvedBinding);
+  return {
+    ...(apiKey ? { apiKey } : {}),
+    ...(approvedBinding
+      ? {
+          baseUrl: approvedBinding.normalizedBaseUrl,
+          model: approvedBinding.upstreamModelId,
+          approvedBinding,
+        }
+      : {
+          ...(baseUrl ? { baseUrl } : {}),
+          ...(model ? { model } : {}),
+        }),
+    configured,
+  };
+}
+
+/**
+ * Reads the explicit opt-in boolean flag `AI_ALLOW_AMBIGUOUS_FALLBACK` (default `false`).
+ * When `false` (default), preserves strict P5/P6 fail-closed billing protection on ambiguous
+ * provider outcomes (`503`, timeout, post-dispatch errors). When `true` (e.g. non-profit
+ * free-tier deployments without paid double-billing exposure), allows `AiGatewayService` to
+ * release the pending reservation and continue falling back to the next ranked candidate.
+ */
+export function readAiAllowAmbiguousFallback(source: ConfigLookup): boolean {
+  return (
+    readOptionalBooleanFlag(
+      getConfigValue(source, 'AI_ALLOW_AMBIGUOUS_FALLBACK'),
+      'AI_ALLOW_AMBIGUOUS_FALLBACK',
+    ) ?? false
+  );
+}
+
+/**
  * @deprecated Prefer `readGoogleAiProviderConfiguration`.
  */
 export function readGeminiProviderConfiguration(
@@ -1469,8 +1576,10 @@ export function validateConfiguration(raw: Record<string, unknown>) {
   }
   readJobWorkerConfiguration(raw);
   const aiCfg = readAiGatewayConfiguration(raw);
+  readAiAllowAmbiguousFallback(raw);
   readAiModelCooldownConfiguration(raw);
   const googleAiCfg = readGoogleAiProviderConfiguration(raw);
+  readOpenAiCompatibleProviderConfiguration(raw);
   if (aiCfg.executionMode === 'synthetic_live') {
     if (!googleAiCfg.apiKey) {
       throw new Error(

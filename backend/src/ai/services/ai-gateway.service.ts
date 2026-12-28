@@ -11,6 +11,7 @@ import { fail } from '../../common/http.js';
 import { sanitizeErrorForLog } from '../../common/redact.js';
 import {
   isProductionEnvironment,
+  readAiAllowAmbiguousFallback,
   readAiGatewayConfiguration,
 } from '../../config.js';
 import { MetricsService } from '../../observability/metrics.service.js';
@@ -41,6 +42,7 @@ import {
   QuotaGuardService,
   TASK_TO_FEATURE_KEY,
   calculateVerifiedAttemptCostUsd,
+  evaluateModelPricing,
   isModelPricingKnown,
   type BudgetSettlementRequest,
 } from './quota-guard.service.js';
@@ -100,6 +102,7 @@ export class AiGatewayService {
   private readonly logger = new Logger(AiGatewayService.name);
   private readonly configuredExecutionMode: AiExecutionMode;
   private readonly isProduction: boolean;
+  private readonly allowAmbiguousFallback: boolean;
 
   constructor(
     @Inject(QuotaGuardService) private readonly quotaGuard: QuotaGuardService,
@@ -127,6 +130,7 @@ export class AiGatewayService {
     this.isProduction = isProductionEnvironment(configSource);
     this.configuredExecutionMode =
       readAiGatewayConfiguration(configSource).executionMode;
+    this.allowAmbiguousFallback = readAiAllowAmbiguousFallback(configSource);
   }
 
   private getPricingEvaluationOptions() {
@@ -499,6 +503,16 @@ export class AiGatewayService {
 
       const gatewayDeadlineMs = Date.now() + request.budget.timeout_ms;
       const skippedProviders = new Set<string>();
+      let paidAmbiguousOutcomeEncountered = false;
+      const isCandidateVerifiedFree = (
+        model: (typeof route.candidates)[number],
+      ): boolean => {
+        const evalRes = evaluateModelPricing(
+          model,
+          this.getPricingEvaluationOptions(),
+        );
+        return evalRes.known && evalRes.status === 'verified_free';
+      };
 
       for (let i = 0; i < route.candidates.length; i += 1) {
         if (options.signal?.aborted) {
@@ -512,6 +526,12 @@ export class AiGatewayService {
         }
         const candidate = route.candidates[i];
         if (skippedProviders.has(candidate.provider_key)) {
+          fallbackUsed = true;
+          continue;
+        }
+        const candidateVerifiedFree = isCandidateVerifiedFree(candidate);
+        if (paidAmbiguousOutcomeEncountered && !candidateVerifiedFree) {
+          // Paid candidate retained billing_unknown: never authorize another paid attempt.
           fallbackUsed = true;
           continue;
         }
@@ -579,6 +599,10 @@ export class AiGatewayService {
                 maxInputUnits: billingInputUnitsUpperBound,
                 maxOutputUnits: canonicalProviderRequest.maxOutputTokens,
                 timeoutMs: candidateTimeoutMs,
+                allowFreeFallbackAfterBillingUnknown:
+                  this.allowAmbiguousFallback &&
+                  paidAmbiguousOutcomeEncountered &&
+                  candidateVerifiedFree,
               });
             if (
               reservationResult?.outcome &&
@@ -641,10 +665,14 @@ export class AiGatewayService {
             signal: options.signal,
           });
           const pricingEvalOpts = this.getPricingEvaluationOptions();
-          const candidatePricingKnown = isModelPricingKnown(
+          const candidatePricingEval = evaluateModelPricing(
             candidate,
             pricingEvalOpts,
           );
+          const candidatePricingKnown = candidatePricingEval.known;
+          const candidateIsVerifiedFree =
+            candidatePricingKnown &&
+            candidatePricingEval.status === 'verified_free';
           const isPaidCandidate = candidate.provider_key !== 'synthetic';
           const hasNonEmptyOutput =
             invocation.output !== null &&
@@ -754,6 +782,10 @@ export class AiGatewayService {
             lastValidationFallbackUsed = i > 0 || skippedHigherRankCount > 0;
             lastValidationCandidateIndex = i;
             lastValidationAttemptKey = canonicalAttemptKey;
+            const releaseAmbiguousValidation =
+              this.allowAmbiguousFallback &&
+              !usageVerified &&
+              candidateIsVerifiedFree;
             const validationSettlement: BudgetSettlementRequest | null =
               budgetReserved
                 ? usageVerified && candidatePricingKnown
@@ -767,17 +799,29 @@ export class AiGatewayService {
                       task,
                       providerKey: candidate.provider_key,
                     }
-                  : {
-                      attemptKey: canonicalAttemptKey,
-                      status: 'billing_unknown',
-                      actualUsd: 0,
-                      inputUnits: usageVerified ? invocation.inputUnits : 0,
-                      outputUnits: usageVerified ? invocation.outputUnits : 0,
-                      pricingKnown: candidatePricingKnown,
-                      reconciliationReason: unverifiedUsageReason,
-                      task,
-                      providerKey: candidate.provider_key,
-                    }
+                  : releaseAmbiguousValidation
+                    ? {
+                        attemptKey: canonicalAttemptKey,
+                        status: 'failed',
+                        actualUsd: 0,
+                        inputUnits: 0,
+                        outputUnits: 0,
+                        pricingKnown: true,
+                        reconciliationReason: unverifiedUsageReason,
+                        task,
+                        providerKey: candidate.provider_key,
+                      }
+                    : {
+                        attemptKey: canonicalAttemptKey,
+                        status: 'billing_unknown',
+                        actualUsd: 0,
+                        inputUnits: usageVerified ? invocation.inputUnits : 0,
+                        outputUnits: usageVerified ? invocation.outputUnits : 0,
+                        pricingKnown: candidatePricingKnown,
+                        reconciliationReason: unverifiedUsageReason,
+                        task,
+                        providerKey: candidate.provider_key,
+                      }
                 : null;
             lastValidationBudgetSettlement = validationSettlement;
             this.metrics?.recordAiProviderAttempt({
@@ -786,12 +830,36 @@ export class AiGatewayService {
               outcome: 'validation_failed',
             });
             if (validationSettlement?.status === 'billing_unknown') {
-              // P4-001C: Ambiguous/unverified billing after provider execution MUST NOT trigger
-              // automatic paid fallback to another candidate on the same logical job.
+              // P4-001C: Paid candidate with ambiguous/unverified billing MUST retain billing_unknown
+              // and MUST NOT trigger automatic paid fallback. Only when AI_ALLOW_AMBIGUOUS_FALLBACK=true
+              // and a verified_free candidate remains may execution continue to that free fallback
+              // without releasing or clearing the paid candidate's billing_unknown reservation.
+              const hasVerifiedFreeFallback =
+                this.allowAmbiguousFallback &&
+                route.candidates
+                  .slice(i + 1)
+                  .some(
+                    (nextCandidate) =>
+                      !skippedProviders.has(nextCandidate.provider_key) &&
+                      isCandidateVerifiedFree(nextCandidate),
+                  );
+              if (!hasVerifiedFreeFallback) {
+                this.logger.warn(
+                  `Stopping candidate failover after ambiguous billing on validation failure (task=${task}, model=${candidate.model_identifier}, reason=${unverifiedUsageReason ?? 'billing_unknown'})`,
+                );
+                break;
+              }
+              if (typeof this.quotaGuard.settleAttemptBudget === 'function') {
+                await this.quotaGuard.settleAttemptBudget(validationSettlement);
+                lastValidationBudgetSettlement = null;
+              }
+              paidAmbiguousOutcomeEncountered = true;
+              fallbackUsed = true;
+              fallbackUsedForMetrics = true;
               this.logger.warn(
-                `Stopping candidate failover after ambiguous billing on validation failure (task=${task}, model=${candidate.model_identifier}, reason=${unverifiedUsageReason ?? 'billing_unknown'})`,
+                `Retaining billing_unknown after validation failure and restricting fallback to verified_free candidates (task=${task}, model=${candidate.model_identifier}, reason=${unverifiedUsageReason ?? 'billing_unknown'})`,
               );
-              break;
+              continue;
             }
             if (i + 1 < route.candidates.length) {
               // R38-AI-003 & R39-REV-001: Atomically persist billable spend & settle reservation
@@ -861,10 +929,14 @@ export class AiGatewayService {
               : error.usageUnits!.inputUnits > 0 ||
                 error.usageUnits!.outputUnits > 0);
           const errorPricingEvalOpts = this.getPricingEvaluationOptions();
-          const candidatePricingKnown = isModelPricingKnown(
+          const candidatePricingEval = evaluateModelPricing(
             candidate,
             errorPricingEvalOpts,
           );
+          const candidatePricingKnown = candidatePricingEval.known;
+          const candidateIsVerifiedFree =
+            candidatePricingKnown &&
+            candidatePricingEval.status === 'verified_free';
           const failedCostCalc =
             hasVerifiedErrorUsage && error.usageUnits
               ? calculateVerifiedAttemptCostUsd(
@@ -906,12 +978,18 @@ export class AiGatewayService {
               : attemptOutcome === 'timeout'
                 ? 'provider_timeout_outcome_unknown'
                 : 'provider_error_outcome_unknown';
+          const releaseAmbiguousForFallback =
+            this.allowAmbiguousFallback &&
+            uncertainBilling &&
+            candidateIsVerifiedFree &&
+            !hasVerifiedErrorUsage;
           const failureSettlement: BudgetSettlementRequest | null =
             budgetReserved
               ? {
                   attemptKey: canonicalAttemptKey,
                   status:
-                    uncertainBilling || !candidatePricingKnown
+                    !candidatePricingKnown ||
+                    (uncertainBilling && !releaseAmbiguousForFallback)
                       ? 'billing_unknown'
                       : 'failed',
                   actualUsd:
@@ -952,10 +1030,26 @@ export class AiGatewayService {
           ) {
             await this.quotaGuard.settleAttemptBudget(failureSettlement);
           }
-          const blockAmbiguousPaidFallback =
+          const paidAmbiguousRetained =
             uncertainBilling &&
             budgetReserved &&
-            candidate.provider_key !== 'synthetic';
+            candidate.provider_key !== 'synthetic' &&
+            !releaseAmbiguousForFallback;
+          if (paidAmbiguousRetained) {
+            paidAmbiguousOutcomeEncountered = true;
+          }
+          const hasVerifiedFreeFallback =
+            this.allowAmbiguousFallback &&
+            paidAmbiguousRetained &&
+            route.candidates
+              .slice(i + 1)
+              .some(
+                (nextCandidate) =>
+                  !skippedProviders.has(nextCandidate.provider_key) &&
+                  isCandidateVerifiedFree(nextCandidate),
+              );
+          const blockAmbiguousPaidFallback =
+            paidAmbiguousRetained && !hasVerifiedFreeFallback;
           if (options.signal?.aborted) {
             this.circuitBreaker.releaseCanary(
               candidate.id,

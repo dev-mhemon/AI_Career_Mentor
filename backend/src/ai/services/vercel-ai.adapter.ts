@@ -23,6 +23,10 @@ import {
   type ProviderInvocationResult,
   type UsageVerificationFailureReason,
 } from './provider.adapter.js';
+import {
+  resolveApprovedOpenAiCompatBinding,
+  type ApprovedOpenAiCompatBinding,
+} from './trusted-pricing-registry.js';
 
 export type LiveExecutionMode = 'real_user' | 'synthetic_live';
 
@@ -32,6 +36,9 @@ export interface VercelAiProviderAdapterOptions {
   googleApiKey?: string;
   openaiApiKey?: string;
   anthropicApiKey?: string;
+  openaiCompatApiKey?: string;
+  openaiCompatBaseUrl?: string;
+  openaiCompatModel?: string;
   defaultTimeoutMs?: number;
   allowedMode?: LiveExecutionMode;
 }
@@ -679,6 +686,8 @@ function formatProviderDisplayLabel(providerKey?: string): string {
   switch ((providerKey ?? '').trim().toLowerCase()) {
     case 'openai':
       return 'OpenAI';
+    case 'openai_compatible':
+      return 'OpenAI-Compatible';
     case 'anthropic':
       return 'Anthropic';
     case 'google':
@@ -1233,6 +1242,10 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
   private readonly googleProvider?: GoogleGenerativeAIProvider;
   private readonly openaiProvider?: OpenAIProvider;
   private readonly anthropicProvider?: AnthropicProvider;
+  private readonly openaiCompatProvider?: OpenAIProvider;
+  private readonly openaiCompatBaseUrl?: string;
+  private readonly openaiCompatModelId?: string;
+  private readonly openaiCompatBinding?: ApprovedOpenAiCompatBinding;
   private readonly defaultTimeoutMs: number;
   private readonly allowedMode?: LiveExecutionMode;
 
@@ -1240,7 +1253,11 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
     const googleKey = (options.googleApiKey ?? options.apiKey ?? '').trim();
     const openaiKey = (options.openaiApiKey ?? '').trim();
     const anthropicKey = (options.anthropicApiKey ?? '').trim();
-    if (!googleKey && !openaiKey && !anthropicKey) {
+    const compatKey = (options.openaiCompatApiKey ?? '').trim();
+    const compatBaseUrl = (options.openaiCompatBaseUrl ?? '').trim();
+    const compatModel = (options.openaiCompatModel ?? '').trim();
+    const hasCompatInputs = Boolean(compatKey && compatBaseUrl && compatModel);
+    if (!googleKey && !openaiKey && !anthropicKey && !hasCompatInputs) {
       throw new Error(
         'VercelAiProviderAdapter requires at least one non-empty provider API key',
       );
@@ -1260,6 +1277,22 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
     }
     if (anthropicKey) {
       this.anthropicProvider = createAnthropic({ apiKey: anthropicKey });
+    }
+    if (hasCompatInputs) {
+      this.openaiCompatBaseUrl = compatBaseUrl;
+      this.openaiCompatModelId = compatModel;
+      const approvedBinding = resolveApprovedOpenAiCompatBinding(
+        compatBaseUrl,
+        compatModel,
+        { requireRealUserApproval: true },
+      );
+      if (approvedBinding) {
+        this.openaiCompatBinding = approvedBinding;
+        this.openaiCompatProvider = createOpenAI({
+          apiKey: compatKey,
+          baseURL: approvedBinding.normalizedBaseUrl,
+        });
+      }
     }
   }
 
@@ -1336,6 +1369,58 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
       }
       return {
         model: this.anthropicProvider(request.model.model_identifier),
+        isGoogle: false,
+      };
+    }
+
+    if (providerKey === 'openai_compatible') {
+      if (!this.openaiCompatBaseUrl || !this.openaiCompatModelId) {
+        throw new ProviderInvocationError(
+          'provider_error',
+          'OpenAI-compatible provider credentials are not configured',
+          503,
+          undefined,
+          {
+            classification: 'auth_error',
+            billingOutcome: 'pre_dispatch_non_billable',
+            providerScoped: true,
+          },
+        );
+      }
+      // Dispatch-time binding guard: re-verify that (baseURL, upstreamModelId) matches an
+      // allowlisted free-tier pricing & real-user recipient record before dispatching.
+      const verifiedBinding = resolveApprovedOpenAiCompatBinding(
+        this.openaiCompatBaseUrl,
+        this.openaiCompatModelId,
+        { requireRealUserApproval: true },
+      );
+      if (
+        !verifiedBinding ||
+        !this.openaiCompatProvider ||
+        !this.openaiCompatBinding ||
+        verifiedBinding.evidenceId !== this.openaiCompatBinding.evidenceId ||
+        request.model.model_identifier !==
+          verifiedBinding.logicalModelIdentifier ||
+        (request.model.pricing_status !== undefined &&
+          request.model.pricing_status !== null &&
+          request.model.pricing_status !== 'verified_free')
+      ) {
+        throw new ProviderInvocationError(
+          'policy_rejected',
+          'OpenAI-compatible endpoint or upstream model is not bound to an approved free-tier pricing and real-user recipient record',
+          503,
+          undefined,
+          {
+            classification: 'policy_rejected',
+            billingOutcome: 'pre_dispatch_non_billable',
+            providerScoped: true,
+          },
+        );
+      }
+      // Explicitly target Chat Completions (/chat/completions) rather than the Responses API
+      // so allowlisted Cerebras and Groq endpoints are supported via @ai-sdk/openai.
+      return {
+        model: this.openaiCompatProvider.chat(verifiedBinding.upstreamModelId),
         isGoogle: false,
       };
     }

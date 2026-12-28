@@ -5,6 +5,7 @@ import {
   readAiGatewayConfiguration,
   readAnthropicProviderConfiguration,
   readGoogleAiProviderConfiguration,
+  readOpenAiCompatibleProviderConfiguration,
   readOpenAiProviderConfiguration,
 } from '../config.js';
 import { AiGatewayService } from './services/ai-gateway.service.js';
@@ -73,11 +74,28 @@ import { VercelAiProviderAdapter } from './services/vercel-ai.adapter.js';
           const googleCfg = readGoogleAiProviderConfiguration(source);
           const openaiCfg = readOpenAiProviderConfiguration(source);
           const anthropicCfg = readAnthropicProviderConfiguration(source);
-          if (googleCfg.apiKey || openaiCfg.apiKey || anthropicCfg.apiKey) {
+          const openaiCompatCfg =
+            readOpenAiCompatibleProviderConfiguration(source);
+          const hasApprovedCompat =
+            openaiCompatCfg.configured &&
+            Boolean(openaiCompatCfg.approvedBinding);
+          if (
+            googleCfg.apiKey ||
+            openaiCfg.apiKey ||
+            anthropicCfg.apiKey ||
+            hasApprovedCompat
+          ) {
             return new VercelAiProviderAdapter({
               googleApiKey: googleCfg.apiKey,
               openaiApiKey: openaiCfg.apiKey,
               anthropicApiKey: anthropicCfg.apiKey,
+              ...(hasApprovedCompat
+                ? {
+                    openaiCompatApiKey: openaiCompatCfg.apiKey,
+                    openaiCompatBaseUrl: openaiCompatCfg.baseUrl,
+                    openaiCompatModel: openaiCompatCfg.model,
+                  }
+                : {}),
               defaultTimeoutMs: googleCfg.timeoutMs,
               allowedMode: 'real_user',
             });

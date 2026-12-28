@@ -70,11 +70,16 @@ jobs:
           done
       - name: Verify immutable handoff and start dedicated disposable stack
         run: |
-          if ! node scripts/foundation/local.mjs start; then
+          attempt=1
+          until node scripts/foundation/local.mjs start; do
+            docker ps -a --format '{{.Names}} | {{.Status}}' || true
+            if [ "$attempt" -ge 3 ]; then
+              exit 1
+            fi
             node scripts/foundation/local.mjs stop || true
-            sleep 3
-            node scripts/foundation/local.mjs start
-          fi
+            attempt=$((attempt + 1))
+            sleep $((attempt * 3))
+          done
       - name: Verify upstream service image provenance
         run: node scripts/foundation/ci-provenance.mjs images
       - name: Fresh forward, TAP, reverse, reapply, TAP, boundaries and concurrency

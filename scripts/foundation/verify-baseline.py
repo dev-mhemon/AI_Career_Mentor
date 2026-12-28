@@ -39,6 +39,8 @@ extensions=[
  {'kind':'forward','path':'supabase/migrations/030_r39_zero_cost_remediation.sql','bytes':22593,'sha256':'7da7505f4b4692944279e2cbc282030cca30d0723d321e3ac2fac660d377602f'},
  {'kind':'down','path':'supabase/rollbacks/030_r39_zero_cost_remediation_down.sql','bytes':12636,'sha256':'ac1d230c65c9c31cf29e7a3e24269cbf55e7a634a552aa4c421c0f352a2b8695'},
  {'kind':'tests','path':'supabase/tests/database/010_r39_zero_cost_remediation.test.sql','bytes':19603,'sha256':'af0bb591db46cbdaee3bb39171b09cd06c843ee286c044dbb5c1d1a16996e801'},
+ {'kind':'forward','path':'supabase/migrations/031_ai_free_tier_fallback_and_pricing.sql','bytes':1742,'sha256':'ba4b0634dbea58b710f4607b8c85368446f24bf7375c8bee7f4201130cdbaeec'},
+ {'kind':'down','path':'supabase/rollbacks/031_ai_free_tier_fallback_and_pricing_down.sql','bytes':1567,'sha256':'193723ee1e1b7eec386b768bc636f6de6afcc5ccc6ab3be7b0494fc6d9ee290e'},
 ]
 for f in extensions: check(root/f['path'],f)
 def paths(folder):
@@ -48,4 +50,4 @@ for kind,folder in [('forward','supabase/migrations'),('down','supabase/rollback
  actual=paths(folder)
  if actual!=expected:
   raise SystemExit(f'SQL directory inventory mismatch for {kind}: unexpected={sorted(actual-expected)}, missing={sorted(expected-actual)}')
-print('PASS: scoped SQL extensions 022-030 forward / rollback and additive pgTAP 009-010 registered; no unregistered SQL inventory')
+print('PASS: scoped SQL extensions 022-031 forward / rollback and additive pgTAP 009-010 registered; no unregistered SQL inventory')

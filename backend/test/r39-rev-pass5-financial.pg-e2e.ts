@@ -66,6 +66,22 @@ describe('R39-REV Pass-5 — Real PostgreSQL 17 Financial Hard-Cap, Overrun Circ
       ),
       'utf8',
     );
+  const readMigration031 = () =>
+    readFileSync(
+      resolve(
+        process.cwd(),
+        '../supabase/migrations/031_ai_free_tier_fallback_and_pricing.sql',
+      ),
+      'utf8',
+    );
+  const readRollback031 = () =>
+    readFileSync(
+      resolve(
+        process.cwd(),
+        '../supabase/rollbacks/031_ai_free_tier_fallback_and_pricing_down.sql',
+      ),
+      'utf8',
+    );
 
   beforeAll(async () => {
     assertDisposablePostgresConfig(process.env);
@@ -604,7 +620,8 @@ describe('R39-REV Pass-5 — Real PostgreSQL 17 Financial Hard-Cap, Overrun Circ
         await rollbackQr.release();
       }
 
-      // Clear test evidence (including verified pricing provenance on verifiedModel per P6-F4) so DB is clean for Case B
+      // Clear test evidence (including verified pricing provenance on verifiedModel per P6-F4) and
+      // roll back migration 031 before rolling back migration 030 in Case B.
       await dataSource.query('DELETE FROM private.ai_budget_reservations');
       await dataSource.query('DELETE FROM private.oauth_revocation_tokens');
       await dataSource.query('DELETE FROM public.ai_generations');
@@ -616,6 +633,7 @@ describe('R39-REV Pass-5 — Real PostgreSQL 17 Financial Hard-Cap, Overrun Circ
           WHERE id = $1::uuid`,
         [verifiedModel.id],
       );
+      await adminDs.query(readRollback031());
 
       // ---- CASE B: Rollback acquires ACCESS EXCLUSIVE locks FIRST; concurrent writer CANNOT silently commit into table being dropped ----
       const lockHolderQr = adminDs.createQueryRunner();
@@ -679,11 +697,12 @@ describe('R39-REV Pass-5 — Real PostgreSQL 17 Financial Hard-Cap, Overrun Circ
           String((writerRes.err as Error)?.message ?? writerRes.err),
         ).toMatch(/does not exist|relation/i);
 
-        // Cleanly reapply migration 030 as migration owner so the disposable DB is restored
+        // Cleanly reapply migrations 030 and 031 as migration owner so the disposable DB is restored
         const reapplyQr = adminDs.createQueryRunner();
         await reapplyQr.connect();
         try {
           await reapplyQr.query(migrationSql);
+          await reapplyQr.query(readMigration031());
           await reapplyQr.query(
             `UPDATE public.ai_models
                   SET pricing_status = 'verified',

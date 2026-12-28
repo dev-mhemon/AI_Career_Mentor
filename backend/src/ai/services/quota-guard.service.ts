@@ -17,8 +17,10 @@ import type {
   UiLanguage,
 } from '../ai.types.js';
 import {
+  APPROVED_OPENAI_COMPAT_FREE_BINDINGS,
   APPROVED_PROVIDER_PRICING_SOURCES,
   DEFAULT_TRUSTED_PRICING_REGISTRY,
+  OPENAI_COMPAT_LOGICAL_MODEL_ID,
   TRUSTED_PRICING_MAX_AGE_DAYS,
   TRUSTED_PRICING_MAX_AGE_MS,
   TRUSTED_PRICING_REGISTRY,
@@ -32,8 +34,11 @@ import {
   isSupportedRealPricingProvider,
   listOfficialPricingSnapshots,
   normalizeCanonicalPricingUrl,
+  normalizeOpenAiCompatBaseUrl,
+  resolveApprovedOpenAiCompatBinding,
   verifyModelAgainstTrustedPricingRegistry,
   verifyPricingEvidenceRecordIntegrity,
+  type ApprovedOpenAiCompatBinding,
   type ApprovedProviderPricingSource,
   type CreateTrustedPricingEvidenceInput,
   type ModelAvailabilityStatus,
@@ -52,8 +57,10 @@ import {
 } from './trusted-pricing-registry.js';
 
 export {
+  APPROVED_OPENAI_COMPAT_FREE_BINDINGS,
   APPROVED_PROVIDER_PRICING_SOURCES,
   DEFAULT_TRUSTED_PRICING_REGISTRY,
+  OPENAI_COMPAT_LOGICAL_MODEL_ID,
   TRUSTED_PRICING_MAX_AGE_DAYS,
   TRUSTED_PRICING_MAX_AGE_MS,
   TRUSTED_PRICING_REGISTRY,
@@ -67,8 +74,11 @@ export {
   isSupportedRealPricingProvider,
   listOfficialPricingSnapshots,
   normalizeCanonicalPricingUrl,
+  normalizeOpenAiCompatBaseUrl,
+  resolveApprovedOpenAiCompatBinding,
   verifyModelAgainstTrustedPricingRegistry,
   verifyPricingEvidenceRecordIntegrity,
+  type ApprovedOpenAiCompatBinding,
   type ApprovedProviderPricingSource,
   type CreateTrustedPricingEvidenceInput,
   type ModelAvailabilityStatus,
@@ -419,6 +429,12 @@ export interface BudgetReservationRequest {
   maxInputUnits: number;
   maxOutputUnits: number;
   timeoutMs: number;
+  /**
+   * Opt-in gate allowing ONLY a `$0` `verified_free` fallback candidate to reserve after a prior
+   * candidate on the same `logicalJobId` retained `billing_unknown` (never clears or modifies
+   * the `billing_unknown` reservation and never permits a second paid attempt).
+   */
+  allowFreeFallbackAfterBillingUnknown?: boolean;
 }
 
 export type BudgetReservationOutcome =
@@ -2401,6 +2417,8 @@ export class QuotaGuardService {
     const isPaidModel =
       input.model.provider_key !== 'synthetic' &&
       pricingEval.status === 'verified';
+    const isVerifiedFreeModel =
+      pricingKnown && pricingEval.status === 'verified_free';
     if (
       isPaidModel &&
       (!Number.isSafeInteger(input.maxInputUnits) ||
@@ -2513,7 +2531,13 @@ export class QuotaGuardService {
       // Safe retry gate (`R39-REV-011`): a logical job with an existing in-flight, unresolved
       // billing_unknown, or already-succeeded provider attempt MUST NOT authorize a duplicate
       // paid provider call — even under a new worker retry attempt_key.
+      // When `allowFreeFallbackAfterBillingUnknown === true` AND the current candidate is
+      // strictly `$0` `verified_free`, a prior `billing_unknown` row is preserved untouched while
+      // still blocking any `created`, `in_flight`, or `succeeded` duplicate attempt.
       if (normalizedLogicalJobId !== null) {
+        const allowFreeAfterUnknown =
+          input.allowFreeFallbackAfterBillingUnknown === true &&
+          isVerifiedFreeModel;
         const logicalRows = await db.query<
           Array<{
             attempt_key?: string;
@@ -2522,12 +2546,19 @@ export class QuotaGuardService {
             pricing_known?: boolean;
           }>
         >(
-          `SELECT attempt_key, status, reserved_usd, pricing_known
-             FROM private.ai_budget_reservations
-            WHERE logical_job_id = $1::uuid
-              AND status IN ('created', 'in_flight', 'billing_unknown', 'succeeded')
-            ORDER BY created_at DESC
-            LIMIT 1`,
+          allowFreeAfterUnknown
+            ? `SELECT attempt_key, status, reserved_usd, pricing_known
+                 FROM private.ai_budget_reservations
+                WHERE logical_job_id = $1::uuid
+                  AND status IN ('created', 'in_flight', 'succeeded')
+                ORDER BY created_at DESC
+                LIMIT 1`
+            : `SELECT attempt_key, status, reserved_usd, pricing_known
+                 FROM private.ai_budget_reservations
+                WHERE logical_job_id = $1::uuid
+                  AND status IN ('created', 'in_flight', 'billing_unknown', 'succeeded')
+                ORDER BY created_at DESC
+                LIMIT 1`,
           [normalizedLogicalJobId],
         );
         const prior = Array.isArray(logicalRows) ? logicalRows[0] : undefined;
