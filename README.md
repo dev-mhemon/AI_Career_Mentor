@@ -4,6 +4,10 @@
 
 > **Project Status:** Core application milestones (`M01`–`M14`) and bilingual (`bn`/`en`) SSR & theme polish are implemented and merged on `main` (14 NestJS modules across 85 OpenAPI routes, 25+ Next.js App Router screens, and 27 PostgreSQL migrations). **Not yet production-deployed:** live email, SMS, OAuth, and AI providers fail closed (`503 SERVICE_UNAVAILABLE`) unless explicitly configured; local development defaults to Mailpit OTP capture and supports offline synthetic AI mode (`AI_EXECUTION_MODE=synthetic`). Staging multi-provider qualification, live browser viewport checks, capacity/PITR drills, and release sign-off remain open.
 
+## Live System Status & Monitoring
+
+- **Live System Status:** [ai-career-mentor.betteruptime.com](https://ai-career-mentor.betteruptime.com/) — Public Better Stack uptime status page. Automated external uptime monitoring checks backend and PostgreSQL database health via `GET /health`.
+
 ---
 
 ## Architecture & Tech Stack
