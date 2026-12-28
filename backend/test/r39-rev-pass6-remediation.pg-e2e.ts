@@ -200,6 +200,14 @@ describe('R39-REV Pass-6 — Production-Path PostgreSQL Concurrency, C08 Exempti
       ),
       'utf8',
     );
+  const readMigration031 = () =>
+    readFileSync(
+      resolve(
+        process.cwd(),
+        '../supabase/migrations/031_ai_free_tier_fallback_and_pricing.sql',
+      ),
+      'utf8',
+    );
   const readRollback030 = () =>
     readFileSync(
       resolve(
@@ -216,6 +224,17 @@ describe('R39-REV Pass-6 — Production-Path PostgreSQL Concurrency, C08 Exempti
       new ConfigService({ NODE_ENV: 'test', AI_QUOTA_CACHE_TTL_MS: '50' }),
       metrics,
       activePass6TestRegistry,
+    );
+    // Isolate this test suite to its single calibrated verified model (excluding migration-031 models
+    // so ModelRouterService routes deterministically and Case B counts exactly 1 provenance row).
+    await dataSource.query(
+      `UPDATE public.ai_models
+          SET pricing_status = 'unknown',
+              pricing_verified_at = NULL,
+              pricing_source = NULL
+        WHERE provider_key <> 'synthetic'
+          AND id <> $1::uuid`,
+      [MODEL_ID],
     );
     const rows = (await dataSource.query(
       `INSERT INTO public.ai_models (
@@ -388,6 +407,7 @@ describe('R39-REV Pass-6 — Production-Path PostgreSQL Concurrency, C08 Exempti
       await dataSource
         .query(`DELETE FROM public.ai_models WHERE id = $1::uuid`, [MODEL_ID])
         .catch(() => undefined);
+      await dataSource.query(readMigration031()).catch(() => undefined);
       await dataSource.destroy();
     }
     if (adminDs?.isInitialized) {

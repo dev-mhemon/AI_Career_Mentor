@@ -349,9 +349,16 @@ SELECT is(
 );
 
 SELECT is(
-  (SELECT count(*)::int FROM public.ai_models WHERE model_identifier IN ('gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite') AND pricing_status = 'unknown'),
+  (SELECT count(*)::int
+     FROM public.ai_models
+    WHERE provider_key = 'google'
+      AND model_identifier IN ('gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite')
+      AND pricing_status = 'verified'
+      AND pricing_verified_at IS NOT NULL
+      AND pricing_source IS NOT NULL
+      AND btrim(pricing_source) <> ''),
   3,
-  'Legacy seeded nonzero Gemini models remain pricing_status=unknown without automatic fail-open promotion (P5-004)'
+  'Owner-verified Gemini models carry explicit pricing_status=verified with provenance (031/P5-004)'
 );
 
 SELECT is(

@@ -58,6 +58,14 @@ describe('R39-REV Pass-5 — Real PostgreSQL 17 Financial Hard-Cap, Overrun Circ
       ),
       'utf8',
     );
+  const readMigration031 = () =>
+    readFileSync(
+      resolve(
+        process.cwd(),
+        '../supabase/migrations/031_ai_free_tier_fallback_and_pricing.sql',
+      ),
+      'utf8',
+    );
   const readRollback030 = () =>
     readFileSync(
       resolve(
@@ -130,17 +138,31 @@ describe('R39-REV Pass-5 — Real PostgreSQL 17 Financial Hard-Cap, Overrun Circ
       [USER_ID],
     );
 
-    // Query legacy seeded Gemini model (MUST remain pricing_status='unknown' per P5-004)
+    // Insert a nonzero model without explicit pricing_status (MUST default to 'unknown' per P5-004)
     const legacyRows = (await dataSource.query(
-      `SELECT id, provider_key, model_identifier, display_name,
-                input_price_per_m_units::float8 AS input_price_per_m_units,
-                output_price_per_m_units::float8 AS output_price_per_m_units,
-                pricing_status, pricing_verified_at, pricing_source,
-                approved_tasks::text[] AS approved_tasks,
-                real_user_data_approved, fallback_rank, is_active
-           FROM public.ai_models
-          WHERE provider_key = 'google' AND model_identifier = 'gemini-3.8-flash'
-          LIMIT 1`,
+      `INSERT INTO public.ai_models (
+           id, provider_key, model_identifier, display_name,
+           input_price_per_m_units, output_price_per_m_units,
+           approved_tasks, real_user_data_approved, fallback_rank, is_active
+         ) VALUES (
+           '55550000-0000-4000-8000-000000000030'::uuid,
+           'google',
+           'gemini-pass5-legacy-unknown-test',
+           'Pass5 Legacy Unverified Test Model',
+           0.75, 3.75,
+           ARRAY['mentor_chat','roadmap_generate']::public.ai_task[],
+           true, 20, true
+         )
+         ON CONFLICT (provider_key, model_identifier) DO UPDATE SET
+           pricing_status = 'unknown',
+           pricing_verified_at = NULL,
+           pricing_source = NULL
+         RETURNING id, provider_key, model_identifier, display_name,
+                   input_price_per_m_units::float8 AS input_price_per_m_units,
+                   output_price_per_m_units::float8 AS output_price_per_m_units,
+                   pricing_status, pricing_verified_at, pricing_source,
+                   approved_tasks::text[] AS approved_tasks,
+                   real_user_data_approved, fallback_rank, is_active`,
     )) as AiModelRecord[];
     expect(legacyRows.length).toBe(1);
     legacyUnverifiedModel = legacyRows[0]!;
@@ -222,8 +244,12 @@ describe('R39-REV Pass-5 — Real PostgreSQL 17 Financial Hard-Cap, Overrun Circ
             WHERE id = 'global'`,
       );
       await dataSource.query(
-        `DELETE FROM public.ai_models WHERE id = '55550000-0000-4000-8000-000000000031'::uuid`,
+        `DELETE FROM public.ai_models WHERE id IN (
+           '55550000-0000-4000-8000-000000000030'::uuid,
+           '55550000-0000-4000-8000-000000000031'::uuid
+         )`,
       );
+      await dataSource.query(readMigration031()).catch(() => undefined);
       await dataSource.destroy();
     }
   });
@@ -604,7 +630,7 @@ describe('R39-REV Pass-5 — Real PostgreSQL 17 Financial Hard-Cap, Overrun Circ
         await rollbackQr.release();
       }
 
-      // Clear test evidence (including verified pricing provenance on verifiedModel per P6-F4) so DB is clean for Case B
+      // Clear test evidence (including verified pricing provenance on all non-synthetic models per P6-F4) so DB is clean for Case B
       await dataSource.query('DELETE FROM private.ai_budget_reservations');
       await dataSource.query('DELETE FROM private.oauth_revocation_tokens');
       await dataSource.query('DELETE FROM public.ai_generations');
@@ -613,8 +639,7 @@ describe('R39-REV Pass-5 — Real PostgreSQL 17 Financial Hard-Cap, Overrun Circ
             SET pricing_status = 'unknown',
                 pricing_verified_at = NULL,
                 pricing_source = NULL
-          WHERE id = $1::uuid`,
-        [verifiedModel.id],
+          WHERE provider_key <> 'synthetic'`,
       );
 
       // ---- CASE B: Rollback acquires ACCESS EXCLUSIVE locks FIRST; concurrent writer CANNOT silently commit into table being dropped ----
