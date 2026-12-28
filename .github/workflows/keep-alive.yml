@@ -1,0 +1,52 @@
+name: Keep-Alive Ping
+
+# Runs every 2 days at 03:00 UTC to keep free-tier Supabase PostgreSQL active
+# well within its 7-day inactivity auto-pause window using minimal Actions minutes.
+# For 10-14 minute Render free-tier anti-sleep pings, configure an external pinger
+# (e.g., cron-job.org) against the same KEEP_ALIVE_URL to avoid GitHub cron jitter
+# and private-repository Actions minute exhaustion.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 */2 * *'
+
+permissions: {}
+
+concurrency:
+  group: keep-alive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    name: Ping backend keep-alive endpoint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping configured keep-alive URL
+        shell: bash
+        env:
+          KEEP_ALIVE_URL: ${{ vars.KEEP_ALIVE_URL }}
+        run: |
+          set -euo pipefail
+
+          target_url="$(printf '%s' "${KEEP_ALIVE_URL:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          if [ -z "$target_url" ]; then
+            echo "::notice::KEEP_ALIVE_URL repository variable is not set; skipping keep-alive ping."
+            exit 0
+          fi
+
+          if [[ ! "$target_url" =~ ^https://[^[:space:]]+$ ]]; then
+            echo "::error::KEEP_ALIVE_URL must be a valid https:// URL without whitespace."
+            exit 1
+          fi
+
+          curl \
+            --silent \
+            --show-error \
+            --fail \
+            --max-time 75 \
+            --retry 2 \
+            --retry-delay 10 \
+            --output /dev/null \
+            --write-out "HTTP %{http_code} in %{time_total}s\n" \
+            "$target_url"
