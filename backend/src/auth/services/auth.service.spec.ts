@@ -21,6 +21,7 @@ import {
   resolveOAuthProviders,
   injectOAuthIntoConfigToml,
   assertVerifiedMigrationInventory,
+  redactCliFailureOutput,
   runSupabaseStartSequence,
   SUPABASE_START_EXCLUDES,
   // @ts-expect-error - script utility import outside tsconfig rootDir
@@ -6026,6 +6027,32 @@ describe('AuthService session approval boundary', () => {
           log: 'migration-up.private.log',
         },
       ]);
+    });
+
+    it('redacts credentials, tokens, DB URLs, and sensitive table rows from CLI failure diagnostics', () => {
+      const raw = [
+        'Starting supabase stack...',
+        '│ URL │ postgresql://postgres:supersecret@127.0.0.1:56322/postgres │',
+        '│ Publishable │ sb_publishable_abc123XYZ_456 │',
+        '│ Secret │ sb_secret_def789UVW_012 │',
+        '│ JWT secret │ raw-unprefixed-jwt-secret-value │',
+        'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signature123',
+        'SERVICE_ROLE_KEY=my_service_role_secret_value',
+        '{"kty":"EC","d":"private-jwk-scalar-value"}',
+        'Error: container supabase_kong_ai-career-mentor-foundation exited with code 1',
+      ].join('\n');
+
+      const sanitized = redactCliFailureOutput(raw, 20);
+      expect(sanitized).toContain(
+        'Error: container supabase_kong_ai-career-mentor-foundation exited with code 1',
+      );
+      expect(sanitized).not.toContain('supersecret');
+      expect(sanitized).not.toContain('sb_publishable_abc123XYZ_456');
+      expect(sanitized).not.toContain('sb_secret_def789UVW_012');
+      expect(sanitized).not.toContain('raw-unprefixed-jwt-secret-value');
+      expect(sanitized).not.toContain('signature123');
+      expect(sanitized).not.toContain('my_service_role_secret_value');
+      expect(sanitized).not.toContain('private-jwk-scalar-value');
     });
 
     it('rejects extra unverified or modified migrations in a reused local workdir', async () => {

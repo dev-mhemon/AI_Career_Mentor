@@ -1,5 +1,6 @@
 /** Dedicated disposable local stack. Never prints status credentials. */
 import { execFileSync, spawnSync } from "./process.mjs";
+import { redact } from "./redact.mjs";
 import {
   mkdirSync,
   readFileSync,
@@ -266,24 +267,69 @@ const env = {
   SUPABASE_INTERNAL_IMAGE_REGISTRY:
     process.env.SUPABASE_INTERNAL_IMAGE_REGISTRY || "docker.io",
 };
+export function redactCliFailureOutput(text, maxLines = 40) {
+  if (!text || typeof text !== "string") return "";
+  let sanitized = redact(text);
+  sanitized = sanitized
+    .replace(/sb_publishable_[A-Za-z0-9_-]+/g, "[PUBLISHABLE KEY REDACTED]")
+    .replace(/postgres(?:ql)?:\/\/[^\s"'│|]+/gi, "[DB URL REDACTED]")
+    .replace(/("d"\s*:\s*)"[^"]+"/g, '$1"[PRIVATE JWK REDACTED]"')
+    .replace(/\bBearer\s+[^\s"'│|]+/gi, "Bearer [REDACTED]")
+    .replace(
+      /\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|ANON_KEY|SERVICE_ROLE_KEY|PRIVATE_KEY|SIGNING_KEY)[A-Z0-9_]*)\s*([:=])\s*([^\s"'│|]+)/gi,
+      "$1$2[REDACTED]",
+    )
+    .replace(
+      /^[│|]\s*[^│|\r\n]*(?:secret|key|password|token)[^│|\r\n]*[│|].*$/gim,
+      "[SENSITIVE TABLE ROW REDACTED]",
+    );
+  const lines = sanitized
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0);
+  return lines.slice(-maxLines).join("\n");
+}
+
 const run = (args, privateLog) => {
   const r = spawnSync(cli, [...args, "--workdir", local], {
     env,
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
   });
+  const combinedOutput =
+    (r.error ? `Process spawn error: ${r.error.message}\n` : "") +
+    (r.stdout || "") +
+    (r.stderr || "");
   if (privateLog) {
-    const errorPrefix = r.error ? `Process spawn error: ${r.error.message}\n` : "";
-    writeFileSync(
-      path.join(local, privateLog),
-      errorPrefix + (r.stdout || "") + (r.stderr || ""),
-      { mode: 0o600 },
-    );
+    writeFileSync(path.join(local, privateLog), combinedOutput, {
+      mode: 0o600,
+    });
   }
-  if (r.status !== 0)
+  if (r.status !== 0) {
+    const redactedTail = redactCliFailureOutput(combinedOutput, 40);
+    if (process.env.FOUNDATION_ARTIFACTS && privateLog) {
+      try {
+        const artifactDir = path.resolve(process.env.FOUNDATION_ARTIFACTS);
+        mkdirSync(artifactDir, { recursive: true });
+        const failureLogName = privateLog.replace(
+          /\.private\.log$/,
+          "-failure.log",
+        );
+        writeFileSync(
+          path.join(artifactDir, failureLogName),
+          redactCliFailureOutput(combinedOutput, 200) + "\n",
+        );
+      } catch {}
+    }
+    if (redactedTail) {
+      console.error(
+        `Redacted Supabase ${args[0]} failure output:\n${redactedTail}`,
+      );
+    }
     throw Error(
       `Supabase ${args[0]} failed (${r.status}); inspect private ${privateLog || "CLI output"} locally`,
     );
+  }
   return r.stdout;
 };
 
