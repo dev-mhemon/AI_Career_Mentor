@@ -1618,4 +1618,341 @@ describe('AiGatewayService & QuotaGuardService (Internal AI Gateway, 9 Tasks, Va
       },
     ]);
   });
+
+  it('blocks 503 ambiguous fallback by default (AI_ALLOW_AMBIGUOUS_FALLBACK=false) and safely releases reservation to fall back across Gemini -> openai_compatible when AI_ALLOW_AMBIGUOUS_FALLBACK=true', async () => {
+    const geminiPrimary: AiModelRecord = {
+      id: '22222222-2222-4222-8222-222222222201',
+      provider_key: 'google',
+      model_identifier: 'gemini-3.5-flash-lite',
+      display_name: 'Google Gemini 3.5 Flash-Lite',
+      input_price_per_m_units: 0.3,
+      output_price_per_m_units: 2.5,
+      pricing_status: 'verified',
+      pricing_verified_at: '2026-12-08T00:00:00.000Z',
+      pricing_source: 'google:gemini-3.5-flash-lite:paid:2026-12',
+      approved_tasks: [...AI_TASKS],
+      real_user_data_approved: true,
+      fallback_rank: 1,
+      is_active: true,
+    };
+    const geminiSecondary: AiModelRecord = {
+      id: '22222222-2222-4222-8222-222222222202',
+      provider_key: 'google',
+      model_identifier: 'gemini-3.1-flash-lite',
+      display_name: 'Google Gemini 3.1 Flash-Lite',
+      input_price_per_m_units: 0.25,
+      output_price_per_m_units: 1.5,
+      pricing_status: 'verified',
+      pricing_verified_at: '2026-12-08T00:00:00.000Z',
+      pricing_source: 'google:gemini-3.1-flash-lite:paid:2026-12',
+      approved_tasks: [...AI_TASKS],
+      real_user_data_approved: true,
+      fallback_rank: 2,
+      is_active: true,
+    };
+    const compatFallback: AiModelRecord = {
+      id: '22222222-2222-4222-8222-222222222210',
+      provider_key: 'openai_compatible',
+      model_identifier: 'openai-compat-free-fallback',
+      display_name: 'OpenAI-Compatible Free Fallback',
+      input_price_per_m_units: 0,
+      output_price_per_m_units: 0,
+      pricing_status: 'verified_free',
+      pricing_verified_at: '2026-12-08T00:00:00.000Z',
+      pricing_source:
+        'openai_compatible:openai-compat-free-fallback:free-tier:2026-12',
+      approved_tasks: [...AI_TASKS],
+      real_user_data_approved: true,
+      fallback_rank: 10,
+      is_active: true,
+    };
+
+    const buildStatefulGateway = (allowAmbiguousFallback: boolean) => {
+      const reservations = new Map<
+        string,
+        {
+          attempt_key: string;
+          logical_job_id: string | null;
+          status: string;
+          reserved_usd: number;
+          actual_usd: number;
+          overrun_usd: number;
+          input_units: number;
+          output_units: number;
+          pricing_known: boolean;
+          reconciliation_reason: string | null;
+        }
+      >();
+      const templates = new Map(
+        getBuiltInPromptTemplates().map((t) => [t.task, t]),
+      );
+      const reqReservationId = '99999999-9999-4999-8999-999999999999';
+
+      const statefulQuery = vi.fn(async (sql: string, params?: unknown[]) => {
+        if (sql.includes('FROM public.system_configurations')) {
+          const key = String(params?.[0] ?? '');
+          if (key === 'ai_budget.daily_usd_ceiling') {
+            return [{ config_value: 10 }];
+          }
+          if (key === 'ai_budget.monthly_usd_ceiling') {
+            return [{ config_value: 100 }];
+          }
+          return [{ config_value: 50 }];
+        }
+        if (sql.includes('FROM private.ai_budget_state')) {
+          return [{ id: 'global', breached_at: null, cleared_at: null }];
+        }
+        if (sql.includes('daily_spend_usd')) {
+          return [{ daily_spend_usd: 0 }];
+        }
+        if (sql.includes('monthly_spend_usd')) {
+          return [{ monthly_spend_usd: 0 }];
+        }
+        if (sql.includes('AS used_count')) {
+          return [{ used_count: 0 }];
+        }
+        if (sql.includes('INSERT INTO public.ai_requests')) {
+          return [{ id: reqReservationId }];
+        }
+        if (sql.includes('FROM public.prompt_versions')) {
+          const tpl = templates.get(
+            String(params?.[0]) as (typeof AI_TASKS)[number],
+          );
+          return tpl
+            ? [
+                {
+                  id: PROMPT_ID,
+                  task: tpl.task,
+                  name: tpl.ref,
+                  version: 1,
+                  template_ref: tpl.ref,
+                  template_hash: computeTemplateHash(tpl.template),
+                  output_schema_id: tpl.outputSchemaId,
+                  is_active: true,
+                },
+              ]
+            : [];
+        }
+        if (sql.includes('FROM public.ai_models')) {
+          return [geminiPrimary, geminiSecondary, compatFallback];
+        }
+        if (
+          sql.includes('FROM private.ai_budget_reservations') &&
+          sql.includes('WHERE logical_job_id = $1::uuid')
+        ) {
+          const jobId = String(params?.[0] ?? '');
+          for (const rec of reservations.values()) {
+            if (
+              rec.logical_job_id === jobId &&
+              ['created', 'in_flight', 'billing_unknown', 'succeeded'].includes(
+                rec.status,
+              )
+            ) {
+              return [rec];
+            }
+          }
+          return [];
+        }
+        if (sql.includes('INSERT INTO private.ai_budget_reservations')) {
+          const attemptKey = String(params?.[0] ?? '');
+          if (reservations.has(attemptKey)) {
+            return [];
+          }
+          reservations.set(attemptKey, {
+            attempt_key: attemptKey,
+            logical_job_id: (params?.[1] as string | null) ?? null,
+            status: 'in_flight',
+            reserved_usd: Number(params?.[7] ?? 0),
+            actual_usd: 0,
+            overrun_usd: 0,
+            input_units: 0,
+            output_units: 0,
+            pricing_known: Boolean(params?.[8]),
+            reconciliation_reason: null,
+          });
+          return [{ id: `res-${attemptKey}` }];
+        }
+        if (
+          sql.includes('FROM private.ai_budget_reservations') &&
+          sql.includes('FOR UPDATE')
+        ) {
+          const rec = reservations.get(String(params?.[0] ?? ''));
+          return rec ? [{ id: `res-${rec.attempt_key}`, ...rec }] : [];
+        }
+        if (sql.includes('UPDATE private.ai_budget_reservations')) {
+          const attemptKey = String(params?.[0] ?? '');
+          const rec = reservations.get(attemptKey);
+          if (!rec) return [];
+          rec.status = String(params?.[1] ?? rec.status);
+          rec.actual_usd =
+            rec.status === 'billing_unknown' ? 0 : Number(params?.[2] ?? 0);
+          rec.input_units = Number(params?.[3] ?? 0);
+          rec.output_units = Number(params?.[4] ?? 0);
+          rec.reconciliation_reason = (params?.[6] as string | null) ?? null;
+          return [
+            {
+              id: `res-${attemptKey}`,
+              reserved_usd: rec.reserved_usd,
+              actual_usd: rec.actual_usd,
+              overrun_usd: 0,
+            },
+          ];
+        }
+        if (sql.includes('INSERT INTO public.ai_generations')) {
+          return [{ id: GENERATION_ID }];
+        }
+        if (sql.includes('UPDATE public.ai_requests')) {
+          return [[{ id: reqReservationId }], 1];
+        }
+        return [];
+      });
+
+      const statefulDb = {
+        query: statefulQuery,
+        transaction: vi.fn(
+          async (
+            _u: string | null,
+            op: (db: { query: typeof statefulQuery }) => Promise<unknown>,
+          ) => op({ query: statefulQuery }),
+        ),
+      } as unknown as DatabaseService;
+
+      const prodConfig = new ConfigService({
+        NODE_ENV: 'production',
+        AI_EXECUTION_MODE: 'real_user',
+        AI_OPENAI_COMPAT_API_KEY: 'csk-free-tier-key',
+        AI_OPENAI_COMPAT_BASE_URL: 'https://api.cerebras.ai/v1',
+        AI_OPENAI_COMPAT_MODEL: 'llama3.1-8b',
+        ...(allowAmbiguousFallback
+          ? { AI_ALLOW_AMBIGUOUS_FALLBACK: 'true' }
+          : {}),
+      });
+
+      const cb = new CircuitBreakerService();
+      const router = new ModelRouterService(statefulDb, cb, prodConfig);
+      const qg = new QuotaGuardService(statefulDb, prodConfig);
+      const pm = new PromptManagerService(statefulDb);
+      const invokedModels: string[] = [];
+
+      const adapter: ProviderAdapter = {
+        invoke: vi.fn(async (req) => {
+          invokedModels.push(req.model.model_identifier);
+          if (req.model.model_identifier === 'gemini-3.5-flash-lite') {
+            throw new ProviderInvocationError(
+              'rate_limit',
+              'Google Gemini provider temporarily unavailable',
+              503,
+              undefined,
+              {
+                classification: 'provider_unavailable',
+                billingOutcome: 'ambiguous_outcome',
+              },
+            );
+          }
+          if (req.model.model_identifier === 'gemini-3.1-flash-lite') {
+            throw new ProviderInvocationError(
+              'rate_limit',
+              'Google Gemini provider rate limit reached',
+              429,
+              undefined,
+              {
+                classification: 'rate_limit',
+                billingOutcome: 'confirmed_non_billable',
+              },
+            );
+          }
+          return {
+            output: {
+              content: 'Served cleanly by OpenAI-compatible free fallback.',
+              language: 'en',
+              safety_mode: false,
+              learning_claim_recorded: false,
+            },
+            inputUnits: 120,
+            outputUnits: 45,
+            usageVerified: true,
+            usageSource: 'provider_authoritative' as const,
+            latencyMs: 35,
+          };
+        }),
+      };
+
+      const gw = new AiGatewayService(
+        qg,
+        pm,
+        new ContextBuilderService(),
+        router,
+        cb,
+        new OutputValidatorService(),
+        adapter,
+        undefined,
+        prodConfig,
+      );
+
+      return { gw, cb, reservations, invokedModels };
+    };
+
+    const reqPayload: AIRequestDTO = {
+      task: 'mentor_chat',
+      user_id: USER_ID,
+      context: { topic: 'fallback-503' },
+      untrusted_inputs: ['Explain PostgreSQL indexes'],
+      output_schema: 'mentor_chat.v1',
+      language: 'en',
+      idempotency_key: 'idem-503-ambiguous-fallback',
+      mode: 'real_user',
+      budget: {
+        max_input_units: 2000,
+        max_output_units: 500,
+        timeout_ms: 10_000,
+      },
+    };
+
+    // 1. Default (AI_ALLOW_AMBIGUOUS_FALLBACK=false): blocks after 503 and retains billing_unknown
+    const defaultRun = buildStatefulGateway(false);
+    await expect(defaultRun.gw.execute(reqPayload)).rejects.toSatisfy((err) => {
+      expectContractError(err, 503, 'AI_BUDGET_EXHAUSTED');
+      return true;
+    });
+    expect(defaultRun.invokedModels).toEqual(['gemini-3.5-flash-lite']);
+    const blockedReservation = Array.from(defaultRun.reservations.values())[0];
+    expect(blockedReservation?.status).toBe('billing_unknown');
+    expect(blockedReservation?.reconciliation_reason).toBe(
+      'provider_503_outcome_unknown',
+    );
+    expect(defaultRun.cb.isInCooldown(geminiPrimary.id)).toBe(true);
+
+    // 2. Opt-in (AI_ALLOW_AMBIGUOUS_FALLBACK=true): releases failed 503 reservation, records cooldowns,
+    //    and succeeds on verified_free openai_compatible fallback in NODE_ENV=production
+    const fallbackRun = buildStatefulGateway(true);
+    const res = await fallbackRun.gw.execute(reqPayload);
+    expect(res.status).toBe('ok');
+    expect(res.fallback_used).toBe(true);
+    expect(res.provider_id).toBe('openai_compatible');
+    expect(res.model_id).toBe(compatFallback.id);
+    expect(res.cost).toBe(0);
+    expect(res.pricing_known).toBe(true);
+    expect(fallbackRun.invokedModels).toEqual([
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+      'openai-compat-free-fallback',
+    ]);
+    expect(fallbackRun.cb.isInCooldown(geminiPrimary.id)).toBe(true);
+    expect(fallbackRun.cb.isInCooldown(geminiSecondary.id)).toBe(true);
+    const allReservations = Array.from(fallbackRun.reservations.values());
+    expect(allReservations).toHaveLength(3);
+    expect(allReservations[0]).toMatchObject({
+      status: 'failed',
+      reconciliation_reason: 'provider_503_outcome_unknown',
+    });
+    expect(allReservations[1]).toMatchObject({
+      status: 'failed',
+    });
+    expect(allReservations[2]).toMatchObject({
+      status: 'succeeded',
+      reserved_usd: 0,
+      actual_usd: 0,
+      pricing_known: true,
+    });
+  });
 });

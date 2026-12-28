@@ -4,7 +4,11 @@ export type ModelAvailabilityStatus =
   'active' | 'deprecated' | 'retired' | 'limited' | 'unknown';
 
 export type SnapshotProviderKey =
-  'google' | 'google_synthetic_live' | 'openai' | 'anthropic';
+  | 'google'
+  | 'google_synthetic_live'
+  | 'openai'
+  | 'anthropic'
+  | 'openai_compatible';
 
 export interface OfficialPricingEvidenceSnapshotPayload {
   readonly snapshotRef: string;
@@ -258,6 +262,25 @@ const OFFICIAL_SNAPSHOTS_LIST: readonly OfficialPricingEvidenceSnapshot[] =
         'Input $1.00/1M tokens, Output $5.00/1M tokens, Prompt cache read $0.10/1M tokens.',
       lifecycleSummary:
         'Active on direct Anthropic API (replaces retired claude-3-5-haiku).',
+    }),
+    // --- OpenAI-Compatible Free-Tier Fallback (Active) ---
+    createOfficialPricingSnapshot({
+      snapshotRef:
+        'snapshot:openai_compatible:openai-compat-free-fallback:free-tier:2026-12-08',
+      officialSourceUrl: 'https://inference-docs.cerebras.ai/support/pricing',
+      sourceTitle:
+        'OpenAI-Compatible Free-Tier Inference Pricing (Cerebras / Groq / OpenRouter)',
+      pricingSectionRef:
+        'OpenAI-Compatible Free-Tier Fallback (openai-compat-free-fallback) — $0/1M Free Tier',
+      retrievalDate: '2026-12-08',
+      providerKey: 'openai_compatible',
+      modelIdentifier: 'openai-compat-free-fallback',
+      effectiveDate: '2026-12-08',
+      availabilityStatus: 'active',
+      pricingFacts:
+        'Input $0/1M tokens, Output $0/1M tokens, Reasoning $0/1M tokens, Cached input $0/1M tokens (rate-limited free tier via configured OpenAI-compatible Chat Completions endpoint such as Cerebras, Groq, or OpenRouter).',
+      lifecycleSummary:
+        'Active logical free-tier fallback slot; actual upstream model ID is bound via server-only AI_OPENAI_COMPAT_MODEL.',
     }),
     // --- Historical Preserved Snapshots (Retired / Deprecated / Limited — Dispatch Revoked) ---
     createOfficialPricingSnapshot({

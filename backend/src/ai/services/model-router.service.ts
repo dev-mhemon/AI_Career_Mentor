@@ -5,6 +5,7 @@ import { fail } from '../../common/http.js';
 import {
   isProductionEnvironment,
   readAiGatewayConfiguration,
+  readOpenAiCompatibleProviderConfiguration,
 } from '../../config.js';
 import type { AiExecutionMode, AiModelRecord, AiTask } from '../ai.types.js';
 import { CircuitBreakerService } from './circuit-breaker.service.js';
@@ -43,6 +44,7 @@ export interface RouteSelectionResult {
 export class ModelRouterService {
   private readonly defaultMode: AiExecutionMode;
   private readonly isProduction: boolean;
+  private readonly openaiCompatConfigured: boolean;
   private readonly trustedPricingRegistry: TrustedPricingRegistry;
 
   constructor(
@@ -56,6 +58,8 @@ export class ModelRouterService {
   ) {
     const configSource = configService ?? process.env;
     this.isProduction = isProductionEnvironment(configSource);
+    this.openaiCompatConfigured =
+      readOpenAiCompatibleProviderConfiguration(configSource).configured;
     this.trustedPricingRegistry =
       this.isProduction || !trustedPricingRegistry
         ? DEFAULT_TRUSTED_PRICING_REGISTRY
@@ -207,6 +211,13 @@ export class ModelRouterService {
         } else if (
           row.provider_key === 'synthetic' &&
           (this.isProduction || row.real_user_data_approved === true)
+        ) {
+          return false;
+        }
+
+        if (
+          row.provider_key === 'openai_compatible' &&
+          !this.openaiCompatConfigured
         ) {
           return false;
         }

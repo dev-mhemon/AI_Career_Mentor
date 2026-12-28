@@ -619,4 +619,78 @@ describe('ModelRouterService & CircuitBreakerService (Approval Gate, Fallback & 
     expect(serialized).not.toContain('gemini-3.8-flash');
     expect(serialized).not.toContain(PRIMARY_MODEL_ID);
   });
+
+  it('automatically skips openai_compatible candidates when AI_OPENAI_COMPAT_* env vars are unset or partial, and includes verified_free fallback in production when fully configured', async () => {
+    const compatFallback: AiModelRecord = {
+      id: '77777777-7777-4777-8777-777777777777',
+      provider_key: 'openai_compatible',
+      model_identifier: 'openai-compat-free-fallback',
+      display_name: 'OpenAI-Compatible Free Fallback',
+      input_price_per_m_units: 0,
+      output_price_per_m_units: 0,
+      pricing_status: 'verified_free',
+      pricing_verified_at: '2026-12-08T00:00:00.000Z',
+      pricing_source:
+        'openai_compatible:openai-compat-free-fallback:free-tier:2026-12',
+      approved_tasks: [...AI_TASKS],
+      real_user_data_approved: true,
+      fallback_rank: 10,
+      is_active: true,
+    };
+
+    modelsFromDb = [PRIMARY_APPROVED, compatFallback];
+
+    // 1. Default router (AI_OPENAI_COMPAT_* unset) skips openai_compatible cleanly
+    const routeWhenUnset = await modelRouter.selectCandidates(
+      'mentor_chat',
+      'real_user',
+    );
+    expect(routeWhenUnset.candidates.map((m) => m.id)).toEqual([
+      PRIMARY_MODEL_ID,
+    ]);
+    expect(routeWhenUnset.totalApprovedCount).toBe(1);
+    expect(routeWhenUnset.unverifiedPricingSkippedCount).toBe(0);
+
+    // 2. Partial env vars still skip openai_compatible
+    const partialRouter = new ModelRouterService(
+      databaseMock,
+      circuitBreaker,
+      new ConfigService({
+        NODE_ENV: 'production',
+        AI_EXECUTION_MODE: 'real_user',
+        AI_OPENAI_COMPAT_API_KEY: 'key-only',
+        AI_OPENAI_COMPAT_BASE_URL: 'https://api.cerebras.ai/v1',
+      }),
+    );
+    const routeWhenPartial = await partialRouter.selectCandidates(
+      'mentor_chat',
+      'real_user',
+    );
+    expect(routeWhenPartial.candidates.map((m) => m.id)).toEqual([
+      PRIMARY_MODEL_ID,
+    ]);
+
+    // 3. Fully configured AI_OPENAI_COMPAT_* in NODE_ENV=production includes verified_free fallback at rank 10
+    const configuredProdRouter = new ModelRouterService(
+      databaseMock,
+      circuitBreaker,
+      new ConfigService({
+        NODE_ENV: 'production',
+        AI_EXECUTION_MODE: 'real_user',
+        AI_OPENAI_COMPAT_API_KEY: 'csk-prod-key',
+        AI_OPENAI_COMPAT_BASE_URL: 'https://api.cerebras.ai/v1',
+        AI_OPENAI_COMPAT_MODEL: 'llama3.1-8b',
+      }),
+    );
+    const routeWhenConfigured = await configuredProdRouter.selectCandidates(
+      'mentor_chat',
+      'real_user',
+    );
+    expect(routeWhenConfigured.candidates.map((m) => m.id)).toEqual([
+      PRIMARY_MODEL_ID,
+      compatFallback.id,
+    ]);
+    expect(routeWhenConfigured.totalApprovedCount).toBe(2);
+    expect(routeWhenConfigured.unverifiedPricingSkippedCount).toBe(0);
+  });
 });

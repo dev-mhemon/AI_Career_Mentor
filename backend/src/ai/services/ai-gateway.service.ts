@@ -11,6 +11,7 @@ import { fail } from '../../common/http.js';
 import { sanitizeErrorForLog } from '../../common/redact.js';
 import {
   isProductionEnvironment,
+  readAiAllowAmbiguousFallback,
   readAiGatewayConfiguration,
 } from '../../config.js';
 import { MetricsService } from '../../observability/metrics.service.js';
@@ -100,6 +101,7 @@ export class AiGatewayService {
   private readonly logger = new Logger(AiGatewayService.name);
   private readonly configuredExecutionMode: AiExecutionMode;
   private readonly isProduction: boolean;
+  private readonly allowAmbiguousFallback: boolean;
 
   constructor(
     @Inject(QuotaGuardService) private readonly quotaGuard: QuotaGuardService,
@@ -127,6 +129,7 @@ export class AiGatewayService {
     this.isProduction = isProductionEnvironment(configSource);
     this.configuredExecutionMode =
       readAiGatewayConfiguration(configSource).executionMode;
+    this.allowAmbiguousFallback = readAiAllowAmbiguousFallback(configSource);
   }
 
   private getPricingEvaluationOptions() {
@@ -754,6 +757,10 @@ export class AiGatewayService {
             lastValidationFallbackUsed = i > 0 || skippedHigherRankCount > 0;
             lastValidationCandidateIndex = i;
             lastValidationAttemptKey = canonicalAttemptKey;
+            const releaseAmbiguousValidation =
+              this.allowAmbiguousFallback &&
+              !usageVerified &&
+              candidatePricingKnown;
             const validationSettlement: BudgetSettlementRequest | null =
               budgetReserved
                 ? usageVerified && candidatePricingKnown
@@ -767,17 +774,29 @@ export class AiGatewayService {
                       task,
                       providerKey: candidate.provider_key,
                     }
-                  : {
-                      attemptKey: canonicalAttemptKey,
-                      status: 'billing_unknown',
-                      actualUsd: 0,
-                      inputUnits: usageVerified ? invocation.inputUnits : 0,
-                      outputUnits: usageVerified ? invocation.outputUnits : 0,
-                      pricingKnown: candidatePricingKnown,
-                      reconciliationReason: unverifiedUsageReason,
-                      task,
-                      providerKey: candidate.provider_key,
-                    }
+                  : releaseAmbiguousValidation
+                    ? {
+                        attemptKey: canonicalAttemptKey,
+                        status: 'failed',
+                        actualUsd: 0,
+                        inputUnits: 0,
+                        outputUnits: 0,
+                        pricingKnown: true,
+                        reconciliationReason: unverifiedUsageReason,
+                        task,
+                        providerKey: candidate.provider_key,
+                      }
+                    : {
+                        attemptKey: canonicalAttemptKey,
+                        status: 'billing_unknown',
+                        actualUsd: 0,
+                        inputUnits: usageVerified ? invocation.inputUnits : 0,
+                        outputUnits: usageVerified ? invocation.outputUnits : 0,
+                        pricingKnown: candidatePricingKnown,
+                        reconciliationReason: unverifiedUsageReason,
+                        task,
+                        providerKey: candidate.provider_key,
+                      }
                 : null;
             lastValidationBudgetSettlement = validationSettlement;
             this.metrics?.recordAiProviderAttempt({
@@ -906,12 +925,18 @@ export class AiGatewayService {
               : attemptOutcome === 'timeout'
                 ? 'provider_timeout_outcome_unknown'
                 : 'provider_error_outcome_unknown';
+          const releaseAmbiguousForFallback =
+            this.allowAmbiguousFallback &&
+            uncertainBilling &&
+            candidatePricingKnown &&
+            !hasVerifiedErrorUsage;
           const failureSettlement: BudgetSettlementRequest | null =
             budgetReserved
               ? {
                   attemptKey: canonicalAttemptKey,
                   status:
-                    uncertainBilling || !candidatePricingKnown
+                    !candidatePricingKnown ||
+                    (uncertainBilling && !releaseAmbiguousForFallback)
                       ? 'billing_unknown'
                       : 'failed',
                   actualUsd:
@@ -953,6 +978,7 @@ export class AiGatewayService {
             await this.quotaGuard.settleAttemptBudget(failureSettlement);
           }
           const blockAmbiguousPaidFallback =
+            !this.allowAmbiguousFallback &&
             uncertainBilling &&
             budgetReserved &&
             candidate.provider_key !== 'synthetic';

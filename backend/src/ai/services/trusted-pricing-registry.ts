@@ -20,7 +20,11 @@ export {
 };
 
 export type SupportedRealPricingProvider =
-  'google' | 'google_synthetic_live' | 'openai' | 'anthropic';
+  | 'google'
+  | 'google_synthetic_live'
+  | 'openai'
+  | 'anthropic'
+  | 'openai_compatible';
 
 export type PricingEvidenceApprovalStatus = 'approved' | 'pending' | 'revoked';
 
@@ -93,6 +97,23 @@ export const APPROVED_PROVIDER_PRICING_SOURCES: Readonly<
       host: 'www.anthropic.com',
       canonicalPath: '/pricing',
       canonicalUrl: 'https://www.anthropic.com/pricing',
+    }),
+  ]),
+  openai_compatible: Object.freeze([
+    Object.freeze({
+      host: 'inference-docs.cerebras.ai',
+      canonicalPath: '/support/pricing',
+      canonicalUrl: 'https://inference-docs.cerebras.ai/support/pricing',
+    }),
+    Object.freeze({
+      host: 'groq.com',
+      canonicalPath: '/pricing',
+      canonicalUrl: 'https://groq.com/pricing',
+    }),
+    Object.freeze({
+      host: 'openrouter.ai',
+      canonicalPath: '/docs/faq',
+      canonicalUrl: 'https://openrouter.ai/docs/faq',
     }),
   ]),
 });
@@ -658,6 +679,23 @@ export const DEFAULT_TRUSTED_PRICING_REGISTRY: TrustedPricingRegistry =
       cachedInputPricePerMUnits: 0.1,
       verifiedAt: '2026-12-08T00:00:00.000Z',
       approvalStatus: 'approved',
+    }),
+    // --- OpenAI-Compatible Free-Tier Fallback (Active, Verified 2026-12-08) ---
+    fromOfficialSnapshot({
+      evidenceId:
+        'openai_compatible:openai-compat-free-fallback:free-tier:2026-12',
+      evidenceVersion: '2026-12.1',
+      snapshotRef:
+        'snapshot:openai_compatible:openai-compat-free-fallback:free-tier:2026-12-08',
+      pricingStatus: 'verified_free',
+      inputPricePerMUnits: 0,
+      outputPricePerMUnits: 0,
+      reasoningPricePerMUnits: 0,
+      cachedInputPricePerMUnits: 0,
+      verifiedAt: '2026-12-08T00:00:00.000Z',
+      approvalStatus: 'approved',
+      freeTierTermsSummary:
+        'Owner-approved free-tier OpenAI-compatible fallback ($0/1M input & output; rate-limited free tier via Cerebras, Groq, or OpenRouter bound by server environment variables)',
     }),
     // --- Historical Preserved Records (Retired / Deprecated / Limited — Dispatch Revoked) ---
     fromOfficialSnapshot({

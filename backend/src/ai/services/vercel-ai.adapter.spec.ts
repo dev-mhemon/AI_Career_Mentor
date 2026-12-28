@@ -26,20 +26,44 @@ import {
 } from './provider.adapter.js';
 import type { QuotaGuardService } from './quota-guard.service.js';
 
-const { generateTextMock, googleModelFactoryMock, createGoogleMock } =
-  vi.hoisted(() => {
-    const generateText = vi.fn();
-    const modelFactory = vi.fn((modelId: string) => ({
-      provider: 'google.generative-ai',
-      modelId,
-    }));
-    const createGoogle = vi.fn(() => modelFactory);
-    return {
-      generateTextMock: generateText,
-      googleModelFactoryMock: modelFactory,
-      createGoogleMock: createGoogle,
-    };
-  });
+const {
+  generateTextMock,
+  googleModelFactoryMock,
+  createGoogleMock,
+  openaiResponsesModelFactoryMock,
+  openaiChatModelFactoryMock,
+  createOpenAiMock,
+} = vi.hoisted(() => {
+  const generateText = vi.fn();
+  const modelFactory = vi.fn((modelId: string) => ({
+    provider: 'google.generative-ai',
+    modelId,
+  }));
+  const createGoogle = vi.fn(() => modelFactory);
+  const openaiChatFactory = vi.fn((modelId: string) => ({
+    provider: 'openai.chat',
+    api: 'chat',
+    modelId,
+  }));
+  const openaiResponsesFactory = vi.fn((modelId: string) => ({
+    provider: 'openai.responses',
+    api: 'responses',
+    modelId,
+  }));
+  const createOpenAi = vi.fn(() =>
+    Object.assign(openaiResponsesFactory, {
+      chat: openaiChatFactory,
+    }),
+  );
+  return {
+    generateTextMock: generateText,
+    googleModelFactoryMock: modelFactory,
+    createGoogleMock: createGoogle,
+    openaiResponsesModelFactoryMock: openaiResponsesFactory,
+    openaiChatModelFactoryMock: openaiChatFactory,
+    createOpenAiMock: createOpenAi,
+  };
+});
 
 vi.mock('ai', async (importOriginal) => {
   const actual = await importOriginal<typeof import('ai')>();
@@ -51,6 +75,10 @@ vi.mock('ai', async (importOriginal) => {
 
 vi.mock('@ai-sdk/google', () => ({
   createGoogleGenerativeAI: createGoogleMock,
+}));
+
+vi.mock('@ai-sdk/openai', () => ({
+  createOpenAI: createOpenAiMock,
 }));
 
 import { APICallError, NoObjectGeneratedError, RetryError } from 'ai';
@@ -112,6 +140,9 @@ describe('VercelAiProviderAdapter (C08 D-AI-01 Vercel AI SDK + @ai-sdk/google)',
     generateTextMock.mockReset();
     googleModelFactoryMock.mockClear();
     createGoogleMock.mockClear();
+    openaiResponsesModelFactoryMock.mockClear();
+    openaiChatModelFactoryMock.mockClear();
+    createOpenAiMock.mockClear();
   });
 
   afterEach(() => {
@@ -730,6 +761,173 @@ describe('VercelAiProviderAdapter (C08 D-AI-01 Vercel AI SDK + @ai-sdk/google)',
       ).not.toThrow();
     }
   });
+
+  it('invokes openai_compatible via createOpenAI({ apiKey, baseURL }).chat(upstreamModelId) and strips markdown-fenced JSON', async () => {
+    const expected: MentorChatOutput = {
+      content: 'Focus on SQL indexing and query plans.',
+      language: 'en',
+      safety_mode: false,
+      learning_claim_recorded: false,
+    };
+
+    generateTextMock.mockRejectedValueOnce(
+      new NoObjectGeneratedError({
+        message: 'No object generated: could not parse fenced JSON.',
+        text: `\`\`\`json\n${JSON.stringify(expected)}\n\`\`\``,
+        response: {
+          id: 'compat-resp-1',
+          timestamp: new Date(),
+          modelId: 'llama3.1-8b',
+        },
+        usage: {
+          inputTokens: 140,
+          inputTokenDetails: {
+            noCacheTokens: 140,
+            cacheReadTokens: 0,
+            cacheWriteTokens: undefined,
+          },
+          outputTokens: 52,
+          outputTokenDetails: {
+            textTokens: 52,
+            reasoningTokens: 0,
+          },
+          totalTokens: 192,
+        },
+        finishReason: 'stop',
+      }),
+    );
+
+    const adapter = new VercelAiProviderAdapter({
+      openaiCompatApiKey: 'csk-test-compat-key',
+      openaiCompatBaseUrl: 'https://api.cerebras.ai/v1',
+      openaiCompatModel: 'llama3.1-8b',
+      allowedMode: 'real_user',
+    });
+
+    const result = await adapter.invoke(
+      makeRequest({
+        task: 'mentor_chat',
+        outputSchemaId: 'mentor_chat.v1',
+        model: makeModel('openai-compat-free-fallback', 10, {
+          provider_key: 'openai_compatible',
+          input_price_per_m_units: 0,
+          output_price_per_m_units: 0,
+          pricing_status: 'verified_free',
+        }),
+      }),
+    );
+
+    expect(createOpenAiMock).toHaveBeenCalledWith({
+      apiKey: 'csk-test-compat-key',
+      baseURL: 'https://api.cerebras.ai/v1',
+    });
+    expect(openaiChatModelFactoryMock).toHaveBeenCalledWith('llama3.1-8b');
+    expect(openaiResponsesModelFactoryMock).not.toHaveBeenCalled();
+
+    const callArg = generateTextMock.mock.calls[0][0] as {
+      model: { api: string; modelId: string };
+      providerOptions?: unknown;
+    };
+    expect(callArg.model).toMatchObject({
+      api: 'chat',
+      modelId: 'llama3.1-8b',
+    });
+    expect(callArg.providerOptions).toBeUndefined();
+    expect(result.output).toEqual(expected);
+    expect(result.inputUnits).toBe(140);
+    expect(result.outputUnits).toBe(52);
+    expect(result.usageVerified).toBe(true);
+  });
+
+  it('refuses openai_compatible dispatch when compat config is incomplete and preserves 429/503 error classification', async () => {
+    const warnSpy = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    try {
+      // Partial compat options alongside a Google key -> compat provider is NOT initialized
+      const partialAdapter = new VercelAiProviderAdapter({
+        googleApiKey: 'test-google-key',
+        openaiCompatApiKey: 'csk-only-key',
+        openaiCompatBaseUrl: 'https://api.groq.com/openai/v1',
+        openaiCompatModel: '',
+        allowedMode: 'real_user',
+      });
+      expect(createOpenAiMock).not.toHaveBeenCalled();
+
+      await expect(
+        partialAdapter.invoke(
+          makeRequest({
+            model: makeModel('openai-compat-free-fallback', 10, {
+              provider_key: 'openai_compatible',
+            }),
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: 'ProviderInvocationError',
+        classification: 'auth_error',
+        billingOutcome: 'pre_dispatch_non_billable',
+        providerScoped: true,
+      });
+
+      const compatAdapter = new VercelAiProviderAdapter({
+        openaiCompatApiKey: 'gsk-test-key',
+        openaiCompatBaseUrl: 'https://api.groq.com/openai/v1',
+        openaiCompatModel: 'llama-3.3-70b-versatile',
+        allowedMode: 'real_user',
+      });
+
+      generateTextMock.mockRejectedValueOnce(
+        new APICallError({
+          message: 'Rate limit exceeded',
+          url: 'https://api.groq.com/openai/v1/chat/completions',
+          requestBodyValues: {},
+          statusCode: 429,
+          isRetryable: true,
+        }),
+      );
+      await expect(
+        compatAdapter.invoke(
+          makeRequest({
+            model: makeModel('openai-compat-free-fallback', 10, {
+              provider_key: 'openai_compatible',
+            }),
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: 'ProviderInvocationError',
+        kind: 'rate_limit',
+        classification: 'rate_limit',
+        statusCode: 429,
+      });
+
+      generateTextMock.mockRejectedValueOnce(
+        new APICallError({
+          message: 'Service temporarily unavailable',
+          url: 'https://api.groq.com/openai/v1/chat/completions',
+          requestBodyValues: {},
+          statusCode: 503,
+          isRetryable: true,
+        }),
+      );
+      await expect(
+        compatAdapter.invoke(
+          makeRequest({
+            model: makeModel('openai-compat-free-fallback', 10, {
+              provider_key: 'openai_compatible',
+            }),
+          }),
+        ),
+      ).rejects.toMatchObject({
+        name: 'ProviderInvocationError',
+        kind: 'rate_limit',
+        classification: 'provider_unavailable',
+        billingOutcome: 'ambiguous_outcome',
+        statusCode: 503,
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });
 
 describe('AiModule Vercel AI SDK provider wiring', () => {
@@ -827,13 +1025,31 @@ describe('AiModule Vercel AI SDK provider wiring', () => {
     });
   });
 
-  it('falls back to UnconfiguredRealUserProviderAdapter in real_user mode when keys are missing', async () => {
+  it('falls back to UnconfiguredRealUserProviderAdapter in real_user mode when keys are missing or openai_compatible is only partially configured', async () => {
     const adapter = await compileAdapterForConfig({
       AI_EXECUTION_MODE: 'real_user',
       GOOGLE_GENERATIVE_AI_API_KEY: '',
       GEMINI_API_KEY: '',
+      AI_OPENAI_COMPAT_API_KEY: 'partial-key-only',
+      AI_OPENAI_COMPAT_BASE_URL: 'https://api.cerebras.ai/v1',
+      AI_OPENAI_COMPAT_MODEL: '',
     });
     expect(adapter).toBeInstanceOf(UnconfiguredRealUserProviderAdapter);
+  });
+
+  it('injects VercelAiProviderAdapter when AI_OPENAI_COMPAT_* env vars are fully configured in real_user mode', async () => {
+    createOpenAiMock.mockClear();
+    const adapter = await compileAdapterForConfig({
+      AI_EXECUTION_MODE: 'real_user',
+      AI_OPENAI_COMPAT_API_KEY: 'csk-module-key',
+      AI_OPENAI_COMPAT_BASE_URL: 'https://api.cerebras.ai/v1',
+      AI_OPENAI_COMPAT_MODEL: 'llama3.1-8b',
+    });
+    expect(adapter).toBeInstanceOf(VercelAiProviderAdapter);
+    expect(createOpenAiMock).toHaveBeenCalledWith({
+      apiKey: 'csk-module-key',
+      baseURL: 'https://api.cerebras.ai/v1',
+    });
   });
 
   it('binds UnconfiguredSyntheticLiveProviderAdapter fail-closed in synthetic_live mode when credentials are missing', async () => {

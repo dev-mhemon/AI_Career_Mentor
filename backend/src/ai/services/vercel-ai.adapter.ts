@@ -32,6 +32,9 @@ export interface VercelAiProviderAdapterOptions {
   googleApiKey?: string;
   openaiApiKey?: string;
   anthropicApiKey?: string;
+  openaiCompatApiKey?: string;
+  openaiCompatBaseUrl?: string;
+  openaiCompatModel?: string;
   defaultTimeoutMs?: number;
   allowedMode?: LiveExecutionMode;
 }
@@ -679,6 +682,8 @@ function formatProviderDisplayLabel(providerKey?: string): string {
   switch ((providerKey ?? '').trim().toLowerCase()) {
     case 'openai':
       return 'OpenAI';
+    case 'openai_compatible':
+      return 'OpenAI-Compatible';
     case 'anthropic':
       return 'Anthropic';
     case 'google':
@@ -1233,6 +1238,8 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
   private readonly googleProvider?: GoogleGenerativeAIProvider;
   private readonly openaiProvider?: OpenAIProvider;
   private readonly anthropicProvider?: AnthropicProvider;
+  private readonly openaiCompatProvider?: OpenAIProvider;
+  private readonly openaiCompatModelId?: string;
   private readonly defaultTimeoutMs: number;
   private readonly allowedMode?: LiveExecutionMode;
 
@@ -1240,7 +1247,11 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
     const googleKey = (options.googleApiKey ?? options.apiKey ?? '').trim();
     const openaiKey = (options.openaiApiKey ?? '').trim();
     const anthropicKey = (options.anthropicApiKey ?? '').trim();
-    if (!googleKey && !openaiKey && !anthropicKey) {
+    const compatKey = (options.openaiCompatApiKey ?? '').trim();
+    const compatBaseUrl = (options.openaiCompatBaseUrl ?? '').trim();
+    const compatModel = (options.openaiCompatModel ?? '').trim();
+    const hasCompat = Boolean(compatKey && compatBaseUrl && compatModel);
+    if (!googleKey && !openaiKey && !anthropicKey && !hasCompat) {
       throw new Error(
         'VercelAiProviderAdapter requires at least one non-empty provider API key',
       );
@@ -1260,6 +1271,13 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
     }
     if (anthropicKey) {
       this.anthropicProvider = createAnthropic({ apiKey: anthropicKey });
+    }
+    if (hasCompat) {
+      this.openaiCompatProvider = createOpenAI({
+        apiKey: compatKey,
+        baseURL: compatBaseUrl,
+      });
+      this.openaiCompatModelId = compatModel;
     }
   }
 
@@ -1336,6 +1354,28 @@ export class VercelAiProviderAdapter implements ProviderAdapter {
       }
       return {
         model: this.anthropicProvider(request.model.model_identifier),
+        isGoogle: false,
+      };
+    }
+
+    if (providerKey === 'openai_compatible') {
+      if (!this.openaiCompatProvider || !this.openaiCompatModelId) {
+        throw new ProviderInvocationError(
+          'provider_error',
+          'OpenAI-compatible provider credentials are not configured',
+          503,
+          undefined,
+          {
+            classification: 'auth_error',
+            billingOutcome: 'pre_dispatch_non_billable',
+            providerScoped: true,
+          },
+        );
+      }
+      // Explicitly target Chat Completions (/chat/completions) rather than the Responses API
+      // so Cerebras, Groq, and OpenRouter endpoints are supported via @ai-sdk/openai.
+      return {
+        model: this.openaiCompatProvider.chat(this.openaiCompatModelId),
         isGoogle: false,
       };
     }
